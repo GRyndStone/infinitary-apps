@@ -337,7 +337,7 @@ They are the live tasks whose title starts with "Outside intake drafts to send" 
 with its file:
 each title's list with `--status live`,
 since an idle task is live but not `open`,
-the next pages a list names,
+the next pages a list names until its finds holding the whole text end,
 and each of those tasks' goals.
 It also asks for the steps on outside items that closed since the previous round,
 or in the last 48 hours on "none today",
