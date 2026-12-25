@@ -149640,6 +149640,48 @@
               "type": "boolean",
               "const": true
             },
+            "added": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "update": {
+                  "type": "string"
+                },
+                "asking": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "withdrawn": {
+                  "type": "string",
+                  "enum": [
+                    "harmful",
+                    "author",
+                    "gone"
+                  ]
+                },
+                "stopped": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "id",
+                "author",
+                "source",
+                "version"
+              ]
+            },
             "policyReplacedBy": {
               "type": "string"
             },
@@ -149968,6 +150010,48 @@
               "type": "boolean",
               "const": true
             },
+            "added": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "update": {
+                  "type": "string"
+                },
+                "asking": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "withdrawn": {
+                  "type": "string",
+                  "enum": [
+                    "harmful",
+                    "author",
+                    "gone"
+                  ]
+                },
+                "stopped": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "id",
+                "author",
+                "source",
+                "version"
+              ]
+            },
             "policyReplacedBy": {
               "type": "string"
             },
@@ -150166,6 +150250,48 @@
               "type": "boolean",
               "const": true
             },
+            "added": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "update": {
+                  "type": "string"
+                },
+                "asking": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "withdrawn": {
+                  "type": "string",
+                  "enum": [
+                    "harmful",
+                    "author",
+                    "gone"
+                  ]
+                },
+                "stopped": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "id",
+                "author",
+                "source",
+                "version"
+              ]
+            },
             "policyReplacedBy": {
               "type": "string"
             },
@@ -150363,6 +150489,48 @@
             "policyLocked": {
               "type": "boolean",
               "const": true
+            },
+            "added": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "update": {
+                  "type": "string"
+                },
+                "asking": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "withdrawn": {
+                  "type": "string",
+                  "enum": [
+                    "harmful",
+                    "author",
+                    "gone"
+                  ]
+                },
+                "stopped": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "id",
+                "author",
+                "source",
+                "version"
+              ]
             },
             "policyReplacedBy": {
               "type": "string"
@@ -150976,6 +151144,48 @@
               "type": "boolean",
               "const": true
             },
+            "added": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "update": {
+                  "type": "string"
+                },
+                "asking": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "withdrawn": {
+                  "type": "string",
+                  "enum": [
+                    "harmful",
+                    "author",
+                    "gone"
+                  ]
+                },
+                "stopped": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "id",
+                "author",
+                "source",
+                "version"
+              ]
+            },
             "policyReplacedBy": {
               "type": "string"
             },
@@ -151112,6 +151322,229 @@
             "enabled"
           ]
         }
+      }
+    },
+    "inf:settings:added-panels:get": {
+      "effect": "read",
+      "reach": "views",
+      "request": {
+        "type": "array",
+        "items": false,
+        "maxItems": 0
+      },
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "added": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "update": {
+                  "type": "string"
+                },
+                "asking": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "withdrawn": {
+                  "type": "string",
+                  "enum": [
+                    "harmful",
+                    "author",
+                    "gone"
+                  ]
+                },
+                "stopped": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "id",
+                "author",
+                "source",
+                "version"
+              ]
+            },
+            "policyBlocked": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "title",
+            "added"
+          ]
+        }
+      }
+    },
+    "inf:settings:added-panels:remove": {
+      "effect": "change",
+      "reach": "views",
+      "request": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string"
+          }
+        ],
+        "items": false,
+        "minItems": 1,
+        "maxItems": 1
+      },
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "added": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "update": {
+                  "type": "string"
+                },
+                "asking": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "withdrawn": {
+                  "type": "string",
+                  "enum": [
+                    "harmful",
+                    "author",
+                    "gone"
+                  ]
+                },
+                "stopped": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "id",
+                "author",
+                "source",
+                "version"
+              ]
+            },
+            "policyBlocked": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "title",
+            "added"
+          ]
+        }
+      }
+    },
+    "inf:settings:added:update": {
+      "effect": "change",
+      "reach": "views",
+      "request": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string"
+          }
+        ],
+        "items": false,
+        "minItems": 1,
+        "maxItems": 1
+      },
+      "response": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "went": {
+                "type": "string",
+                "const": "asking"
+              },
+              "card": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "went",
+              "card"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "went": {
+                "type": "string",
+                "enum": [
+                  "in",
+                  "refused"
+                ]
+              }
+            },
+            "required": [
+              "went"
+            ]
+          }
+        ]
+      }
+    },
+    "inf:settings:added:turn-on": {
+      "effect": "change",
+      "reach": "views",
+      "request": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string"
+          }
+        ],
+        "items": false,
+        "minItems": 1,
+        "maxItems": 1
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "ok"
+        ]
       }
     },
     "inf:settings:listings:get": {
@@ -172108,6 +172541,10 @@
               "type": "boolean",
               "const": true
             },
+            "stopped": {
+              "type": "boolean",
+              "const": true
+            },
             "project": {
               "type": "string",
               "maxLength": 100
@@ -172173,6 +172610,10 @@
                 "const": true
               },
               "blocked": {
+                "type": "boolean",
+                "const": true
+              },
+              "stopped": {
                 "type": "boolean",
                 "const": true
               },
