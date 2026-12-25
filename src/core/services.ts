@@ -1372,6 +1372,7 @@ async function buildServices(
     setAside: homeDevices.setAsideWords(ticker.now, () => settings.getFirstmateClaudeSession()),
     scheduleStore,
     inbox,
+    jobs,
     ticker,
   });
   // Before boot recovery: its cut-off sweep reads accounts through it.
