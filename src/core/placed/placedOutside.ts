@@ -173,8 +173,9 @@ export async function deleteOutside(
     placed.reopening = Promise.resolve(false);
     reach.host()?.letGo?.(placed.task);
   }
-  // Let go of there or not known: this Mac opens it again, routed; words given back then go.
-  else if (session && (!answer || answer.reopen || answer.status === "changed"))
+  // Let go of there or not known: this Mac opens it again, routed; words given back then go. One
+  // that changed no file of its record stands: only what was saved beside it changed.
+  else if (session && (!answer || answer.reopen || answer.files.length > 0))
     void reach.reopen(placed, session, deviceId).then(() => reach.host()?.caughtUp([placed.task]));
   if (placed.reopening === held) placed.reopening = before;
   cleaned(session && answer?.storeWent ? false : (placed.reopening ?? true));
