@@ -143,9 +143,11 @@ describe("a guard's connections to this computer's own servers", () => {
     expect(pids).toHaveLength(1);
   });
 
-  // The rule (docs/task-browser.md, "Where a page may go"): what either side
-  // sends before it finishes reaches the other whole, unchanged and in order.
-  it("carry every byte both ways, however it is cut and whichever side finishes first", async () => {
+  // The rule (docs/task-browser.md, "Where a page may go"): a server's
+  // answer reaches the page whole, unchanged and in order, and so does what
+  // the page sends when the server finishes last. A page whose server finishes
+  // first sends nothing here: what it still sends then is not carried.
+  it("carry a server's whole answer whichever side finishes first, and all a page sends when it finishes first", async () => {
     // A fixed seed (mulberry32), so every run tries the same cases.
     let state = 881;
     const random = (below: number): number => {
