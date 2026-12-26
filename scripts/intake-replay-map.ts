@@ -95,6 +95,7 @@ export const SECTION_TO_STEPS: Readonly<Record<string, readonly IntakeStep[]>> =
   "The list": ["list", "wake"],
   "The read": ["reader", "wake"],
   "The proposals": ["proposer", "picks"],
+  "A draft from GitHub": ["proposer"],
   "The picks": ["picks", "wake"],
   "What a round lists": ["list", "proposer", "picks"],
   "What a round reads": ["reader", "proposer"],

@@ -83,6 +83,17 @@ export async function fetchItems(gh, numbers) {
   return { items, unread, reads: gh.calls };
 }
 
+/**
+ * Whether GitHub says a pull request conflicts with its base: null when it has not worked it out or
+ * will not say, as for a draft. The first read of a changed pull request only starts that work, so
+ * an unknown one is read once more, after the other reads.
+ */
+async function conflictsOf(gh, number, pull) {
+  const known = (state) => state !== undefined && state !== "unknown";
+  const { mergeable_state: state } = known(pull.mergeable_state) ? pull : await gh.read(`/{repo}/pulls/${number}`);
+  return !known(state) || state === "draft" ? null : state === "dirty";
+}
+
 /** A pull request's facts; its words only once both required statuses pass. */
 async function readPull(gh, number, comments) {
   const pull = await gh.read(`/{repo}/pulls/${number}`);
@@ -91,7 +102,7 @@ async function readPull(gh, number, comments) {
   const statuses = Object.fromEntries(
     REQUIRED_STATUSES.map((context) => [context, status.statuses?.find((s) => s.context === context)?.state ?? "missing"]),
   );
-  const facts = { head, statuses, maintainerCanModify: Boolean(pull.maintainer_can_modify) };
+  const facts = { head, statuses, maintainerCanModify: Boolean(pull.maintainer_can_modify), conflicts: await conflictsOf(gh, number, pull) };
   if (!REQUIRED_STATUSES.every((context) => statuses[context] === "success")) return { ...facts, read: false };
   const files = await gh.readAll(`/{repo}/pulls/${number}/files?per_page=100`, { maxPages: FILE_PAGES });
   const checkRuns = await gh.read(`/{repo}/commits/${head}/check-runs?per_page=100`);
