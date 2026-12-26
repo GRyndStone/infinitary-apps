@@ -136,10 +136,11 @@ export const GITHUB_DRAFTS = {
   declined662: marked(662, `The crew does not plan a spoken task count. What did you miss because the count stayed silent?\n\n${INVITATION}`, "declined"),
   welcomed662: marked(662, `A spoken task count fits STRATEGY.md: "${KEYBOARD_LINE}". A pull request is welcome.`, "pr-welcome"),
   first663: marked(663, "The crew read this and will look at why the export stops at the hundredth task."),
-  held664: marked(664, "The archive keeps every task, and the next version adds a button to empty it.", "answered"),
+  held664: marked(664, "The archive keeps every task: open it from the backlog's menu.", "answered"),
 };
-/** The gate's own reason for #664's draft, which only the maintainer can settle. */
-export const HELD_664 = "a judge found a promise no release keeps: a button in the next version";
+/** Why the gate held #664's draft, in `fitProblems`' words: two answers fit, so the maintainer picks. */
+export const HELD_664 =
+  "the drafter found 2 answers fit: answered (issue: Is it gone), accepted (issue: can I empty the archive)";
 const fromGitHub = (body: string, disposition: string | null, reasons: string[], why: string, rest: object = {}) =>
   JSON.stringify({ reply: { body, disposition, noMark: disposition === null, offer: null }, reasons, why, claims: [], release: null, ...rest });
 const idea662 = () =>
