@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { PLACE_SAID } from "./deviceNames";
 import { abilityFormOffer, addressOffer } from "./deviceInvite";
 import { deviceJoinedSaid } from "./deviceJoined";
+import { PLACE_SAID } from "./deviceNames";
 import { feedLineFrom } from "./feed";
 import { inLanguage } from "./i18n/current";
 import * as m from "./i18n/messages.generated.ts";
