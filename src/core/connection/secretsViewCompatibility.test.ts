@@ -189,6 +189,7 @@ const POST_0819_CHANGES = [
   "live-voice-calls",
   "linux-sealed-secrets",
   "signed-secret-upkeep",
+  "secrets-headless-remote-init",
 ] as const;
 
 /** Every contract change gating an optional SecretsView field or nested field. */
@@ -297,6 +298,7 @@ function fullSecretsView(overrides: Partial<SecretsView> = {}): SecretsView {
     seal: "user",
     copyLocked: true,
     setupConfirmation: "signed",
+    remoteInitHere: true,
     copied: { ref: "deploy-key", clears: 1_700_000_200_000, concealed: true },
     message: null,
     ...overrides,
@@ -429,6 +431,11 @@ const GATED_FIELD_CHECKS: readonly GatedCheck[] = [
     present: (v) => v.setupConfirmation === "signed",
     absent: (v) => v.setupConfirmation === undefined,
   },
+  {
+    change: "secrets-headless-remote-init",
+    present: (v) => v.remoteInitHere === true,
+    absent: (v) => v.remoteInitHere === undefined,
+  },
 ];
 
 async function setupHome(view: SecretsView) {
@@ -503,6 +510,7 @@ describe("SecretsView wire compatibility for older paired views", () => {
         expect(currentRead.history[0]?.bySetting).toBe(true);
         expect(currentRead.question?.about).toEqual({ kind: "always", ref: "deploy-key" });
         expect(currentRead.entries[0]?.consumer).toBe("live-voice");
+        expect(currentRead.remoteInitHere).toBe(true);
       }
     } finally {
       await v0819.close();
@@ -510,10 +518,12 @@ describe("SecretsView wire compatibility for older paired views", () => {
     }
   });
 
-  // Bounded formal check (Rule 1): for every one of the 20 contract-gated SecretsView changes,
+  // Bounded formal check (Rule 1): for every one of the 21 contract-gated SecretsView changes,
   // omitting exactly that change strips its fields while preserving every other listed change's
   // fields across inf:secrets:view, inf:secrets:entry, and inf:secrets:action; listing none strips all.
-  it("bounded check: omits every unlisted change's fields and preserves every listed change's fields across all 20 gated changes", async () => {
+  // Also verifies the `question.about.kind === "always"` variant under `secret-always-allowed`
+  // against both the current schema and the released 0.8.19 strict reader.
+  it("bounded check: omits every unlisted change's fields and preserves every listed change's fields across all 21 gated changes and always-question variant", async () => {
     const view = fullSecretsView();
     const grant = await setupHome(view);
     const channels = [
@@ -572,6 +582,63 @@ describe("SecretsView wire compatibility for older paired views", () => {
       } finally {
         await client.close();
       }
+    }
+
+    // Verify `question.about.kind === "always"` specifically under `secret-always-allowed` across
+    // all three reply channels: omitted when unlisted (passing the released 0.8.19 strict schema)
+    // and preserved when listed.
+    const alwaysQuestionView = fullSecretsView({
+      question: {
+        handedOff: true,
+        about: { kind: "always", ref: "deploy-key" },
+        title: "Ask again for Deploy key?",
+        lines: ["Future uses will ask."],
+        confirm: { label: "Ask again", pass: "pass-a" },
+        keep: { label: "Keep", pass: "pass-b" },
+        removal: {
+          request: "req-1",
+          home: "home-id",
+          digest: DIGEST,
+          nonce: "nonce-1",
+          expires: 1_900_000_000_000,
+        },
+      },
+    });
+    const alwaysGrant = await setupHome(alwaysQuestionView);
+    const withoutAlways = await connectClient(alwaysGrant, {
+      changes: [
+        "secrets-from-a-view",
+        ...ALL_GATED_CHANGES.filter((name) => name !== "secret-always-allowed"),
+      ],
+    });
+    const released0819 = await connectClient(alwaysGrant, { changes: [...V0819_CHANGES] });
+    const withAlways = await connectClient(alwaysGrant, {
+      changes: ["secrets-from-a-view", ...ALL_GATED_CHANGES],
+    });
+    try {
+      for (const [channel, args] of channels) {
+        const omittedRead = secretsViewSchema.parse(await withoutAlways.invoke(channel, [...args]));
+        expect(omittedRead.question, `${channel} omitting secret-always-allowed`).toBeNull();
+
+        const releasedRead = v0819SecretsViewSchema.safeParse(
+          await released0819.invoke(channel, [...args]),
+        );
+        expect(
+          releasedRead.success,
+          `${channel} 0.8.19 strict reader with always-question: ${releasedRead.success ? "" : releasedRead.error.message}`,
+        ).toBe(true);
+        if (releasedRead.success) expect(releasedRead.data.question).toBeNull();
+
+        const keptRead = secretsViewSchema.parse(await withAlways.invoke(channel, [...args]));
+        expect(keptRead.question?.about, `${channel} listing secret-always-allowed`).toEqual({
+          kind: "always",
+          ref: "deploy-key",
+        });
+      }
+    } finally {
+      await withoutAlways.close();
+      await released0819.close();
+      await withAlways.close();
     }
   });
 });

@@ -41,7 +41,7 @@ import type {
   PlacedSecretUseInput,
 } from "@shared/workSecrets";
 import { askingView, askingViewLists } from "../askedFromAView";
-import type { HostSecretsRecovery } from "../host";
+import type { HostSecretsRecovery, ScreenReading } from "../host";
 import { checkedFacts, secretAllowsWhere } from "./approvalCard";
 import { approvalCode, type ChallengeNonce, type RemoteDecision } from "./approvals";
 import { type HiddenEntryInput, SecretAppServices } from "./appServices";
@@ -125,6 +125,8 @@ export type SecretsSettingsOptions = {
   keyringPassword?: KeyringPassword;
   /** Whether the store's prompt has a screen to show on now (`HostCapabilities["secrets"].screen`). */
   screen?: () => Promise<boolean>;
+  /** Tri-state Linux display reading: only `no` confirms a headless home for remote initialization. */
+  screenState?: () => Promise<ScreenReading>;
   /** Why this computer's own desktop cannot confirm the person (`HostCapabilities["secrets"].desktop`). */
   desktop?: () => Promise<SecretsDesktop | undefined>;
   recovery?: HostSecretsRecovery;
@@ -591,6 +593,7 @@ export class SecretsSettings {
     const historyByRequest = new Map(history.map((item) => [item.request, item]));
     const seal = sealReading(this.options);
     const copyLocked = await lockedCopy(this.options, seal);
+    const remoteInitHere = await this.canInitFromWindow(owner, setup, allows);
     const snapshot: SecretsView = {
       ...empty,
       availability,
@@ -662,6 +665,7 @@ export class SecretsSettings {
           allows !== "here" &&
           (await this.isHeadless()),
       ),
+      ...(remoteInitHere ? { remoteInitHere: true as const } : {}),
       ...copyView(
         this.options.clipboard,
         allows === "here",
@@ -733,7 +737,28 @@ export class SecretsSettings {
   }
 
   private async isHeadless(): Promise<boolean> {
-    return this.options.screen !== undefined && !(await this.options.screen());
+    if (!this.options.screenState) return false;
+    return (await this.options.screenState().catch(() => "unknown")) === "no";
+  }
+
+  /**
+   * Single policy owner for whether a paired window may initialize an
+   * uninitialized Secrets store on first save: only a confirmed-headless Linux
+   * home whose store is open (no missing keyring/store) and where a crew
+   * secret can be allowed. Both `view()` (`remoteInitHere`) and `put()` read it.
+   */
+  private async canInitFromWindow(
+    owner: Owner | undefined,
+    setup?: SecretsView["setup"],
+    allows?: SecretsView["allows"],
+  ): Promise<boolean> {
+    if (!owner || !fromAnotherWindow()) return false;
+    if (owner.protected.availability !== "uninitialized") return false;
+    if (!(await this.isHeadless())) return false;
+    const missingSetup = setup === undefined ? await owner.protected.setup() : setup;
+    if (missingSetup) return false;
+    const where = allows === undefined ? await secretAllowsWhere(owner.protected) : allows;
+    return where !== "nowhere";
   }
 
   private forgetCopy(): void {
@@ -773,22 +798,21 @@ export class SecretsSettings {
     let saved: SecretsView["saved"];
     try {
       // Setting storage up asks this computer's own system, so only its own window starts it,
-      // except on a headless computer whose unlocked keyring has no local window to initialize it.
+      // except on a confirmed-headless home whose open store allows a paired first save.
       const elsewhere = fromAnotherWindow();
       const replacing = input.expectedVersion !== 0 || input.expectedRevision !== null;
-      const headless = elsewhere && (await this.isHeadless());
-      const current = headless ? await this.ready() : undefined;
-      const initialize =
-        !elsewhere ||
-        (headless &&
-          !replacing &&
-          current?.protected.availability === "uninitialized" &&
-          !(await current.protected.setup()) &&
-          (await secretAllowsWhere(current.protected)) !== "nowhere");
+      const current = elsewhere ? await this.ready() : undefined;
+      const remoteInit = !replacing && (await this.canInitFromWindow(current));
+      const initialize = !elsewhere || remoteInit;
       const owner = await this.ready(initialize);
-      if (elsewhere && !headless && owner?.protected.availability === "uninitialized")
-        this.message = this.onlyThere();
-      else if (!owner) this.message = SECRETS_WORDS.disabled;
+      if (elsewhere && !remoteInit && owner?.protected.availability === "uninitialized") {
+        const headlessCrewOff =
+          !replacing &&
+          (await this.isHeadless()) &&
+          !(await owner.protected.setup()) &&
+          (await secretAllowsWhere(owner.protected)) === "nowhere";
+        this.message = headlessCrewOff ? SECRETS_CREW_OFF_WORDS.refused : this.onlyThere();
+      } else if (!owner) this.message = SECRETS_WORDS.disabled;
       // A new secret the crew could never use is not kept (docs/secrets.md,
       // "On a computer that cannot confirm you"); replacing one still is.
       else if (!replacing && (await secretAllowsWhere(owner.protected)) === "nowhere")

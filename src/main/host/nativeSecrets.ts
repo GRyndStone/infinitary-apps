@@ -1,4 +1,4 @@
-import type { HostCapabilities } from "@core/host";
+import type { HostCapabilities, ScreenReading } from "@core/host";
 import { hostPlatform } from "@core/platform";
 import type { BuildFlavor } from "@shared/userDataFolders";
 import type { MacApproverHost } from "../../core/secrets/approverKey";
@@ -189,6 +189,8 @@ export type DarwinSecretsHost = {
 export type LinuxSecretsHost = {
   /** Whether this user's desktop session can show the store's prompt now (./sessionScreen.ts). */
   screen: () => Promise<boolean>;
+  /** Tri-state Linux display reading: only `no` confirms a headless server. */
+  screenState?: () => Promise<ScreenReading>;
 };
 
 export type WindowsSecretsHost = {
@@ -211,6 +213,8 @@ export function nativeSecrets(
     window?: () => WindowHandle | undefined;
     /** Linux only: whether the desktop session can show the store's prompt (`LinuxSecretsHost`). */
     screen?: () => Promise<boolean>;
+    /** Linux only: tri-state display probe (`yes`, `no`, `unknown`). */
+    screenState?: () => Promise<ScreenReading>;
   },
   platforms: NativeSecretsPlatforms = NATIVE_SECRETS,
 ): HostSecrets | undefined {
@@ -219,7 +223,10 @@ export function nativeSecrets(
   if (input.platform === "darwin")
     return platforms.darwin(name, { keychainFile: input.keychainFile });
   if (input.platform === "linux")
-    return platforms.linux(name, { screen: input.screen ?? (async () => true) });
+    return platforms.linux(name, {
+      screen: input.screen ?? (async () => true),
+      ...(input.screenState ? { screenState: input.screenState } : {}),
+    });
   if (input.platform === "win32") return platforms.win32(name, { window: input.window });
   return undefined;
 }
@@ -307,6 +314,7 @@ export const NATIVE_SECRETS: NativeSecretsPlatforms = {
       unlock: () => keyring.unlock(),
       keyringPassword: keyring.keyringPassword,
       screen: host.screen,
+      ...(host.screenState ? { screenState: host.screenState } : {}),
       desktop: linuxDesktop(),
     };
   },

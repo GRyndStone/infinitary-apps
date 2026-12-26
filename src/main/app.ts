@@ -110,7 +110,7 @@ import {
 import { openWindowStandIn } from "./host/openWindowStandIn";
 import { followWindowHiding } from "./host/outsideWords";
 import { chooseSecretRecoveryPaths } from "./host/secretRecoveryDialogs";
-import { sessionScreen } from "./host/sessionScreen";
+import { sessionScreenState } from "./host/sessionScreen";
 import { broadcast, registerIpc } from "./ipc";
 import { KeyReminderStore } from "./keyReminders";
 import { launchMarks } from "./launchMarks";
@@ -424,7 +424,8 @@ export async function startApp(
     choice: userDataChoice,
   });
 
-  const desktopScreen = sessionScreen(process.env); // Before a run's own display, which no one sees.
+  const desktopScreenState = sessionScreenState(process.env); // Before a run's own display, which no one sees.
+  const desktopScreen = async () => (await desktopScreenState()) === "yes";
   let ownDisplay = false;
   if (windowless) {
     // On Linux a run draws its hidden pages - a task's browser, a card's
@@ -912,6 +913,7 @@ export async function startApp(
         keychainFile: createElectronKeychainFile(join(mainDir, "keychainProcessMain.js")),
         window: confirmationWindow,
         screen: desktopScreen,
+        screenState: desktopScreenState,
       });
       // This computer's own lock, should the first mate start here from a
       // copy it kept (docs/devices.md, "Secrets on a computer that keeps a copy").

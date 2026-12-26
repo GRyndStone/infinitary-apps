@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
+import type { ScreenReading } from "@core/host";
 import * as m from "@shared/i18n/messages.generated";
 import { SECRETS_CREW_OFF_WORDS, type SecretEntryInput } from "@shared/secrets";
 import { describe, expect, it, vi } from "vitest";
@@ -26,7 +27,7 @@ function approvalKey(): string {
     .toString("base64");
 }
 
-function fixture(options: { screen?: boolean; canConfirm?: boolean } = {}) {
+function fixture(options: { screenState?: ScreenReading; canConfirm?: boolean } = {}) {
   const dir = scratchDir("secrets-headless-init-");
   const custody = disposableCustody();
   const keyring = standInKeyring(custody, PASSWORD);
@@ -49,7 +50,12 @@ function fixture(options: { screen?: boolean; canConfirm?: boolean } = {}) {
       }),
     unlock: prompt,
     keyringPassword: keyring,
-    ...(options.screen === undefined ? {} : { screen: async () => options.screen === true }),
+    ...(options.screenState === undefined
+      ? {}
+      : {
+          screen: async () => options.screenState === "yes",
+          screenState: async () => options.screenState as ScreenReading,
+        }),
     raise: () => {},
     withdraw: () => {},
     changed: () => {},
@@ -64,13 +70,14 @@ function fixture(options: { screen?: boolean; canConfirm?: boolean } = {}) {
 
 describe("Headless Linux remote Secrets initialization", () => {
   it("initializes Secrets to available immediately after a paired window creates the login keyring", async () => {
-    const f = fixture({ screen: false, canConfirm: false });
+    const f = fixture({ screenState: "no", canConfirm: false });
     f.custody.lacks = "no-keyring";
 
     const before = await f.fromAir(() => f.settings.view());
     expect(before.availability).toBe("uninitialized");
     expect(before.setup).toBe("no-keyring");
     expect(before.keyringPassword).toBe(true);
+    expect(before.remoteInitHere).toBeUndefined();
 
     const after = await f.fromAir(() =>
       f.settings.action({ kind: "unlock", password: { value: "chosen-password", create: true } }),
@@ -87,7 +94,7 @@ describe("Headless Linux remote Secrets initialization", () => {
   });
 
   it("initializes Secrets to available when a paired window unlocks an empty existing keyring", async () => {
-    const f = fixture({ screen: false, canConfirm: false });
+    const f = fixture({ screenState: "no", canConfirm: false });
     f.custody.state = "locked";
 
     const after = await f.fromAir(() =>
@@ -100,7 +107,7 @@ describe("Headless Linux remote Secrets initialization", () => {
   });
 
   it("initializes an uninitialized headless home when a controlling computer turns on approver setup", async () => {
-    const f = fixture({ screen: false, canConfirm: false });
+    const f = fixture({ screenState: "no", canConfirm: false });
     expect((await f.fromAir(() => f.settings.view())).availability).toBe("uninitialized");
 
     const asked = await f.fromAir(() => f.settings.action({ kind: "ask-phone", paired: AIR }));
@@ -121,7 +128,7 @@ describe("Headless Linux remote Secrets initialization", () => {
   });
 
   it("does not initialize when no keyring exists yet during ask-phone", async () => {
-    const f = fixture({ screen: false, canConfirm: false });
+    const f = fixture({ screenState: "no", canConfirm: false });
     f.custody.lacks = "no-keyring";
 
     const asked = await f.fromAir(() => f.settings.action({ kind: "ask-phone", paired: AIR }));
@@ -129,8 +136,8 @@ describe("Headless Linux remote Secrets initialization", () => {
     expect(asked.setup).toBe("no-keyring");
   });
 
-  it("advertises setupConfirmation only for uninitialized headless homes with an open keyring and refuses remote ask-phone on headed homes", async () => {
-    const headless = fixture({ screen: false, canConfirm: false });
+  it("advertises setupConfirmation only for confirmed-headless uninitialized homes with an open keyring and refuses headed or unknown-probe homes", async () => {
+    const headless = fixture({ screenState: "no", canConfirm: false });
     const headlessView = await asAView(() => headless.settings.view(), {
       view: AIR,
       changes: [SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP],
@@ -145,25 +152,25 @@ describe("Headless Linux remote Secrets initialization", () => {
     });
     expect(missingKeyringView.setupConfirmation).toBeUndefined();
 
-    for (const screen of [true, undefined] as const) {
-      const headed = fixture({ screen, canConfirm: true });
-      const headedView = await asAView(() => headed.settings.view(), {
+    for (const screenState of ["yes", "unknown", undefined] as const) {
+      const nonHeadless = fixture({ screenState, canConfirm: false });
+      const view = await asAView(() => nonHeadless.settings.view(), {
         view: AIR,
         changes: [SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP],
       });
-      expect(headedView.setupConfirmation).toBeUndefined();
-      const refused = await headed.fromAir(() =>
-        headed.settings.action({ kind: "ask-phone", paired: AIR }),
+      expect(view.setupConfirmation).toBeUndefined();
+      const refused = await nonHeadless.fromAir(() =>
+        nonHeadless.settings.action({ kind: "ask-phone", paired: AIR }),
       );
       expect(refused.availability).toBe("uninitialized");
       expect(refused.phones).toEqual([]);
     }
   });
 
-  it("never remotely initializes a headed home through unlock with password (including already-unlocked empty keyrings)", async () => {
-    for (const screen of [true, undefined] as const) {
-      // Missing keyring created via password on a headed home still leaves Secrets uninitialized until local init.
-      const noKeyring = fixture({ screen, canConfirm: true });
+  it("never remotely initializes a headed or unknown-probe home through unlock with password (including already-unlocked empty keyrings)", async () => {
+    for (const screenState of ["yes", "unknown", undefined] as const) {
+      // Missing keyring created via password on a headed or unknown-probe home leaves Secrets uninitialized until local init.
+      const noKeyring = fixture({ screenState, canConfirm: true });
       noKeyring.custody.lacks = "no-keyring";
       const created = await noKeyring.fromAir(() =>
         noKeyring.settings.action({
@@ -174,8 +181,8 @@ describe("Headless Linux remote Secrets initialization", () => {
       expect(created.message).toBeNull();
       expect(created.availability).toBe("uninitialized");
 
-      // Already-unlocked empty keyring on a headed home cannot be initialized remotely with any dummy password.
-      const alreadyUnlocked = fixture({ screen, canConfirm: true });
+      // Already-unlocked empty keyring on a headed or unknown-probe home cannot be initialized remotely.
+      const alreadyUnlocked = fixture({ screenState, canConfirm: true });
       const tried = await alreadyUnlocked.fromAir(() =>
         alreadyUnlocked.settings.action({
           kind: "unlock",
@@ -185,8 +192,8 @@ describe("Headless Linux remote Secrets initialization", () => {
       expect(tried.availability).toBe("uninitialized");
     }
 
-    // Even on a headless home, a dummy password unlock on an already-unlocked empty keyring does not initialize custody.
-    const headlessUnlocked = fixture({ screen: false, canConfirm: false });
+    // Even on a confirmed-headless home, a dummy password unlock on an already-unlocked empty keyring does not initialize custody.
+    const headlessUnlocked = fixture({ screenState: "no", canConfirm: false });
     const headlessTried = await headlessUnlocked.fromAir(() =>
       headlessUnlocked.settings.action({
         kind: "unlock",
@@ -196,9 +203,12 @@ describe("Headless Linux remote Secrets initialization", () => {
     expect(headlessTried.availability).toBe("uninitialized");
   });
 
-  it("allows remote put initialization only on headless homes when allowed (never mutating custody on crew-off refusal) and keeps headed homes local-only", async () => {
-    // Headless home with no approver yet: refuses crew-unusable secret honestly WITHOUT mutating custody.
-    const headlessNoApprover = fixture({ screen: false, canConfirm: false });
+  it("exposes remoteInitHere and allows remote put initialization only on confirmed-headless homes when allowed, preserving headed, unknown-probe, and crew-off refusals", async () => {
+    // Headless home with no approver yet: omits remoteInitHere and refuses crew-unusable secret WITHOUT mutating custody.
+    const headlessNoApprover = fixture({ screenState: "no", canConfirm: false });
+    expect(
+      (await headlessNoApprover.fromAir(() => headlessNoApprover.settings.view())).remoteInitHere,
+    ).toBeUndefined();
     const refused = await headlessNoApprover.fromAir(() => headlessNoApprover.settings.put(INPUT));
     expect(refused.availability).toBe("uninitialized");
     expect(refused.message).toBe(SECRETS_CREW_OFF_WORDS.refused);
@@ -214,16 +224,25 @@ describe("Headless Linux remote Secrets initialization", () => {
     );
     expect(refusedReplace.availability).toBe("uninitialized");
 
-    // Headless home that can allow uses initializes and saves cleanly from a paired window.
-    const headlessAllowed = fixture({ screen: false, canConfirm: true });
+    // Confirmed-headless home that can allow uses advertises remoteInitHere, initializes, and saves cleanly from a paired window.
+    const headlessAllowed = fixture({ screenState: "no", canConfirm: true });
+    const beforeSave = await headlessAllowed.fromAir(() => headlessAllowed.settings.view());
+    expect(beforeSave.availability).toBe("uninitialized");
+    expect(beforeSave.remoteInitHere).toBe(true);
+    // Local window itself never needs remoteInitHere.
+    expect((await headlessAllowed.settings.view()).remoteInitHere).toBeUndefined();
     const saved = await headlessAllowed.fromAir(() => headlessAllowed.settings.put(INPUT));
     expect(saved.availability).toBe("available");
+    expect(saved.remoteInitHere).toBeUndefined();
     expect(saved.entries.map((entry) => entry.label)).toEqual([INPUT.label]);
 
-    // Headed home (screen: true) and Mac home (screen: undefined): stay uninitialized with ONLY_THERE.
-    for (const screen of [true, undefined] as const) {
-      const headed = fixture({ screen, canConfirm: true });
-      const view = await headed.fromAir(() => headed.settings.put(INPUT));
+    // Headed home ("yes"), failed display probe ("unknown"), and Mac home (undefined): omit remoteInitHere and stay uninitialized with ONLY_THERE.
+    for (const screenState of ["yes", "unknown", undefined] as const) {
+      const nonHeadless = fixture({ screenState, canConfirm: true });
+      expect(
+        (await nonHeadless.fromAir(() => nonHeadless.settings.view())).remoteInitHere,
+      ).toBeUndefined();
+      const view = await nonHeadless.fromAir(() => nonHeadless.settings.put(INPUT));
       expect(view.availability).toBe("uninitialized");
       expect(view.message).toBe(m.settingsSecretsOnlyThere({ mac: HOME_NAME }));
     }
