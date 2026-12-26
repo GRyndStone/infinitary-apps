@@ -178,7 +178,7 @@ and after it merges the first mate saves the text the script prints as the promp
 > On every wake and report, also search the open reproduce or plan follow-ups an "Outside intake round" or "Outside intake picks" filed, and start each whose goal says start that has not started, within the fences, filing its issue's waiting task as the Reproduce or plan step says unless one for that issue is open.
 > Fences:
 > - At most 4 lists, reads, proposers and intake reproduce or plan steps run at once. As one reports or closes, start the next that waits: a proposer, then a read, then a reproduce step, then a plan step, oldest first.
-> - Start none of them while your quota line shows every account crew work can run on with none of its included allowance left in a window or refused for its limit, or while a task shows a line_wait whose crew status names 3 or more runs ahead in its computer's heavy-run line; look again at the next report or wake. Those runs ahead never hold a reproduce step at priority 1. An account that "keeps going on credits" has none left; never start intake on credits.
+> - Start none of them while the quota line in your context shows that every account crew work can run on either has none of its included allowance left in a window or is refused for its limit; the next report or wake looks again. Start no plan step while a task on Infinitary shows a line_wait whose crew status line names 3 or more runs ahead in its computer's heavy-run line. Those runs ahead never hold a list, a read, a round or a reproduce step at priority 1; the limit of 4 and the allowance do. An account that "keeps going on credits" has none left; never start intake on credits.
 > - Never start an outside bug's reproduce step that waits below priority 1: nobody judged that bug high. When one reports reproduced: yes and high: no, start no fix: drop its issue's waiting task.
 > - Never start as filed a follow-up titled "Outside intake drafts to send", "Outside intake asks" or "Review outside pull request #N" that a round files. Every follow-up not named here waits in the backlog for the captain.
 > - When a report says the saved rule differs from main's, go on, and tell the maintainer once, on one card, that this rule's saved prompt, by the rule's name, differs from the text node scripts/intake/rule-text.mjs prints.
@@ -186,7 +186,7 @@ and after it merges the first mate saves the text the script prints as the promp
 > - When a list says reproduction on GitHub is paused, tell the maintainer once for each pause, on one card, why the lab's newest run says it paused, that the stop is to log out that Claude Code token at claude.ai, Settings, Account, or to cancel the account, and that runs start again only once the workflow is turned on again, as docs/outside-intake.md, "Reproduced on GitHub", says. When it says it is off, start one task to turn it on again, unless an open task already does.
 > - When a list gives the week's count of bugs reproduced on GitHub, keep it in this rule's notes; when the plan's limit stopped any run in it, also show the maintainer that count on one card and ask before any larger plan.
 > - Leave a review that reports waits_on for its reply open without a card. Close every other of those tasks that reports as answered once you followed its lines.
-> Rule text d8a148af232e
+> Rule text b8dbd54ba43b
 
 Outside intake thank-yous has a prompt and notes of its own, and its wake lists each release GitHub told in `{{events}}`:
 
@@ -281,10 +281,14 @@ then reproduce steps,
 which carry priority 1 since each is for a high priority bug ("Which bugs the crew takes"),
 then plan steps,
 which carry priority 3 so the project's other work goes first.
-Before each start it looks at its quota line and each task's `line_wait`, the heavy-run line's wait (`docs/heavy-runs.md`), and reads the crew status of each task that shows one, since only that status counts the runs ahead.
-It starts none of them while every account crew work can run on either has none of its included allowance left in a window or is refused for its limit, or while a task on Infinitary shows a `line_wait` whose crew status line names 3 or more runs ahead in its computer's heavy-run line.
-A high priority bug's reproduce step skips that last wait alone,
-since the heavy-run line takes its runs first.
+Before each start it looks at its quota line,
+and before a plan step also at each task's `line_wait`,
+the heavy-run line's wait (`docs/heavy-runs.md`),
+reading the crew status of each task that shows one,
+since only that status counts the runs ahead.
+It starts none of them while every account crew work can run on either has none of its included allowance left in a window or is refused for its limit.
+It starts no plan step while a task on Infinitary shows a `line_wait` whose crew status line names 3 or more runs ahead in its computer's heavy-run line.
+Those runs ahead never hold a list, a read, a round or a reproduce step at priority 1; the limit of 4 and the allowance do.
 An account marked "keeps going on credits" still has none of its included allowance left, and credits never pay for intake starts.
 The next report or the rule's next wake checks again.
 A reproduce or plan start the limit holds back stays findable:
