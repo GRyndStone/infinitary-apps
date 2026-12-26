@@ -31,7 +31,7 @@ import {
   standbyOrders,
 } from "@shared/standby";
 import { PLACED_COPY_CHUNK_BYTES } from "@shared/work";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import { z } from "zod";
 import { encodeClaudeProjectDir } from "../claude/claudeTranscript";
 import { DeviceOutOfReachError } from "../connection/connection";
@@ -42,9 +42,11 @@ import {
   CLAUDE_PREFIX,
   DATABASE_SIDECARS,
   hashFile,
+  isSkippedTaskPath,
   listRecordInTurns,
   MOVE_ONLY_ROOTS,
   RECORD_ROOTS,
+  SKIPPED_IN_ANTIGRAVITY_CLI,
   SKIPPED_IN_TASK,
   type WalkOptions,
 } from "../homeMove/record";
@@ -52,6 +54,13 @@ import { hostPlatform } from "../platform";
 import { privateCopyApart } from "../storage/privateCopyApart";
 import type { LogFolding } from "../storage/sqliteThread";
 import { type CopyFile, CopySender, CopyStopped } from "./copyPacks";
+import {
+  backupDatabaseTo,
+  DatabaseDebounce,
+  OTHER_DB_DEBOUNCE_MS,
+  OTHER_DB_MAX_WAIT_MS,
+  SharedDatabaseBackups,
+} from "./databaseChanges";
 import { packPages } from "./keeper";
 import { Endings, type Known, knownFile } from "./known";
 import { type PagesChange, type PagesDatabase, StandbyLogs } from "./logs";
@@ -106,6 +115,10 @@ export type StandbyStreamHost = {
   thread?: LogFolding;
   /** Whether the record's recursive watches run on a thread of their own (`WatchThread`): on Linux unless a test says otherwise. */
   watchApart?: boolean;
+  /** Quiet window before backing up a non-pages database after a watch touch; 0 disables debouncing. */
+  dbDebounceMs?: number;
+  /** Ceiling between backups while a non-pages database is written continuously. */
+  dbMaxWaitMs?: number;
 };
 
 /**
@@ -225,8 +238,10 @@ export class StandbyStream {
    * the data folder's top would wait for the look over.
    */
   private readonly logWatchers = new Map<string, FSWatcher>();
-  /** Each other database touched since the last flush, taken once for every copy. */
-  private readNow = new Map<string, Promise<{ data: Buffer; sha256: string } | null>>();
+  /** Debounces watch touches on non-pages databases (e.g. Antigravity conversation DBs) so WAL churn coalesces. */
+  private readonly dbDebounce: DatabaseDebounce;
+  /** Shares one streaming backup per flush entry across concurrent followers. */
+  private readonly dbBackups: SharedDatabaseBackups;
   /**
    * Each plain file as last read, by its size and time, so a full copy for
    * one more computer reads only what changed; a copy's own record of a
@@ -265,6 +280,19 @@ export class StandbyStream {
       log: host.log,
       ...(host.thread ? { thread: host.thread } : {}),
     });
+    const debounceMs = host.dbDebounceMs ?? OTHER_DB_DEBOUNCE_MS;
+    const maxWaitMs = Math.max(debounceMs, host.dbMaxWaitMs ?? OTHER_DB_MAX_WAIT_MS);
+    this.dbDebounce = new DatabaseDebounce({
+      debounceMs,
+      maxWaitMs,
+      now: () => this.now(),
+      onDue: (paths) => {
+        if (!this.active || this.disposed) return;
+        for (const path of paths) this.dirty.add(path);
+        this.schedule();
+      },
+    });
+    this.dbBackups = new SharedDatabaseBackups(() => join(this.host.stagingDir, "db"));
   }
 
   private now(): number {
@@ -696,6 +724,8 @@ export class StandbyStream {
     this.rescanTimer = null;
     this.looks?.close();
     this.looks = null;
+    this.dbDebounce.clear();
+    this.dbBackups.clear();
     this.logs.giveBack();
     this.entries = [];
     this.keptBytes = 0;
@@ -799,9 +829,7 @@ export class StandbyStream {
       const sidecar = DATABASE_SIDECARS.find((suffix) => path.endsWith(suffix));
       const bare = sidecar ? path.slice(0, -sidecar.length) : path;
       if (!RECORD_ROOTS.some((root) => bare === root || bare.startsWith(`${root}/`))) return null;
-      const parts = path.split("/");
-      if (parts[0] === "crewmates" && parts.length >= 3 && SKIPPED_IN_TASK.has(parts[2] ?? ""))
-        return null;
+      if (isSkippedTaskPath(path)) return null;
       return path;
     }
     if (!this.host.claudeDir) return null;
@@ -845,7 +873,9 @@ export class StandbyStream {
         );
     const apart = this.host.watchApart ?? hostPlatform() === "linux";
     const here = apart ? places.filter((place) => !place.recursive) : places;
-    this.unwatch.push(watchHere(here, [...SKIPPED_IN_TASK], this.watchHeard()));
+    this.unwatch.push(
+      watchHere(here, [...SKIPPED_IN_TASK], this.watchHeard(), [...SKIPPED_IN_ANTIGRAVITY_CLI]),
+    );
     if (apart) {
       this.apartPlaces = places.filter((place) => place.recursive);
       this.watchApart();
@@ -878,6 +908,7 @@ export class StandbyStream {
         this.host.log(`${why}; the record is looked over until it is watched again`);
         void this.rescan();
       },
+      [...SKIPPED_IN_ANTIGRAVITY_CLI],
     );
     this.watchThread = thread;
   }
@@ -910,13 +941,21 @@ export class StandbyStream {
     this.logWatchers.delete(path);
   }
 
-  /** A path the watch named: the next change once this turn ends. */
+  /** A path the watch named: the next change once this turn ends, or debounced for non-pages databases. */
   private touched(abs: string): void {
     let path = this.recordPathOf(abs);
     if (path === null) return;
     const sidecar = DATABASE_SIDECARS.find((suffix) => path?.endsWith(suffix));
     if (sidecar) path = path.slice(0, -sidecar.length);
     if (sidecar === "-shm") return;
+    if (
+      (this.host.dbDebounceMs ?? OTHER_DB_DEBOUNCE_MS) > 0 &&
+      !this.pagesPaths().includes(path) &&
+      (sidecar !== undefined || looksLikeDatabase(this.abs(path)))
+    ) {
+      this.dbDebounce.touch(path);
+      return;
+    }
     this.dirty.add(path);
     this.schedule();
   }
@@ -927,7 +966,7 @@ export class StandbyStream {
     setImmediate(() => {
       this.flushing = false;
       try {
-        this.flush();
+        this.flushDue(false);
       } catch (error) {
         // Whatever this turn read may be lost: every copy takes a full copy rather than miss it.
         this.host.log(
@@ -938,13 +977,19 @@ export class StandbyStream {
     });
   }
 
-  /** Every change since the last flush becomes the next changes of the stream. */
+  /** Every change since the last flush becomes the next changes of the stream, debounced databases included. */
   flush(): void {
+    this.flushDue(true);
+  }
+
+  private flushDue(includeDebounced: boolean): void {
     if (!this.active || this.disposed) return;
     const before = this.seq;
-    this.readNow = new Map();
     this.watchLogs();
     for (const db of this.host.pagesDatabases()) this.readLog(db, true);
+    if (includeDebounced) {
+      for (const path of this.dbDebounce.drainAll()) this.dirty.add(path);
+    }
     const paths = [...this.dirty];
     this.dirty.clear();
     const pages = new Set(this.pagesPaths());
@@ -1302,22 +1347,25 @@ export class StandbyStream {
       return { kind: "gone", ...base };
     }
     if (looksLikeDatabase(abs)) {
-      let reading = this.readNow.get(entry.path);
-      if (!reading) {
-        reading = this.contentOf(entry.path).then((content) =>
-          content
-            ? {
-                data: content.data,
-                sha256: createHash("sha256").update(content.data).digest("hex"),
-              }
-            : null,
-        );
-        this.readNow.set(entry.path, reading);
-      }
-      const content = await reading;
-      sentNow.set(entry.path, null);
-      if (content === null) return { kind: "gone", ...base };
-      return this.wholeChange(follower, base, content.data, content.sha256);
+      const before = follower.sent.get(entry.path);
+      return this.dbBackups.use(`${entry.seq}:${entry.path}`, abs, async (backup) => {
+        if (backup.kind === "gone") {
+          sentNow.set(entry.path, null);
+          return { kind: "gone", ...base };
+        }
+        if (backup.kind === "busy") {
+          if (this.active && !this.disposed) this.dbDebounce.touch(entry.path);
+          return null;
+        }
+        if (before?.sha256 === backup.sha256) return null;
+        sentNow.set(entry.path, { size: backup.size, sha256: backup.sha256 });
+        if (backup.size <= PIECE / 2) {
+          const data = await readFile(backup.copy);
+          return this.wholeChange(follower, base, data, backup.sha256);
+        }
+        await this.sendFileBlob(follower, backup.copy, backup.sha256, backup.size);
+        return { kind: "file", ...base, sha256: backup.sha256, size: backup.size };
+      });
     }
     const before = follower.sent.get(entry.path);
     if (before && size > before.size && size - before.size <= PIECE / 2) {
@@ -1376,45 +1424,6 @@ export class StandbyStream {
       return { kind: "file", ...base, sha256, size: data.length, data: data.toString("base64") };
     await this.sendBlob(follower, data);
     return { kind: "file", ...base, sha256, size: data.length };
-  }
-
-  /**
-   * A file of the record as it is now, or null when it is gone. A database
-   * is read through its own backup, in this process: SQLite keeps its locks
-   * across its own handles, while a plain read of the database file here
-   * would drop them.
-   */
-  private async contentOf(path: string): Promise<{ data: Buffer; database: boolean } | null> {
-    const abs = this.abs(path);
-    let facts: ReturnType<typeof lstatSync>;
-    try {
-      facts = lstatSync(abs);
-    } catch {
-      return null;
-    }
-    if (!facts.isFile()) return null;
-    if (looksLikeDatabase(abs)) {
-      const copy = join(this.host.stagingDir, "db", `${randomUUID()}`);
-      mkdirSync(dirname(copy), { recursive: true, mode: 0o700 });
-      try {
-        const db = new Database(abs, { readonly: true, fileMustExist: true });
-        try {
-          await db.backup(copy);
-        } finally {
-          db.close();
-        }
-        return { data: readFileSync(copy), database: true };
-      } catch {
-        return null;
-      } finally {
-        rmSync(copy, { force: true });
-      }
-    }
-    try {
-      return { data: readFileSync(abs), database: false };
-    } catch {
-      return null;
-    }
   }
 
   /** A blob in pieces, by its hash; answers the hash. */
@@ -1528,16 +1537,16 @@ export class StandbyStream {
       for (const entry of listed) {
         going();
         if (looksLikeDatabase(entry.abs)) {
-          const content = await this.contentOf(entry.path);
-          if (!content) continue;
           const abs = join(dir, `${files.length}.file`);
-          writeFileSync(abs, content.data, { mode: 0o600 });
+          const backup = await backupDatabaseTo(entry.abs, abs);
+          if (backup.kind !== "ok") continue;
           files.push({
             path: entry.path,
             abs,
-            size: content.data.length,
-            sha256: createHash("sha256").update(content.data).digest("hex"),
+            size: backup.size,
+            sha256: backup.sha256,
             database: true,
+            known: { size: backup.size, sha256: backup.sha256 },
           });
           continue;
         }

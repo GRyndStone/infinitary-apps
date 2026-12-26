@@ -34,11 +34,19 @@ export type WatchHeard = {
  * each entry removed (#1697). An ignored folder is never entered.
  */
 const CORE = `
-function openWatches(fs, path, places, skipped, persistent, heard) {
+function openWatches(fs, path, places, skipped, persistent, heard, skippedAgy = []) {
   const skip = new Set(skipped);
+  const skipAgy = new Set(skippedAgy);
   const inTask = (name) => {
     const parts = name.split(/[\\\\/]/);
-    return parts.length >= 2 && skip.has(parts[1]);
+    if (parts.length >= 2 && skip.has(parts[1])) return true;
+    return (
+      parts.length >= 5 &&
+      parts[1] === "sessions" &&
+      parts[2] === "antigravity" &&
+      parts[3] === "antigravity-cli" &&
+      skipAgy.has(parts[4])
+    );
   };
   const watchers = [];
   for (const place of places) {
@@ -47,7 +55,9 @@ function openWatches(fs, path, places, skipped, persistent, heard) {
     try {
       const watcher = fs.watch(place.dir, options, (_event, name) => {
         if (name === null) return heard.lost();
-        heard.touched(path.join(place.dir, name.toString()));
+        const text = name.toString();
+        if (place.inTasks && inTask(text)) return;
+        heard.touched(path.join(place.dir, text));
       });
       watcher.on("error", () => heard.lost());
       watchers.push(watcher);
@@ -92,7 +102,7 @@ openWatches(require("node:fs"), require("node:path"), workerData.places, workerD
   failed(dir, why) {
     parentPort.postMessage({ kind: "failed", dir, why });
   },
-});
+}, workerData.skippedAgy ?? []);
 `;
 
 type OpenWatches = (
@@ -102,6 +112,7 @@ type OpenWatches = (
   skipped: readonly string[],
   persistent: boolean,
   heard: { touched: (abs: string) => void; lost: () => void; failed: WatchHeard["failed"] },
+  skippedAgy?: readonly string[],
 ) => () => void;
 
 /** Opens the watches on the calling thread, where a system's own recursive watch costs the thread nothing (macOS and Windows); answers how to close them. */
@@ -109,14 +120,23 @@ export function watchHere(
   places: readonly WatchPlace[],
   skipped: readonly string[],
   heard: WatchHeard,
+  skippedAgy: readonly string[] = [],
 ): () => void {
   // i18n-exempt: the watch's own source, which no person reads
   const open = new Function(`${CORE}\nreturn openWatches;`)() as OpenWatches;
-  return open({ watch: watchFolder }, path, places, skipped, false, {
-    touched: (abs) => heard.touched([abs]),
-    lost: heard.lost,
-    failed: heard.failed,
-  });
+  return open(
+    { watch: watchFolder },
+    path,
+    places,
+    skipped,
+    false,
+    {
+      touched: (abs) => heard.touched([abs]),
+      lost: heard.lost,
+      failed: heard.failed,
+    },
+    skippedAgy,
+  );
 }
 
 /**
@@ -136,10 +156,11 @@ export class WatchThread {
     skipped: readonly string[],
     heard: WatchHeard,
     ended: (why: string) => void,
+    skippedAgy: readonly string[] = [],
   ) {
     this.thread = new Worker(`${CORE}\n${THREAD}`, {
       eval: true,
-      workerData: { places, skipped },
+      workerData: { places, skipped, skippedAgy },
       env: hostEnv(),
     });
     this.thread.on(

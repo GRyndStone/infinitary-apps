@@ -31,6 +31,7 @@ import { MOVED_AWAY_DIR } from "../homeMove/record";
 import { hostEnv } from "../hostEnv";
 import type { SecretCustody } from "../secrets/custody";
 import { KNOWLEDGE_DB_FILE } from "../storage/knowledgeStore";
+import { OTHER_DB_DEBOUNCE_MS, OTHER_DB_MAX_WAIT_MS } from "./databaseChanges";
 import { StandbySecrets } from "./secrets";
 import { hearHomeAs, neverSentLines, StepDownWatch } from "./stepDown";
 import { StandbyStream } from "./stream";
@@ -144,6 +145,8 @@ export function standbyCopies(
         connection: () => services.knowledge?.openConnection() ?? null,
       },
     ],
+    dbDebounceMs: OTHER_DB_DEBOUNCE_MS,
+    dbMaxWaitMs: OTHER_DB_MAX_WAIT_MS,
     ask: (deviceId, channel, args) => {
       services.policy.remoteAccessSignal(["work-computers"]).throwIfAborted();
       return workDevices.ask(deviceId, channel, args);
