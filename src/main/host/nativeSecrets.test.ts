@@ -100,11 +100,25 @@ describe("nativeSecrets", () => {
     expect(seen).toEqual([screen]);
     expect(seenState).toEqual([screenState]);
 
-    // Real Linux composition preserves tri-state distinction across headed, headless, and failed probes.
-    const headedState = sessionScreenState({ DISPLAY: ":0" }, () => null);
+    // Real Linux composition preserves tri-state distinction across headed, headless, and unconfirmed probes.
+    const headedState = sessionScreenState(
+      { DISPLAY: ":0" },
+      () => null,
+      async () => "no",
+    );
     const failedProbe = sessionScreenState(
       {},
       () => Object.assign(async () => ({ ok: false, output: "" })) as Systemctl,
+      async () => "no",
+    );
+    const unconfirmedHeadless = sessionScreenState(
+      {},
+      () =>
+        Object.assign(async () => ({
+          ok: true,
+          output: "HOME=/home/lab\nXDG_RUNTIME_DIR=/run/user/1000\n",
+        })) as Systemctl,
+      async () => "unknown",
     );
     const headlessState = sessionScreenState(
       {},
@@ -113,6 +127,7 @@ describe("nativeSecrets", () => {
           ok: true,
           output: "HOME=/home/lab\nXDG_RUNTIME_DIR=/run/user/1000\n",
         })) as Systemctl,
+      async () => "no",
     );
     const headedHost = NATIVE_SECRETS.linux(SECRETS_CUSTODY_NAMES.dev, {
       screen: async () => (await headedState()) === "yes",
@@ -122,6 +137,10 @@ describe("nativeSecrets", () => {
       screen: async () => (await failedProbe()) === "yes",
       screenState: failedProbe,
     });
+    const unconfirmedHost = NATIVE_SECRETS.linux(SECRETS_CUSTODY_NAMES.dev, {
+      screen: async () => (await unconfirmedHeadless()) === "yes",
+      screenState: unconfirmedHeadless,
+    });
     const headlessHost = NATIVE_SECRETS.linux(SECRETS_CUSTODY_NAMES.dev, {
       screen: async () => (await headlessState()) === "yes",
       screenState: headlessState,
@@ -130,6 +149,8 @@ describe("nativeSecrets", () => {
     expect(await headedHost?.screen?.()).toBe(true);
     expect(await failedHost?.screenState?.()).toBe("unknown");
     expect(await failedHost?.screen?.()).toBe(false);
+    expect(await unconfirmedHost?.screenState?.()).toBe("unknown");
+    expect(await unconfirmedHost?.screen?.()).toBe(false);
     expect(await headlessHost?.screenState?.()).toBe("no");
     expect(await headlessHost?.screen?.()).toBe(false);
   });

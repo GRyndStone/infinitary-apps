@@ -244,6 +244,7 @@ export class ProtectedSecrets implements SecretsBackend {
       now: this.now,
       stopped: () => this.recovering || this.retired,
       writes: (refs) => this.secretWrites.of(refs),
+      secretGeneration: (ref) => this.secretGeneration(ref),
       recoveries: () => this.recoveries,
       readEpoch: () => this.readEpoch,
       readAccess: this.readAccess,
@@ -1578,6 +1579,12 @@ export class ProtectedSecrets implements SecretsBackend {
       // after a new request has been allowed to create the current file again.
       return this.ready.journal.clear(await secretHistoryFiles(this.options.dir));
     });
+  }
+
+  /** Opaque generation for `ref` across writes, removals, and custody recoveries. */
+  secretGeneration(ref: string): string | undefined {
+    if (!this.ready || this.retired || this.recovering) return undefined;
+    return `${this.ready.authority.authority.home}:${this.recoveries}:${this.secretWrites.of([ref])}`;
   }
 
   /** Custody is read again at every consumption: a locked or replaced root stops the use. */

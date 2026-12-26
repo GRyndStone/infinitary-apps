@@ -37,6 +37,7 @@ export function lateSecretKeys(shown: () => boolean): {
           state: "unavailable" as const,
           why: "not-ready" as const,
         },
+      secretGeneration: (ref) => attached?.secretGeneration(ref),
     },
     attach: (secrets) => {
       attached = secrets;

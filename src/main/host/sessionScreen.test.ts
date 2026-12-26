@@ -67,24 +67,67 @@ describe("whether the desktop session can show the store's prompt", () => {
     expect(await own()).toBe(false);
   });
 
-  it("distinguishes confirmed headless no-screen from an unknown or failed display probe", async () => {
-    expect(await sessionScreenState({ DISPLAY: ":0" }, () => null)()).toBe("yes");
-    expect(
-      await sessionScreenState({}, manager({ ok: true, output: GNOME_WAYLAND }).systemctl)(),
-    ).toBe("yes");
-    expect(await sessionScreenState({}, manager({ ok: true, output: X11 }).systemctl)()).toBe(
+  it("requires affirmative seat/session confirmation before returning headless no", async () => {
+    const confirmedHeadless = async () => "no" as const;
+    const graphicalOrUnknown = async () => "unknown" as const;
+    const throwingSessionCheck = async (): Promise<"no" | "unknown"> => {
+      throw new Error("logind unavailable");
+    };
+
+    expect(await sessionScreenState({ DISPLAY: ":0" }, () => null, confirmedHeadless)()).toBe(
       "yes",
     );
-    expect(await sessionScreenState({}, manager({ ok: true, output: SERVER }).systemctl)()).toBe(
-      "no",
-    );
-    expect(await sessionScreenState({}, manager({ ok: false, output: "" }).systemctl)()).toBe(
-      "unknown",
-    );
-    expect(await sessionScreenState({}, () => null)()).toBe("unknown");
+    expect(
+      await sessionScreenState(
+        {},
+        manager({ ok: true, output: GNOME_WAYLAND }).systemctl,
+        confirmedHeadless,
+      )(),
+    ).toBe("yes");
+    expect(
+      await sessionScreenState(
+        {},
+        manager({ ok: true, output: X11 }).systemctl,
+        confirmedHeadless,
+      )(),
+    ).toBe("yes");
+
+    // Clean systemd env without DISPLAY/WAYLAND_DISPLAY only returns "no" when seat/session check confirms no graphical session.
+    expect(
+      await sessionScreenState(
+        {},
+        manager({ ok: true, output: SERVER }).systemctl,
+        confirmedHeadless,
+      )(),
+    ).toBe("no");
+    // Clean systemd env without DISPLAY/WAYLAND_DISPLAY fails closed to "unknown" when a graphical session exists or logind cannot confirm.
+    expect(
+      await sessionScreenState(
+        {},
+        manager({ ok: true, output: SERVER }).systemctl,
+        graphicalOrUnknown,
+      )(),
+    ).toBe("unknown");
+    expect(
+      await sessionScreenState(
+        {},
+        manager({ ok: true, output: SERVER }).systemctl,
+        throwingSessionCheck,
+      )(),
+    ).toBe("unknown");
+
+    // Failed or missing systemctl always fails closed to "unknown", even if the seat check would say "no".
+    expect(
+      await sessionScreenState(
+        {},
+        manager({ ok: false, output: "" }).systemctl,
+        confirmedHeadless,
+      )(),
+    ).toBe("unknown");
+    expect(await sessionScreenState({}, () => null, confirmedHeadless)()).toBe("unknown");
     const throwing = Object.assign(async () => {
       throw new Error("dbus unavailable");
     }) as Systemctl;
-    expect(await sessionScreenState({}, () => throwing)()).toBe("unknown");
+    expect(await sessionScreenState({}, () => throwing, confirmedHeadless)()).toBe("unknown");
   });
 });

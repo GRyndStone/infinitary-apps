@@ -5,6 +5,7 @@ import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import {
   createLinuxFreshAuthentication,
   linuxDesktop,
+  linuxNoGraphicalSession,
   POLKIT_ACTION,
   type PolkitPrograms,
   trustedProgram,
@@ -314,5 +315,147 @@ describe("why this computer's own desktop is out of polkit's reach", () => {
     expect(readFileSync(`${program}.args`, "utf8").trim().split("\n")).toEqual([
       "--system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSeats",
     ]);
+  });
+
+  function sessionBusctl(
+    answers: Record<string, { code: number; stdout?: string; stderr?: string }>,
+  ) {
+    const dir = scratchDir("linux-headless-sessions-");
+    const path = join(dir, "busctl");
+    for (const [key, answer] of Object.entries(answers)) {
+      writeFileSync(`${path}.${key}.out`, answer.stdout ?? "");
+      writeFileSync(`${path}.${key}.err`, answer.stderr ?? "");
+      writeFileSync(`${path}.${key}.code`, String(answer.code));
+    }
+    writeFileSync(
+      path,
+      `#!/bin/sh\nkey="$(basename "$4")_$6"\ncat "${path}.$key.out"; cat "${path}.$key.err" >&2; exit "$(cat "${path}.$key.code")"\n`,
+    );
+    chmodSync(path, 0o755);
+    return path;
+  }
+
+  it.each<{
+    label: string;
+    answers: Record<string, { code: number; stdout?: string; stderr?: string }>;
+    expected: "no" | "unknown";
+  }>([
+    {
+      label: "seat with no display hardware (CanGraphical=false)",
+      answers: { login1_ListSeats: SEAT0, seat0_CanGraphical: TEXT_ONLY },
+      expected: "no",
+    },
+    {
+      label: "zero seats listed by logind",
+      answers: { login1_ListSeats: { code: 0, stdout: "a(so) 0\n" } },
+      expected: "no",
+    },
+    {
+      label: "graphical seat with zero sessions",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: GRAPHICAL,
+        login1_ListSessions: { code: 0, stdout: "a(susso) 0\n" },
+      },
+      expected: "no",
+    },
+    {
+      label: "graphical seat with only SSH tty and closing sessions",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: GRAPHICAL,
+        login1_ListSessions: {
+          code: 0,
+          stdout:
+            'a(susso) 2 "10" 1000 "sam" "" "/org/freedesktop/login1/session/_310" "11" 1000 "sam" "seat0" "/org/freedesktop/login1/session/_311"\n',
+        },
+        _310_Type: { code: 0, stdout: 's "tty"\ns ""\ns "active"\n' },
+        _311_Type: { code: 0, stdout: 's "wayland"\ns "wayland-0"\ns "closing"\n' },
+      },
+      expected: "no",
+    },
+    {
+      label: "graphical Wayland session present without exported systemd display env",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: GRAPHICAL,
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "2" 1000 "sam" "seat0" "/org/freedesktop/login1/session/_32"\n',
+        },
+        _32_Type: { code: 0, stdout: 's "wayland"\ns ""\ns "active"\n' },
+      },
+      expected: "unknown",
+    },
+    {
+      label: "graphical X11 session without seat (remote X11 or VNC)",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: GRAPHICAL,
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "3" 1000 "sam" "" "/org/freedesktop/login1/session/_33"\n',
+        },
+        _33_Type: { code: 0, stdout: 's "x11"\ns ":10"\ns "active"\n' },
+      },
+      expected: "unknown",
+    },
+    {
+      label: "live local tty session on a graphical seat (e.g. startx)",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: GRAPHICAL,
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "4" 1000 "sam" "seat0" "/org/freedesktop/login1/session/_34"\n',
+        },
+        _34_Type: { code: 0, stdout: 's "tty"\ns ""\ns "active"\n' },
+      },
+      expected: "unknown",
+    },
+    {
+      label: "session carrying a Display value",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: GRAPHICAL,
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "5" 1000 "sam" "" "/org/freedesktop/login1/session/_35"\n',
+        },
+        _35_Type: { code: 0, stdout: 's "unspecified"\ns ":0"\ns "online"\n' },
+      },
+      expected: "unknown",
+    },
+    {
+      label: "ListSessions fails on a graphical seat",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: GRAPHICAL,
+        login1_ListSessions: { code: 1, stderr: "Failed to connect to bus\n" },
+      },
+      expected: "unknown",
+    },
+    {
+      label: "session property query fails",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: GRAPHICAL,
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "6" 1000 "sam" "" "/org/freedesktop/login1/session/_36"\n',
+        },
+        _36_Type: { code: 1, stderr: "Unknown object\n" },
+      },
+      expected: "unknown",
+    },
+    {
+      label: "ListSeats fails",
+      answers: {
+        login1_ListSeats: { code: 1, stderr: "Failed to connect to bus\n" },
+      },
+      expected: "unknown",
+    },
+  ])("linuxNoGraphicalSession: $label -> $expected", async ({ answers, expected }) => {
+    expect(await linuxNoGraphicalSession(sessionBusctl(answers))()).toBe(expected);
   });
 });

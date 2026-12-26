@@ -57,7 +57,10 @@ export interface IntegrationKeys {
     result?: unknown;
     why?: KeyUnavailable;
     missing?: readonly string[];
+    missingGenerations?: Readonly<Record<string, string>>;
   }>;
+  /** Current custody/write generation of `ref`, used to reject stale missing-secret cleanup. */
+  secretGeneration?(ref: string): string | undefined;
 }
 
 /** The words a key is replaced with wherever it might leave. */

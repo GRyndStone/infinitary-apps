@@ -136,6 +136,7 @@ export class SecretAppServices {
     result?: unknown;
     why?: KeyUnavailable;
     missing?: readonly string[];
+    missingGenerations?: Readonly<Record<string, string>>;
   }> {
     let resolve: (receipt: UseReceipt) => void = () => {};
     const ended = new Promise<UseReceipt>((done) => {
@@ -174,10 +175,14 @@ export class SecretAppServices {
       const missing = options?.reportMissing
         ? owner.requests.missingSecrets(final.request)
         : undefined;
+      const missingGenerations = options?.reportMissing
+        ? owner.requests.missingGenerations(final.request)
+        : undefined;
       return {
         state: final.state,
         why: await whyOf(owner, owner.requests.gone(final.request)),
         ...(missing ? { missing } : {}),
+        ...(missingGenerations ? { missingGenerations } : {}),
       };
     }
     if (final.state !== "completed") return { state: final.state };
@@ -261,6 +266,11 @@ export class SecretAppServices {
     } catch {
       return undefined;
     }
+  }
+
+  /** Current custody/write generation of `ref` on the live owner, or undefined when unavailable. */
+  secretGeneration(ref: string): string | undefined {
+    return this.host.owner()?.protected.secretGeneration(ref);
   }
 
   /** Forget a host consumer's hidden entry; the captain's own entries are never touched. */

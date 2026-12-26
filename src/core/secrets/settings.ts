@@ -1510,8 +1510,13 @@ export class SecretsSettings {
     result?: unknown;
     why?: KeyUnavailable;
     missing?: readonly string[];
+    missingGenerations?: Readonly<Record<string, string>>;
   }> {
     return this.appServices.use(input, options);
+  }
+
+  secretGeneration(ref: string): string | undefined {
+    return this.appServices.secretGeneration(ref);
   }
 
   keepHidden(input: HiddenEntryInput): Promise<string | undefined> {
