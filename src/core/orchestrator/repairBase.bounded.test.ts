@@ -698,6 +698,7 @@ const FATES = {
   "pushed past its approval": false,
   "withdrawn since": false,
   "dropped since": false,
+  "approved for another branch": false,
 };
 /** How that work lies under the version above it. */
 const HELD = [
@@ -742,6 +743,9 @@ function stack(
       repoId: "meter",
       repoDir: dir,
       branch,
+      ...(lowest && fate === "approved for another branch"
+        ? { shape: { kind: "implement", into: RELEASE } }
+        : {}),
       ...(on && named
         ? {
             shape: {
@@ -863,7 +867,7 @@ it.each(RIGORS)(
         );
     }
     expect(wrong.slice(0, 5)).toEqual([]);
-    expect(cases).toHaveLength(120);
+    expect(cases).toHaveLength(144);
   },
 );
 

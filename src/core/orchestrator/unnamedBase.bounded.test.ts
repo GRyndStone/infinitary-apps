@@ -559,6 +559,76 @@ describe("a change whose record names no base, moved onto another task's version
 });
 
 /**
+ * Intent: INF-18534's goal, "a change built on another change's earlier version goes into the batch
+ * without what the newer version dropped, or is left out", for a change whose record names no base:
+ * docs/forge.md holds it to every rule for one whose record does. The kinds of dropped work are
+ * combine.droppedWork.bounded.test.ts's.
+ */
+it("leaves out a moved change that brings back what the other task's approved version dropped", async () => {
+  const lives = host();
+  run(lives.home, "config", `url.${lives.bare}.insteadOf`, "https://github.com/acme/meter.git");
+  const commit = (path: string, text: string) => {
+    write(lives.work, path, text);
+    run(lives.work, "add", "-A");
+    run(lives.work, "commit", "--quiet", "-m", `wip: write ${path}`);
+    return run(lives.work, "rev-parse", "HEAD");
+  };
+  const push = (branch: string) =>
+    run(lives.work, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
+  const start = run(lives.home, "rev-parse", "origin/main");
+  run(lives.work, "checkout", "--quiet", "--detach", start);
+  const approved = commit("src/parser.ts", APPROVED);
+  push(branchOf(PARSER));
+  run(lives.work, "checkout", "--quiet", "--detach", start);
+  commit("src/parser.ts", APPROVED);
+  const earlier = commit("src/zones.ts", "export const zones = ['UTC'];\n");
+  commit("src/panel.ts", "export const p = 1;\n");
+  run(lives.work, "merge", "--quiet", "--no-edit", approved);
+  const head = run(lives.work, "rev-parse", "HEAD");
+  push(branchOf(LEGEND));
+  run(lives.home, "fetch", "--quiet", "origin");
+
+  const at = home(
+    (forge) => {
+      const { unnamedBase: _none, ...standIn } = standInGit(forge);
+      return { ...standIn, combine };
+    },
+    { path: lives.home, startsAt: AT },
+  );
+  insertTask(at.tasks, { id: PARSER.id, repoId: REPO, branch: branchOf(PARSER) });
+  insertTask(at.tasks, { id: LEGEND.id, repoId: REPO, branch: branchOf(LEGEND) });
+  seedDelivery(at.tasks, PARSER.id, { headSha: earlier });
+  await at.batches().control(REPO, { control: "pause" });
+  for (const [n, change] of [
+    { ...PARSER, head: approved },
+    { ...LEGEND, head },
+  ].entries()) {
+    seedDelivery(at.tasks, change.id, {
+      headSha: change.head,
+      mergeAuthorization: approvalOf(change),
+    });
+    await at.enqueue({
+      taskId: change.id,
+      branch: branchOf(change),
+      head: change.head,
+      title: change.title,
+      body: "",
+      at: n + 1,
+    });
+  }
+  await at.batches().control(REPO, { control: "resume" });
+  await at.pass();
+
+  expect(at.members()).toEqual([PARSER.id]);
+  expect(at.record().leftOut.map(({ taskId, reason }) => [taskId, reason])).toEqual([
+    [
+      LEGEND.id,
+      LEFT_OUT_WORDS.parentDropped({ version: earlier, files: ["src/zones.ts"] }, approved),
+    ],
+  ]);
+});
+
+/**
  * Intent: the independent review's finding on INF-18663: one waiting change whose branch keeps
  * timing out must not stop the open batch from being followed and merged, while no batch forms with
  * that change until what it sits on is known.

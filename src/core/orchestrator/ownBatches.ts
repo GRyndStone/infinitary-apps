@@ -153,12 +153,18 @@ export function createOwnBatches(owners: {
     }
     return "checking" as const;
   };
-  /** Every version the task under a change pushed: the change may have been built on any of them. */
+  /**
+   * Every version the task under a change pushed: the change may have been built on any of them.
+   * That task is the one the change's record names or, where it names none, the one its branch
+   * was found to sit on (`unnamedBase`).
+   */
   const parentVersions = (change: BatchChange): string[] => {
     const builtOn = tasks.graph.startedOn(tasks.get(change.taskId));
-    if (!builtOn) return [];
-    const pushed = tasks.changeFor(builtOn.task.id)?.versions ?? [];
-    return [...new Set([builtOn.head, ...pushed.map((version) => version.head)])];
+    const under = builtOn?.task.id ?? change.after;
+    const pushed = (under && tasks.changeFor(under)?.versions) || [];
+    return [
+      ...new Set([...(builtOn ? [builtOn.head] : []), ...pushed.map((version) => version.head)]),
+    ];
   };
   const batches = new Batches({
     repos: owners.repos,
