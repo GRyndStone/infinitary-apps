@@ -503,6 +503,10 @@ describe("a yes the captain gave on a crewmate's card", () => {
     await endTurn(h.crewmate, h.taskId, "The checks wait on your approval.");
     const card = h.supervisor.cards.snapshot().find((entry) => entry.taskId === h.taskId);
     if (!card) throw new Error("the list card did not go up");
+    // A second turn: what it writes on the card shows once that turn ends.
+    const turns = h.crewmate.promptCalls.length;
+    await h.supervisor.steer.steerCrewmate(h.taskId, "Sign in twice in that check.");
+    await vi.waitFor(() => expect(h.crewmate.promptCalls.length).toBe(turns + 1));
     const repair = "b".repeat(40);
     live.commit(repair);
     h.tasks.delivery.recordChangeEvidence(h.taskId, { validationHead: repair });

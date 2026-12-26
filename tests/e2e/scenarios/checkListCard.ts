@@ -189,7 +189,7 @@ export const checkListCard: Scenario =
     if (!card) throw new Error("The scripted crewmate needs its card's id.");
     const evidence = evidenceFolder(body);
     const proof = `${evidence}/export.txt`;
-    const after = [
+    const after: ScriptedCall[] = [
       askFor(head, METER_CHECK, "meter-from-yes", card),
       askFor(head, CODEX_CHECK, "codex-from-yes", card),
       {
