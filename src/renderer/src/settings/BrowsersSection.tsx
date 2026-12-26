@@ -71,9 +71,12 @@ export function BrowsersSection({ fromAView }: { fromAView: boolean }) {
     }
   }, [invite, linked, now]);
 
-  // A certificate that came after the link was made: the link at the Tailscale name replaces it.
-  const tailscaleReady = view?.tailscale.state === "ready";
-  const stale = invite !== null && !invite.tailscale && tailscaleReady;
+  // A certificate, or built-in Tailscale, that came after the link was made: the link at the
+  // name Settings now says replaces it.
+  const stale =
+    invite !== null &&
+    view?.tailscale.state === "ready" &&
+    (!invite.tailscale || new URL(invite.tailscale).hostname !== view.tailscale.name);
   useEffect(() => {
     if (!stale || !invite) return;
     void browsersApi()
@@ -237,7 +240,9 @@ export function BrowsersSection({ fromAView }: { fromAView: boolean }) {
                   <span className="fm-devices-name">{browser.name}</span>
                   <span className="fm-devices-detail">
                     {browser.connected
-                      ? m.devicesBrowserConnected()
+                      ? browser.tailscaleCaller
+                        ? m.devicesBrowserConnectedTailscale({ name: browser.tailscaleCaller })
+                        : m.devicesBrowserConnected()
                       : m.devicesBrowserPaired({
                           date: formatDate(browser.pairedAt, { dateStyle: "medium" }),
                         })}
@@ -324,7 +329,7 @@ function BrowserLink({ link, say, open }: { link: string; say?: string; open?: b
 }
 
 /**
- * Where a browser on another device stands with the Tailscale app here:
+ * Where a browser on another device stands with Tailscale here, built in or its own app:
  * what to turn on, the public-logs notice before the first certificate, or
  * the certificate being fetched or refused.
  */
