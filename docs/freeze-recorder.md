@@ -506,7 +506,21 @@ Beyond those program names it records no values or text, and nothing sends it an
 Beside the record, the recorder keeps every stall each installed version had, over every run of it on this computer (INF-3044's plan, the captain's ask that the once-per-version summary "cover all freezses that happened from that app version").
 The tally is `freeze-tally.json` in the app's data folder (`AppPaths.freezeTallyPath`, `src/core/freeze/freezeTally.ts`), kept and written only by a worker thread of its own, and the record's 500-line bound does not cut it short.
 The main thread only posts each run, minute and stall to it: writing the whole tally on the main thread held it up to 120 ms once the tally reached 8 MB on an efficiency core (INF-10149).
-For each version it holds the runs the recorder started, the time those runs were awake on the monotonic clock, which a sleeping computer stops, the completed stalls with their time between heartbeats and processor time in all, the unfinished ones, and every captured location with its count, time, processor time, garbage collection time (`gcMs`), longest stall, first and last seen and how many of its stalls were marked `waited` or `late`.
+For each version it holds the runs the recorder started,
+the time those runs were awake on the monotonic clock,
+which a sleeping computer stops,
+the completed stalls with their time between heartbeats and processor time in all,
+the unfinished ones,
+and up to 500 captured locations (`LIVE_LOCATIONS_MAX`) with their count,
+time,
+processor time,
+garbage collection time (`gcMs`),
+longest stall,
+first and last seen and how many of their stalls were marked `waited` or `late`.
+Locations past `LIVE_LOCATIONS_MAX` (including on load of an oversized earlier tally) fold their count,
+stalls,
+time and processor time into `otherLocations`,
+keeping the highest-time locations live and every version total exact while bounding `freeze-tally.json` on disk.
 A location's `gcMs` sums its stalls' `gc` readings and is part of its `stallMs` and `cpuMs`, never added to them; a location kept before it was counted leaves it absent, since its earlier stalls' collections are unknown (INF-14038, which could not tell whether 25.5 s of an alpha's stalls with no captured frames were collections).
 A location is the exact captured call path; a stall with no frames captured has a location of its own.
 It also keeps the longest completed stall whole, or the newest unfinished one when none completed, as the summary's example.

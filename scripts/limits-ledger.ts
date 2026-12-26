@@ -671,6 +671,9 @@ export const LIMITS: Record<string, Record<string, LimitEntry>> = {
     SUMMARY_LOCATIONS_MAX: physical(
       "the locations with the least time drop from the summary so its saved text stays small; those with the most are kept, and it gives how many dropped with their stalls and time",
     ),
+    LIVE_LOCATIONS_MAX: physical(
+      "the locations with the least time fold into otherLocations while the version runs so freeze-tally.json stays small on disk; the version's totals and top locations stay intact",
+    ),
     SAMPLED_STALLS_MAX: physical(
       "the shortest sampled stalls drop so the tally on disk stays small; the unfinished and longest are kept, and the record keeps each one's line",
     ),
@@ -1126,6 +1129,11 @@ export const LIMITS: Record<string, Record<string, LimitEntry>> = {
     DIAGNOSTICS_PENDING_CAP: physical("none yet: a new event past it is silently dropped"),
     CONTRIBUTION_PREVIEW_LIMIT: physical("the viewer shows 20 in full and counts the rest"),
   },
+  "src/core/standby/databaseChanges.ts": {
+    OTHER_DB_MAX_WAIT_MS: physical(
+      "a continuously churning non-pages SQLite database flushes at least once per minute so standby followers stay current without backing up on every WAL touch",
+    ),
+  },
   "src/core/storage/cardEvidenceStore.ts": {
     CONVERTED_TASKS_MAX: physical(
       "the least recently read task's card evidence is let go and checked again at its next read",
@@ -1299,6 +1307,9 @@ export const LIMITS: Record<string, Record<string, LimitEntry>> = {
   },
   "src/core/workspace/worktreePool.ts": {
     MAX_IDLE_AGE_MS: physical("the idle slot is retired; the next task builds a fresh copy"),
+    MAX_IDLE_BYTES: physical(
+      "oldest idle slots beyond the disk budget are retired; the next task builds a fresh copy",
+    ),
   },
   "src/core/workspace/worktreeSeeds.ts": {
     MAX_IDLE_AGE_MS: physical(
