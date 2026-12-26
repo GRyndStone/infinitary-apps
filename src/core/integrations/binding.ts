@@ -230,6 +230,8 @@ export type IntegrationConnection = {
    */
   service?: { key: string; name?: string };
   health: ForgeSignInState;
+  /** Why an unavailable connection failed, from a closed list (`IntegrationView.unavailableCause`). */
+  unavailableCause?: IntegrationView["unavailableCause"];
   /** Its name until the person renames it; the kind's name without one. */
   name?: string;
   /** What it runs, for Settings alone (`IntegrationView.runs`). */

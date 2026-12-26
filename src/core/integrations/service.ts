@@ -1563,6 +1563,9 @@ Do not repeat this call; read ${name} to check what happened first.`
       ...(row.settings.renamed ? { renamed: row.settings.renamed } : {}),
       account: row.connection.account,
       health: row.connection.health,
+      ...(row.connection.health === "unavailable" && row.connection.unavailableCause
+        ? { unavailableCause: row.connection.unavailableCause }
+        : {}),
       paused: row.settings.paused === true,
       ...(row.connection.runs !== undefined ? { runs: row.connection.runs } : {}),
       ...(row.connection.runsAt ? { runsAt: row.connection.runsAt } : {}),

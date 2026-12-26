@@ -70790,6 +70790,14 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -71697,6 +71705,14 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -72543,6 +72559,14 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {
@@ -73395,6 +73419,14 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {
@@ -74636,6 +74668,14 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -75470,6 +75510,14 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {
@@ -76322,6 +76370,14 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {
@@ -77205,6 +77261,14 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -78068,6 +78132,14 @@
                         "needs_reauth",
                         "unavailable",
                         "unknown"
+                      ]
+                    },
+                    "unavailableCause": {
+                      "type": "string",
+                      "enum": [
+                        "secrets-locked",
+                        "secrets-unreadable",
+                        "unreachable"
                       ]
                     },
                     "paused": {
@@ -78982,6 +79054,14 @@
                         "needs_reauth",
                         "unavailable",
                         "unknown"
+                      ]
+                    },
+                    "unavailableCause": {
+                      "type": "string",
+                      "enum": [
+                        "secrets-locked",
+                        "secrets-unreadable",
+                        "unreachable"
                       ]
                     },
                     "paused": {
@@ -79902,6 +79982,14 @@
                         "unknown"
                       ]
                     },
+                    "unavailableCause": {
+                      "type": "string",
+                      "enum": [
+                        "secrets-locked",
+                        "secrets-unreadable",
+                        "unreachable"
+                      ]
+                    },
                     "paused": {
                       "type": "boolean"
                     },
@@ -80742,6 +80830,14 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {
@@ -81587,6 +81683,14 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {
@@ -82483,6 +82587,14 @@
                         "needs_reauth",
                         "unavailable",
                         "unknown"
+                      ]
+                    },
+                    "unavailableCause": {
+                      "type": "string",
+                      "enum": [
+                        "secrets-locked",
+                        "secrets-unreadable",
+                        "unreachable"
                       ]
                     },
                     "paused": {
@@ -83386,6 +83498,14 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -84213,6 +84333,14 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {
@@ -215730,6 +215858,14 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {

@@ -5,9 +5,9 @@ import {
   INTEGRATION_KIND_NAMES,
   INTEGRATIONS_MCP_WORDS,
   INTEGRATIONS_SIGN_IN_HOST,
+  type IntegrationUnavailableCause,
   type IntegrationView,
 } from "@shared/integrations";
-import type { SecretsView } from "@shared/secrets";
 import { useRef } from "react";
 import { menuItemForUseOn, type UseOnProject, UseOnTag } from "../accounts/UseOnPanel";
 import { Badge, Button, RowMenu, StatusDot, type StatusDotTone } from "../design";
@@ -79,13 +79,10 @@ export function integrationRowTitle(
   return `${name} · ${integration.account}`;
 }
 
-/** Secrets availability read by Settings -> Integrations for an unavailable Google row. */
-export type GoogleSecretsAvailability = SecretsView["availability"] | "unreadable";
-
-function googleUnavailableWords(name: string, secrets?: GoogleSecretsAvailability): string {
-  if (secrets === "locked") return m.integrationsMcpKeyLocked();
-  if (secrets === "available") return m.settingsForgeUnreachable({ host: name });
-  if (secrets !== undefined) return m.integrationsMcpKeyUnreadable();
+function googleUnavailableWords(name: string, cause?: IntegrationUnavailableCause): string {
+  if (cause === "secrets-locked") return m.integrationsMcpKeyLocked();
+  if (cause === "secrets-unreadable") return m.integrationsMcpKeyUnreadable();
+  if (cause === "unreachable") return m.settingsForgeUnreachable({ host: name });
   return m.settingsUsageNotAvailable();
 }
 
@@ -93,7 +90,6 @@ function googleUnavailableWords(name: string, secrets?: GoogleSecretsAvailabilit
 export function integrationRowView(
   integration: IntegrationView,
   way?: "cli",
-  googleSecrets?: GoogleSecretsAvailability,
 ): {
   tone: StatusDotTone;
   label: string;
@@ -115,7 +111,7 @@ export function integrationRowView(
     };
   }
   if (integration.kind === "google" && integration.health === "unavailable") {
-    const text = googleUnavailableWords(integration.name, googleSecrets);
+    const text = googleUnavailableWords(integration.name, integration.unavailableCause);
     return {
       tone: "warn",
       label: text,
@@ -169,7 +165,6 @@ export function integrationRowView(
 export function IntegrationRow({
   integration,
   client,
-  googleSecrets,
   onClient,
   clientChecking = false,
   way,
@@ -190,8 +185,6 @@ export function IntegrationRow({
   place?: IntegrationRowPlace;
   /** Google's client state, which outranks the row's health, and its one next step. */
   client?: GoogleClientState | undefined;
-  /** Home Secrets availability when a Google row is unavailable, so locked Secrets is not reported as a network failure. */
-  googleSecrets?: GoogleSecretsAvailability | undefined;
   onClient?: () => void;
   /** The row's return check asks Google again after its Google Cloud step. */
   clientChecking?: boolean;
@@ -213,7 +206,8 @@ export function IntegrationRow({
    */
   useOn?: { projects: readonly UseOnProject[]; onOpen: () => void } | undefined;
 }) {
-  const row = integrationRowView(integration, way, googleSecrets);
+  const row = integrationRowView(integration, way);
+  const needsGoogleSetup = googleRowNeedsSetup(integration) && Boolean(onSetUpAgain);
   const signInWords = integration.firstSignIn
     ? m.settingsIntegrationsSignIn()
     : m.settingsIntegrationsSignInAgain();
@@ -307,22 +301,16 @@ export function IntegrationRow({
           <Button
             variant="primary"
             size="sm"
-            pending={busy}
+            pending={!needsGoogleSetup && busy}
             pendingLabel={m.settingsIntegrationsStarting()}
-            onClick={onSignIn}
+            onClick={needsGoogleSetup ? onSetUpAgain : onSignIn}
           >
-            {signInWords}
+            {needsGoogleSetup ? m.integrationsGoogleSetUpAgain() : signInWords}
           </Button>
         )}
         {integration.kind === "google" && !client && !row.reauth && row.unavailable && (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={googleRowNeedsSetup(integration) && onSetUpAgain ? onSetUpAgain : onCheck}
-          >
-            {googleRowNeedsSetup(integration) && onSetUpAgain
-              ? m.integrationsGoogleSetUpAgain()
-              : m.settingsIntegrationsCheckNow()}
+          <Button variant="secondary" size="sm" onClick={needsGoogleSetup ? onSetUpAgain : onCheck}>
+            {needsGoogleSetup ? m.integrationsGoogleSetUpAgain() : m.settingsIntegrationsCheckNow()}
           </Button>
         )}
       </span>
@@ -349,7 +337,8 @@ export function IntegrationRow({
                 ]
               : []),
             { separator: true },
-            ...((integration.kind === "mcp" && integration.signIn) || integration.kind === "google"
+            ...((integration.kind === "mcp" && integration.signIn) ||
+            (integration.kind === "google" && !googleRowNeedsSetup(integration))
               ? [{ id: "sign-in", label: signInWords, onSelect: onSignIn }]
               : []),
             ...(integration.kind === "google" && onSetUpAgain
