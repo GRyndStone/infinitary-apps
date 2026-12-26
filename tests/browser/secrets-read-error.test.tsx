@@ -1,9 +1,8 @@
-import type { ThisMac } from "@shared/devices";
-import * as m from "@shared/i18n/messages.generated";
-import { SECRETS_WORDS, type SecretsView } from "@shared/secrets";
 import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { z } from "zod";
+import type { ThisMac } from "../../src/shared/devices";
+import * as m from "../../src/shared/i18n/messages.generated";
+import { SECRETS_WORDS, type SecretsView } from "../../src/shared/secrets";
 import { fakeBridge } from "./bridge";
 import { freshHome } from "./freshHome";
 import { openSize, openWindow } from "./window";
@@ -19,15 +18,17 @@ const VIEW_HOME: ThisMac = {
   caughtUp: 0,
 };
 
+// Matches the serialized ZodError thrown across Electron IPC when an older strict
+// client rejects an unrecognized SecretsView field (avoids importing `zod` into the
+// browser test page, where `browserLibraries()` keeps dependencies pre-bundled).
+const STRICT_SCHEMA_IPC_ERROR = new Error(
+  'Error invoking remote method \'inf:secrets:view\': ZodError: [{"code":"unrecognized_keys","keys":["alwaysAllowed"],"path":[],"message":"Unrecognized key: \\"alwaysAllowed\\""}]',
+);
+
 test("Settings -> Secrets replaces Reading Secrets with an honest error and Refresh button on schema failure, and recovers on Refresh", async () => {
   await openSize();
   const home = freshHome();
   const freshView = home["inf:secrets:view"] as SecretsView;
-  const parsed = z.strictObject({ availability: z.literal("available") }).safeParse({
-    availability: "available",
-    alwaysAllowed: [],
-  });
-  const schemaError = parsed.success ? new Error("schema") : parsed.error;
   let fail = true;
 
   const bridge = fakeBridge({
@@ -35,7 +36,7 @@ test("Settings -> Secrets replaces Reading Secrets with an honest error and Refr
     "inf:devices:this-mac": VIEW_HOME,
     "inf:secrets:shown": { shown: true },
     "inf:secrets:view": () => {
-      if (fail) throw schemaError;
+      if (fail) throw STRICT_SCHEMA_IPC_ERROR;
       return { ...freshView, availability: "available", home: "home-1" };
     },
   });
