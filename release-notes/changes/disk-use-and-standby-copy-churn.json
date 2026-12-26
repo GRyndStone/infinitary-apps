@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "id": "disk-use-and-standby-copy-churn",
+      "kind": "fix",
+      "area": "other",
+      "title": "Lower disk use and fewer background writes while crewmates work",
+      "body": "Keeping a copy of your first mate on another computer now batches Antigravity conversation updates, skips sending unchanged files, and leaves out Antigravity's temporary caches and logs. When an Antigravity session ends or a task closes, its conversation files fold back cleanly instead of leaving large files behind. Idle working copies kept for reuse now stay within a 4 GB total disk budget, failed task starts and refused purges clean up their folders cleanly, and the alpha stall summary keeps its size bounded while a version runs.",
+      "noPicture": "Nothing on screen changes: the fix lowers background disk writes and storage use.",
+      "noDocsSite": "The docs site does not describe internal disk budgets, copy batching or stall summary limits.",
+      "provenance": { "origin": "change" }
+    }
+  ],
+  "exclusions": []
+}
