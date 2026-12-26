@@ -123,7 +123,9 @@ async function stackGoesInto(
         ...[...named.map(({ head }) => head), ...(moved ? [moved] : [])].filter((head) =>
           holds.has(head),
         ),
-        ...(await otherVersionsUnder(tasks, { id: task.id, repoId: repo.id }, dir, version, fork)),
+        ...(
+          await otherVersionsUnder(tasks, { id: task.id, repoId: repo.id }, dir, version, fork)
+        ).map(({ head }) => head),
       ])
       .filter(({ taskId }) => taskId !== record.id && taskId !== task.id);
     const heads = [...new Set(others.map(({ head }) => head))];

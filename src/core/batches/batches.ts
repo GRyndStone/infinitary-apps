@@ -132,6 +132,7 @@ import {
 } from "./trial";
 import { BatchTurns, passPhases, type TurnKind, type TurnRequest } from "./turns";
 import { type BatchUnmerged, unmergedWait } from "./unmerged";
+import { type UnnamedBase, UnnamedBases } from "./unnamedBases";
 import { BATCH_WORDS } from "./words";
 import { awaitingWorkflows, workflowsRan } from "./workflows";
 
@@ -250,6 +251,13 @@ export type BatchesOptions = {
    * (`CombineInput.parentVersions`). Absent, none is known.
    */
   parentVersions?: CombineInput["parentVersions"];
+  /**
+   * For a change in line that names no task it was built on: the other task
+   * whose version its branch holds, and that task's branch, read from git and
+   * the task record (`UnnamedBases`). The change's version is in the project's
+   * folder. Absent, none is known.
+   */
+  unnamedBase?: (change: BatchChange, repo: RepoView) => Promise<UnnamedBase | undefined>;
   stackReplay?: (
     repo: RepoView,
     child: BatchChange,
@@ -440,6 +448,7 @@ export class Batches {
 
   private readonly rebuilds: BatchRebuilds;
   private readonly practice: BatchPractice;
+  private readonly unnamedBases: UnnamedBases;
   private readonly stories: BatchStories;
   private readonly merges: BatchMerges;
   private readonly controls: BatchControls;
@@ -457,6 +466,11 @@ export class Batches {
       record: (repoId) => this.record(repoId),
       save: (repoId, record) => this.save(repoId, record),
       stillAt: (repo) => this.stillAt(repo) && this.options.repos.get(repo.id)?.path === repo.path,
+    });
+    this.unnamedBases = new UnnamedBases({
+      options,
+      save: (repoId, record) => this.save(repoId, record),
+      stillAt: (repo) => this.stillAt(repo),
     });
     this.practice = new BatchPractice({
       options,
@@ -1044,6 +1058,7 @@ export class Batches {
       )
     )
       record = await this.rebuilds.markRebuilt(repo, record);
+    record = await this.unnamedBases.mark(repo, record);
     lap("rebuilt");
     if (record.open) record = await this.follow(repo, record);
     lap("follow");
@@ -1461,6 +1476,7 @@ export class Batches {
     if (record.open && !this.atBatchAddress(repo, record.open)) return record;
     const current = this.withCurrentApprovals(repo, record);
     if (current !== record) record = this.save(repo.id, current);
+    record = await this.unnamedBases.mark(repo, record);
     const wasHeld = Boolean(record.open?.hold);
     const everHeld = Boolean(
       record.open && (record.open.hold !== undefined || record.open.holds !== undefined),
