@@ -444,13 +444,22 @@ A paired phone never sees these questions: it has no Secrets page.
 Settings → Secrets opens in every window that controls the first mate, at the same bar as on the first mate's computer: the list and its search, Add secret, Replace, Forget, End access, Review request and Cancel request on a waiting request, Use history, Delete history, and Export history, which saves on the computer the window is on.
 `inf:secrets:shown`, `inf:secrets:view`, `inf:secrets:entry`, `inf:secrets:action` and `inf:secrets:history` reach views (the contract change `secrets-from-a-view`), and `SecretsSettings` checks which window asked through the connection's `askingView`, never a value the window sends.
 The connection answers those five only to a computer's window that lists the change: a phone keeps its own approval requests and is refused them, as an older window is.
-For `inf:secrets:view`, `inf:secrets:entry` and `inf:secrets:action`, `secretsViewFor` (`src/core/connection/secretsViewCompatibility.ts`) strips optional fields whose contract changes the requesting view did not list so older strict clients still read Secrets, and `SecretsTab` classifies schema, connection and channel errors separately from storage failures (`secretsReadError.ts`).
+For `inf:secrets:view`,
+`inf:secrets:entry` and `inf:secrets:action`,
+`secretsViewFor` (`src/core/connection/secretsViewCompatibility.ts`) strips optional fields whose contract changes the requesting view did not list so older strict clients still read Secrets,
+and `SecretsTab` classifies schema,
+connection and channel errors separately from storage failures (`secretsReadError.ts`).
 The window hears `inf:secrets:changed` as the first mate's computer does, and reads the page again each time its link comes back, since a change made while the link was down sends nothing.
 The window's own program handles clipboard and recovery file access; a raw Settings request from elsewhere cannot reach the first mate's own clipboard, pickers or confirmation prompt.
 Approves secret uses, Backup, Restore and Start over have their own approval checks ("Setting up from a computer that controls it", "Recovery boundary").
 Unlock and Set up keyring from another window never run the store's prompt, which shows only on that computer's screen.
 Where the first mate's store is GNOME Keyring, the view says so (`keyringPassword`), and the window takes the keyring password instead (`KeyringPasswordForm`), twice when it sets up a new keyring; Unlock carries it once inside the request (`password`, the contract change `secrets-keyring-password`), and the controller opens the keyring with it ("Opening GNOME Keyring with its password"), zero-fills its copy and records nothing of it.
-On an uninitialized headless home (`screen() === false`), once a paired window's password creates or unlocks an empty keyring, a controlling computer turns on an approver switch (`ask-phone`) while the keyring is already open, or a paired window saves an allowed secret (`put`), the controller initializes Secrets to `available` instead of waiting for a local window; on headed computers all three remote paths leave uninitialized storage local-only.
+On an uninitialized headless home (`screen() === false`),
+once a paired window's password creates or unlocks an empty keyring,
+a controlling computer turns on an approver switch (`ask-phone`) while the keyring is already open,
+or a paired window saves an allowed secret (`put`),
+the controller initializes Secrets to `available` instead of waiting for a local window;
+on headed computers all three remote paths leave uninitialized storage local-only.
 A password that leaves the keyring locked answers that it was wrong, and one sent for a keyring that no longer needs it answers that the keyring changed.
 For any other store the window shows Unlock off, with a line saying only that computer's own screen opens it.
 
