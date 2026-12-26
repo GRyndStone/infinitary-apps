@@ -71,6 +71,7 @@ const fileSchema = z.object({
     .default({}),
   /** Whether the conversations cleaned before their stores went too were looked for, once. */
   storesOwed: z.boolean().default(false),
+  /**
    * The computers whose tasks' saved outputs were put in line once
    * (`readOutputs`), by device id; this one's is empty.
    */
