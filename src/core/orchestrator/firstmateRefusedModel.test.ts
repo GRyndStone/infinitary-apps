@@ -236,6 +236,7 @@ describe("the first mate on a model its account refuses", () => {
       const t = setupWithFlagship({
         accounts,
         availableModels: [SOL, TERRA],
+        seatsNameTheirModel: true,
         ...(db ? { db } : {}),
       });
       t.setHeadroom("acct_personal", 20);
