@@ -13,6 +13,7 @@ import {
   writeAnsweredOf,
   writeSentSaid,
 } from "./integrationAsks";
+import { askerOf } from "./sharedAnswers";
 
 /**
  * The captain's click on a card that answers a crewmate's held write
@@ -223,7 +224,7 @@ export class CardWriteAsks {
       .steerCrewmate(
         taskId,
         {
-          facts: writeAnsweredOf(first, rest),
+          facts: writeAnsweredOf(first, rest, askerOf(this.core.options.tasks.get(taskId))),
           once: `write-answered:${first.id}`,
         },
         "captain",
