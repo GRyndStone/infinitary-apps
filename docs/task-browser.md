@@ -115,7 +115,7 @@ Such a stop ends the helper and the page's connections to that server;
 the guard keeps its address, its sign-in and every check, so nothing passes unguarded meanwhile, and its next connection to this Mac starts another helper.
 Each guard has a helper of its own, started at its first such connection and ended with it, so one task's stop never ends another task's connections.
 The helper listens on loopback alone, carries only a caller that opens with the secret its guard sent it, and decides nothing.
-A server's answer reaches the page whole, unchanged and in order, and so does what the page sends when the server finishes last;
+Through the helper, a server's answer reaches the page whole, unchanged and in order, and so does what the page sends when the server finishes last;
 once the server finishes, what the page still sends is not carried.
 WebRTC reaches its peers only through the guard (`disable_non_proxied_udp`), so it never goes around it.
 
