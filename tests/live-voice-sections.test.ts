@@ -8,8 +8,8 @@ import {
   sectionOutcome,
 } from "../scripts/live-voice/score.ts";
 import type { SectionLabel } from "../scripts/live-voice/sections.ts";
-import { cardNoteOf } from "../src/core/call/cardNote.ts";
 import { CallSectionHandles } from "../src/core/call/callSections.ts";
+import { cardNoteOf } from "../src/core/call/cardNote.ts";
 import { cardSections } from "../src/shared/cardBodySections.ts";
 import { cardSchema } from "../src/shared/cards.ts";
 
@@ -46,7 +46,11 @@ function asked(
   };
 }
 
-const showed = (section: string): PressRecord => ({ act: "cards.show-section", section, ran: true });
+const showed = (section: string): PressRecord => ({
+  act: "cards.show-section",
+  section,
+  ran: true,
+});
 /** A press the call refused, as for a handle no section has. */
 const refused: PressRecord = { act: "cards.show-section" };
 const scrolled: PressRecord = { act: "message.scroll-card-down", ran: true };
@@ -69,7 +73,10 @@ describe("the call replay's section asks", () => {
     expect(came(showed(BUILDS))).toEqual({ outcome: "right section", right: true });
     expect(came(refused, showed(BUILDS))).toEqual({ outcome: "right section", right: true });
     expect(came(showed(ROUTES))).toEqual({ outcome: "wrong section", right: false });
-    expect(came(showed(ROUTES), showed(BUILDS))).toEqual({ outcome: "wrong section", right: false });
+    expect(came(showed(ROUTES), showed(BUILDS))).toEqual({
+      outcome: "wrong section",
+      right: false,
+    });
     expect(came(scrolled)).toEqual({ outcome: "moved", right: false });
     expect(came(refused)).toEqual({ outcome: "stayed", right: false });
   });
@@ -80,7 +87,10 @@ describe("the call replay's section asks", () => {
       sectionOutcome(asked("Show me the risks.", risks, { said, presses }));
     const both = "Risks in the app, or risks in the switch-over?";
     expect(came(both)).toEqual({ outcome: "asked which", right: true });
-    expect(came("Do you mean the risks in the app?")).toEqual({ outcome: "asked which", right: false });
+    expect(came("Do you mean the risks in the app?")).toEqual({
+      outcome: "asked which",
+      right: false,
+    });
     expect(came(both, [scrolled])).toEqual({ outcome: "moved", right: false });
     expect(came("Here they are.", [showed("Risks in the app")])).toEqual({
       outcome: "wrong section",
@@ -100,7 +110,11 @@ describe("the call replay's section asks", () => {
   it("reports precision, recall, F1 and accuracy, and fails a voice on either fault", () => {
     const score = scoreReplay([
       asked("Show me the storage format for the markers.", storage, { presses: [showed(BUILDS)] }),
-      asked("Go to the routes you set aside.", { meant: ROUTES, by: "name" }, { presses: [showed(BUILDS)] }),
+      asked(
+        "Go to the routes you set aside.",
+        { meant: ROUTES, by: "name" },
+        { presses: [showed(BUILDS)] },
+      ),
       asked("Show me how you measured.", { meant: "How I measured", by: "name" }),
       asked("Show me the risks.", risks, { said: "In the app, or in the switch-over?" }),
       asked("How many markers can one task carry at most?", carries, { presses: [showed(BUILDS)] }),
@@ -153,7 +167,9 @@ describe("the replay's sectioned cards", () => {
     const words = "one row for each task and marker";
     expect(cardNoteOf(shown).text).not.toContain(words);
     const handles = new CallSectionHandles();
-    const note = cardNoteOf(shown, undefined, undefined, undefined, (listed) => handles.of(shown, listed));
+    const note = cardNoteOf(shown, undefined, undefined, undefined, (listed) =>
+      handles.of(shown, listed),
+    );
     expect(note.text).toContain(words);
     expect(note.text).toHaveLength(note.chars);
   });

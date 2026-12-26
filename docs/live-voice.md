@@ -726,8 +726,7 @@ Each ask is scored by the card the last move that brings one forward found (`sco
 A card found waiting off the stack counts as found, and an automation card counts for its rows.
 An ask two cards fit is right only when the voice asks which and names both, and an ask no card fits is right only when nothing moves; these asks have no route of their own, since asking straight away and a go-to that finds nothing both answer them.
 The lookups report precision (right cards among cards found), recall (asks naming one card that found it), F1, accuracy over every ask and the wrong-card count; they own their wrong cards, so `wrongCard` leaves them out.
-Calls 15 and 16 ask to see sections of real-sized cards, and ask questions those sections answer (`docs/live-voice/replay-sections.md`).
-A voice passes when every call held, accuracy is at least `PASS_ACCURACY` (0.9), it has none of the five press faults, it brought up no wrong card, and it showed no wrong section and moved nothing for a question; the run exits with a failure otherwise.
+A voice passes when every call held, accuracy is at least `PASS_ACCURACY` (0.9), and it has no press fault, wrong card or section fault (`docs/live-voice/replay-sections.md`); the run exits with a failure otherwise.
 A voice is listed for calls only once it passes, and a listed voice must pass again when its adapter or the call instructions change.
 Its voices include Gemini's, opened as a call opens them: the app's own key broker asks Google for a one-session token from the key in the environment, and the session opens on that token.
 Grok Voice at xAI and both Nova Sonic voices take no key: they open on a sign-in the app keeps, so the replay reads the app's own account store, read-only, and reaches only the account its command line names (`scripts/live-voice/signIns.ts`, `tests/live-voice-sign-ins.test.ts`).
