@@ -807,9 +807,10 @@ The access renews when it has less than one request's time left,
 and once more when Gmail refuses it;
 health is `needs_reauth` when Google refuses the lasting key or the person's own client,
 when the sign-in was made with a client the person no longer keeps,
-or when Secrets is open and a referenced hidden entry (`google-client` or `google-sign-in`) is confirmed missing (`ENOENT` through `SecretVault.entryState`),
+or when Secrets is open and a referenced hidden entry (`google-client` or `google-sign-in`) is confirmed missing (`ENOENT` through `SecretVault.inspectEntries`,
+which checks both metadata MAC and AES-256-GCM sealed decryption across all required entries),
 and `unavailable` when Google cannot be reached or fails,
-when a vault file is corrupt,
+when any required vault file is corrupt (invalid JSON, bad MAC or damaged sealed ciphertext),
 or when Secrets is locked or uninitialized.
 When Secrets is open and `google-client`'s hidden entry is missing during renewal or token exchange,
 Google clears the orphaned `google-client.json`,
@@ -1030,7 +1031,8 @@ Each group's foot holds the chips for the hosts it can still add, "+ GitHub" whi
 Where GitHub CLI is on a computer, one line under that code, and under the GitHub Enterprise key form, offers "Use GitHub CLI" for an organization that blocks apps like Infinitary.
 
 Connections holds every other connection, from every computer: each row shows its health dot, its name, who it is signed in as or where it runs, and how many actions are on.
-A sign-in row whose health is `unavailable` draws a warning state and an inline Check now button (or Set up again when Google has no client) instead of a green Signed in badge,
+A Google row whose health is `unavailable` draws an amber warning dot with high-contrast status copy (naming locked or unreadable Secrets when Secrets is not open,
+or unreachable Google when Secrets is open) and an inline Check now button (or Set up again when Google has no client) instead of a green Signed in badge,
 and Google's row menu also offers Sign in again and Set up again.
 An MCP program's row says it runs on the first mate's computer and an address server's names its host, both from the typed `runsAt` the core sends with the row, never from reading its command; the whole command is one press deeper, in a mono line under its actions in the open row and in Edit command.
 A row's chevron opens its actions under their group lines ("Group rules"), each with what it does, its rule and a switch, then what it can tell, and its menu checks it now, pauses or resumes it, sets its Use on ("Use on"), offers Edit command for local MCP servers, or signs out and removes it.

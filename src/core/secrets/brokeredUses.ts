@@ -124,19 +124,13 @@ export class BrokeredUses {
     // Read before the records, so a write to one of them from here on ends this use; another secret's write leaves it.
     const written = this.host.writes(refs);
     const entries: VaultEntry[] = [];
-    const missing: string[] = [];
+    let anyMissing = false;
     for (const ref of refs) {
       const entry = await ready.vault.entry(ref);
       // A registered app service may use hidden credentials; registration alone is not approval.
       if (!entry) {
-        const state = await ready.vault.entryState(ref);
-        // Any corrupt or unreadable entry stays opaque `unavailable`, never `gone` or `missing`.
-        if (state.kind === "missing") {
-          missing.push(ref);
-          continue;
-        }
-        await prepared.dispose?.();
-        return undefined;
+        anyMissing = true;
+        continue;
       }
       // A hand-over copies only a secret the crew's catalog lists.
       if (adapter.handsOver && !entry.discoverable) {
@@ -145,9 +139,12 @@ export class BrokeredUses {
       }
       entries.push(entry);
     }
-    if (missing.length > 0) {
+    if (anyMissing) {
+      // One typed readability/absence decision across every required ref (metadata MAC +
+      // AES-256-GCM sealed payload): any corrupt/unreadable record stays opaque `unavailable`.
+      const inspected = await ready.vault.inspectEntries(refs);
       await prepared.dispose?.();
-      return { gone: true, missing };
+      return inspected.kind === "missing" ? { gone: true, missing: inspected.missing } : undefined;
     }
     const authority = ready.authority.authority;
     const operation = sha256(canonical({ kind: "broker", facts }));

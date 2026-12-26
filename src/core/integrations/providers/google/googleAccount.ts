@@ -321,8 +321,8 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         },
         { reportMissing: true },
       );
-      if (used.state === "unavailable") {
-        if (used.missing?.length) {
+      if (used.state === "unavailable" || used.state === "invalidated") {
+        if (used.state === "unavailable" && used.missing?.length) {
           if (renewingAs.own && used.missing.includes(renewingAs.own.secret)) {
             shared.clearMissingClient(renewingAs.own);
             setHealth("needs_reauth");
