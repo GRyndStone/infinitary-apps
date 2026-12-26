@@ -357,12 +357,15 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       const id = randomUUID();
       exchanges.set(id, { own, form });
       try {
-        const used = await options.keys.use({
-          id: randomUUID(),
-          reason: m.integrationsGoogleExchangeReason(),
-          broker: GOOGLE_BROKER,
-          input: { exchange: id },
-        });
+        const used = await options.keys.use(
+          {
+            id: randomUUID(),
+            reason: m.integrationsGoogleExchangeReason(),
+            broker: GOOGLE_BROKER,
+            input: { exchange: id },
+          },
+          { reportMissing: true },
+        );
         if (used.state === "unavailable") {
           if (used.missing?.includes(own.secret)) {
             shared.clearMissingClient(own);

@@ -126,23 +126,24 @@ export class BrokeredUses {
     const entries: VaultEntry[] = [];
     const missing: string[] = [];
     for (const ref of refs) {
-      const state = await ready.vault.entryState(ref);
+      const entry = await ready.vault.entry(ref);
       // A registered app service may use hidden credentials; registration alone is not approval.
-      // Any corrupt or unreadable entry stays opaque `unavailable`, never `gone` or `missing`.
-      if (state.kind === "unreadable") {
+      if (!entry) {
+        const state = await ready.vault.entryState(ref);
+        // Any corrupt or unreadable entry stays opaque `unavailable`, never `gone` or `missing`.
+        if (state.kind === "missing") {
+          missing.push(ref);
+          continue;
+        }
         await prepared.dispose?.();
         return undefined;
       }
-      if (state.kind === "missing") {
-        missing.push(ref);
-        continue;
-      }
       // A hand-over copies only a secret the crew's catalog lists.
-      if (adapter.handsOver && !state.entry.discoverable) {
+      if (adapter.handsOver && !entry.discoverable) {
         await prepared.dispose?.();
         return { gone: true };
       }
-      entries.push(state.entry);
+      entries.push(entry);
     }
     if (missing.length > 0) {
       await prepared.dispose?.();

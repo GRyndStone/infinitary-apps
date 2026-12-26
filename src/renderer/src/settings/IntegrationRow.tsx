@@ -326,7 +326,6 @@ export function IntegrationRow({
             ...((integration.kind === "mcp" && integration.signIn) || integration.kind === "google"
               ? [{ id: "sign-in", label: signInWords, onSelect: onSignIn }]
               : []),
-              : []),
             ...(integration.kind === "google" && onSetUpAgain
               ? [
                   {

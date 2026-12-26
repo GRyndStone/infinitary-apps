@@ -294,7 +294,7 @@ function fullSecretsView(overrides: Partial<SecretsView> = {}): SecretsView {
     setup: "no-keyring",
     restart: true,
     keyringPassword: true,
-    seal: "ready",
+    seal: "user",
     copyLocked: true,
     setupConfirmation: "signed",
     copied: { ref: "deploy-key", clears: 1_700_000_200_000, concealed: true },
@@ -421,7 +421,7 @@ const GATED_FIELD_CHECKS: readonly GatedCheck[] = [
   },
   {
     change: "linux-sealed-secrets",
-    present: (v) => v.seal === "ready" && v.copyLocked === true,
+    present: (v) => v.seal === "user" && v.copyLocked === true,
     absent: (v) => v.seal === undefined && v.copyLocked === undefined,
   },
   {
