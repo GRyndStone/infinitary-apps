@@ -176,6 +176,12 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
   let fresh: GoogleAccountFolder | undefined;
   /** A sign-in Google issued as another account than its row's, waiting for the person's answer. */
   let held: { from: string; other: GoogleOtherSignIn; stop: () => void } | undefined;
+  /**
+   * Monotonic generation bumped whenever client credentials are saved, adopted,
+   * removed, or cleared so a delayed renewal or exchange cannot delete a client
+   * repaired while that call was in flight.
+   */
+  let clientGeneration = 0;
 
   const timeout = () => AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS);
 
@@ -253,17 +259,30 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       }),
     secretKept: (ref, except) =>
       all().some((entry) => entry !== except && entry.clients.read()?.secret === ref),
-    clearMissingClient: (own) => {
+    clientGeneration: () => clientGeneration,
+    bumpClientGeneration: () => {
+      clientGeneration += 1;
+    },
+    clearMissingClient: (own, expectedClientGen, expectedSecretGen) => {
+      if (clientGeneration !== expectedClientGen) return false;
+      if (expectedSecretGen !== undefined && options.keys.secretGeneration) {
+        if (options.keys.secretGeneration(own.secret) !== expectedSecretGen) return false;
+      }
+      let cleared = false;
       for (const account of all()) {
         const current = account.clients.read();
         if (current?.id === own.id && current.secret === own.secret) {
           account.clients.remove();
+          cleared = true;
           const signed = account.record();
-          if (signed && signed.client === own.id && signed.health !== "needs_reauth")
-            account.store.write({ ...signed, health: "needs_reauth" });
+          if (signed && signed.client === own.id) account.markClientMissing();
         }
       }
-      options.changed();
+      if (cleared) {
+        clientGeneration += 1;
+        options.changed();
+      }
+      return true;
     },
   };
 
@@ -355,6 +374,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
       register();
       const id = randomUUID();
+      const expectedClientGen = shared.clientGeneration();
       exchanges.set(id, { own, form });
       try {
         const used = await options.keys.use(
@@ -368,7 +388,11 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         );
         if (used.state === "unavailable" || used.state === "invalidated") {
           if (used.state === "unavailable" && used.missing?.includes(own.secret)) {
-            shared.clearMissingClient(own);
+            shared.clearMissingClient(
+              own,
+              expectedClientGen,
+              used.missingGenerations?.[own.secret],
+            );
             throw new Error(m.integrationsGoogleSetUpFirst());
           }
           throw new Error(options.keys.shown() ? SECRETS_LOCKED : NO_SECRETS);

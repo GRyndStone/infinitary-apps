@@ -44,11 +44,7 @@ import { landOnForge } from "./forgeLanding";
 import { IntegrationActions, pressKey } from "./IntegrationActions";
 import { InboxDeleteRow, InboxSection } from "./IntegrationInbox";
 import { IntegrationKeys } from "./IntegrationKeys";
-import {
-  type GoogleSecretsAvailability,
-  IntegrationRow,
-  type IntegrationRowPlace,
-} from "./IntegrationRow";
+import { IntegrationRow, type IntegrationRowPlace } from "./IntegrationRow";
 import { IntegrationNoticeAside, ReturnPaste } from "./IntegrationSignInAsides";
 import { splitIntegrations } from "./integrationSplit";
 import "./integrations.css";
@@ -202,41 +198,6 @@ export function IntegrationsTab() {
   const [pressed, setPressed] = useState(NO_PRESSES);
   const presses = useRef(new Map<string, number>());
   const connections = view.integrations;
-  const hasUnavailableGoogle = connections.some(
-    (row) => row.kind === "google" && row.health === "unavailable",
-  );
-  // Read Secrets state only while a Google row is unavailable, so locked Secrets is surfaced
-  // directly instead of misreporting Google as unreachable.
-  const [googleSecrets, setGoogleSecrets] = useState<GoogleSecretsAvailability | undefined>(
-    undefined,
-  );
-  useEffect(() => {
-    if (!hasUnavailableGoogle) {
-      setGoogleSecrets(undefined);
-      return;
-    }
-    let live = true;
-    const read = async () => {
-      try {
-        const offer = await window.infinitary.secrets.shown();
-        if (!live) return;
-        if (!offer?.shown) {
-          setGoogleSecrets("not-enabled");
-          return;
-        }
-        const secrets = await window.infinitary.secrets.view();
-        if (live) setGoogleSecrets(secrets.availability);
-      } catch {
-        if (live) setGoogleSecrets("unreadable");
-      }
-    };
-    void read();
-    const off = window.infinitary.secrets.onChange(() => void read());
-    return () => {
-      live = false;
-      off();
-    };
-  }, [hasUnavailableGoogle]);
   useEffect(() => {
     if (!loaded) return;
     if (!connections.length) {
@@ -795,11 +756,6 @@ export function IntegrationsTab() {
           integration={integration}
           place={place}
           client={client}
-          googleSecrets={
-            integration.kind === "google" && integration.health === "unavailable"
-              ? googleSecrets
-              : undefined
-          }
           onClient={
             (client?.next === "open" || client?.next === "turn-on") && client.link
               ? () => {

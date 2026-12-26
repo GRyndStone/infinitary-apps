@@ -25,13 +25,19 @@ const STRICT_SCHEMA_IPC_ERROR = new Error(
   'Error invoking remote method \'inf:secrets:view\': ZodError: [{"code":"unrecognized_keys","keys":["alwaysAllowed"],"path":[],"message":"Unrecognized key: \\"alwaysAllowed\\""}]',
 );
 
-const VERSION_REFUSAL_IPC_ERROR = new Error(
-  "Error invoking remote method 'inf:secrets:view': inf:secrets:view only reads from a home on 11.0.0 until it is updated.",
+// Matches `src/core/connection/deviceRequest.ts` when an older view invokes a change channel on a newer home.
+const VERSION_REFUSAL_ACTION_IPC_ERROR = new Error(
+  "Error invoking remote method 'inf:secrets:action': inf:secrets:action changes something, and a device on contract 10.1.0 only reads from a home on 11.0.0 until it is updated.",
+);
+
+// Matches `src/main/view/viewBackend.ts` when the paired home drops out of reach on a post-load read.
+const OUT_OF_REACH_READ_IPC_ERROR = new Error(
+  "Error invoking remote method 'inf:secrets:view': Linux PC is out of reach. Try again once it is back.",
 );
 
 // openWindow defines non-configurable window.infinitary once per browser file,
 // so all paired SecretsTab transitions run sequentially in one live window.
-test("Settings -> Secrets handles initial schema failure, post-load read retry over action error, and headless remoteInitHere first save", async () => {
+test("Settings -> Secrets handles initial schema failure, action version refusal, post-load read retry, and headless remoteInitHere first save", async () => {
   await openSize();
   const home = freshHome();
   const freshView = home["inf:secrets:view"] as SecretsView;
@@ -64,7 +70,7 @@ test("Settings -> Secrets handles initial schema failure, post-load read retry o
       return currentView;
     },
     "inf:secrets:action": () => {
-      throw new Error("storage action failed");
+      throw VERSION_REFUSAL_ACTION_IPC_ERROR;
     },
     "inf:secrets:entry": (input: { label: string; environment: string }) => {
       savedLabel = input.label;
@@ -116,19 +122,21 @@ test("Settings -> Secrets handles initial schema failure, post-load read retry o
   await expect.poll(() => document.querySelector("[data-secrets-keys]")).not.toBeNull();
   expect(alertText()).toBe("");
 
-  // 2. After initial load: trigger an action error, then fail a subsequent read with a negotiated
-  //    version refusal. The read error must supersede the prior action error AND show Refresh even
-  //    though prior view data is loaded, then recover on Refresh without leaving Settings.
+  // 2. After initial load: trigger a negotiated version refusal on the change/action channel
+  //    (inf:secrets:action -> newer-version update wording), then fail a subsequent read with a
+  //    real transport outage (inf:secrets:view -> out-of-reach wording). The read error must
+  //    supersede the prior action error AND show Refresh even though prior view data is loaded,
+  //    then recover on Refresh without leaving Settings.
   const cancelRequest = page
     .elementLocator(secretsSection())
     .getByRole("button", { name: m.settingsSecretsCancelRequest(), exact: true });
   await expect.element(cancelRequest).toBeVisible();
   await userEvent.click(cancelRequest);
-  await expect.poll(alertText).toBe(SECRETS_WORDS.unavailable);
-
-  readFailure = VERSION_REFUSAL_IPC_ERROR;
-  bridge.push("inf:secrets:changed", {});
   await expect.poll(alertText).toBe(m.viewPillNewer({ name: "Linux PC" }));
+
+  readFailure = OUT_OF_REACH_READ_IPC_ERROR;
+  bridge.push("inf:secrets:changed", {});
+  await expect.poll(alertText).toBe(m.viewOwnListOutOfReach({ mac: "Linux PC" }));
   const refreshAfterLoad = page
     .elementLocator(secretsSection())
     .getByRole("button", { name: m.settingsSecretsRefresh(), exact: true });

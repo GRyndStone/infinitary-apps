@@ -435,6 +435,19 @@ export const integrationDiscordRequestSchema = z.discriminatedUnion("ask", [
 ]);
 export type IntegrationDiscordRequest = z.infer<typeof integrationDiscordRequestSchema>;
 
+/**
+ * Closed per-connection cause when an integration's health is `unavailable`
+ * (`integration-unavailable-cause`): locked Secrets, unreadable Secrets
+ * (including a corrupt hidden entry on an open vault), or the remote service
+ * being unreachable. Never carries secret references or raw error text.
+ */
+export const integrationUnavailableCauseSchema = z.enum([
+  "secrets-locked",
+  "secrets-unreadable",
+  "unreachable",
+]);
+export type IntegrationUnavailableCause = z.infer<typeof integrationUnavailableCauseSchema>;
+
 export const integrationViewSchema = z
   .object({
     id: integrationIdSchema,
@@ -449,6 +462,8 @@ export const integrationViewSchema = z
     account: z.string().max(100).nullable(),
     /** The sign-in's health, through the five rules (`docs/quota.md`). */
     health: forgeSignInStateSchema,
+    /** Why an unavailable connection failed (`integration-unavailable-cause`); absent unless `health` is `unavailable`. */
+    unavailableCause: integrationUnavailableCauseSchema.optional(),
     /** Paused: nobody reaches it until it is resumed. */
     paused: z.boolean(),
     /**

@@ -1,6 +1,5 @@
 import type { IntegrationView } from "@shared/integrations";
 import type { InvokeResponse } from "@shared/ipc";
-import type { SecretsView } from "@shared/secrets";
 import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import * as m from "../../src/shared/i18n/messages.generated";
@@ -8,12 +7,13 @@ import { fakeBridge } from "./bridge";
 import { freshHome } from "./freshHome";
 import { openSize, openWindow } from "./window";
 
-const GOOGLE_UNAVAILABLE: IntegrationView = {
+const GOOGLE_BASE: IntegrationView = {
   id: "google",
   kind: "google",
   name: "Google",
   account: "octo@example.com",
   health: "unavailable",
+  unavailableCause: "secrets-locked",
   paused: false,
   client: { kept: true },
   actions: [
@@ -45,36 +45,30 @@ const MCP_UNAVAILABLE: IntegrationView = {
   ],
 };
 
-test("an unavailable Google row surfaces locked Secrets vs Google unreachable truthfully, offers recovery actions, and leaves non-Google and MCP rows unchanged", async () => {
+test("Google row renders per-connection unavailableCause, Set up again on missing client, and leaves non-Google rows unchanged", async () => {
   await openSize();
   const home = freshHome();
   const list = home["inf:integrations:list"] as InvokeResponse<"inf:integrations:list">;
-  const freshSecrets = home["inf:secrets:view"] as SecretsView;
   const secretsLocked =
     "Google waits for Secrets, which is locked, not set up or cannot open now. Unlock or set it up in Settings -> Secrets.";
-  let secretsAvailability: SecretsView["availability"] = "locked";
-  let googleHealth: IntegrationView["health"] = "unavailable";
+  let googleRowState: IntegrationView = { ...GOOGLE_BASE };
 
   const currentList = () => ({
     ...list,
-    integrations: [
-      { ...GOOGLE_UNAVAILABLE, health: googleHealth },
-      GITHUB_UNAVAILABLE,
-      MCP_UNAVAILABLE,
-    ],
+    integrations: [googleRowState, GITHUB_UNAVAILABLE, MCP_UNAVAILABLE],
   });
 
   const bridge = fakeBridge({
     ...home,
-    "inf:secrets:shown": { shown: true },
-    "inf:secrets:view": () => ({
-      ...freshSecrets,
-      availability: secretsAvailability,
-    }),
     "inf:integrations:list": currentList,
     "inf:integrations:check": () => {
-      if (secretsAvailability !== "available") throw new Error(secretsLocked);
-      googleHealth = "ok";
+      if (googleRowState.unavailableCause === "secrets-locked") throw new Error(secretsLocked);
+      googleRowState = {
+        ...GOOGLE_BASE,
+        health: "ok",
+        unavailableCause: undefined,
+        client: { kept: true },
+      };
       return currentList();
     },
   });
@@ -88,7 +82,7 @@ test("an unavailable Google row surfaces locked Secrets vs Google unreachable tr
   const googleRow = () => document.querySelector<HTMLElement>('[data-integration-row="google"]');
   await expect.poll(googleRow).not.toBeNull();
 
-  // 1. When Secrets is locked, Google row names locked Secrets (never "Could not reach Google").
+  // 1. Typed per-connection secrets-locked cause (never "Could not reach Google" or "Signed in").
   await expect
     .poll(() => googleRow()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent)
     .toBe(m.integrationsMcpKeyLocked());
@@ -112,44 +106,111 @@ test("an unavailable Google row surfaces locked Secrets vs Google unreachable tr
     .poll(() => document.querySelector('[role="alert"]')?.textContent)
     .toContain(secretsLocked);
 
-  // 3. Row menu exposes Sign in again and Set up again; Set up again opens the Google client setup form.
-  const menuButton = googleRow()?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
-  if (!menuButton) throw new Error("expected Google row menu trigger");
-  await userEvent.click(page.elementLocator(menuButton));
-
+  // 3. Open vault with corrupt/unreadable Google entry carries unavailableCause="secrets-unreadable":
+  //    never blames Google network reachability, even though Secrets store itself is available.
+  googleRowState = {
+    ...GOOGLE_BASE,
+    health: "unavailable",
+    unavailableCause: "secrets-unreadable",
+  };
+  bridge.push("inf:integrations", currentList());
   await expect
-    .element(page.getByRole("menuitem", { name: m.settingsIntegrationsSignInAgain(), exact: true }))
-    .toBeVisible();
-  const setUpAgain = page.getByRole("menuitem", {
-    name: m.integrationsGoogleSetUpAgain(),
-    exact: true,
-  });
-  await expect.element(setUpAgain).toBeVisible();
-  await userEvent.click(setUpAgain);
+    .poll(() => googleRow()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent)
+    .toBe(m.integrationsMcpKeyUnreadable());
 
+  // 4. Missing-client state (needs_reauth + client.kept === false): primary button says "Set up again"
+  //    (NOT "Sign in again"), clicking it opens Google setup, and row menu omits "Sign in again".
+  googleRowState = {
+    ...GOOGLE_BASE,
+    health: "needs_reauth",
+    unavailableCause: undefined,
+    client: { kept: false },
+  };
+  bridge.push("inf:integrations", currentList());
+  await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("needs_reauth");
+  await expect
+    .poll(
+      () => googleRow()?.querySelector<HTMLButtonElement>(".fm-forges-action button")?.innerText,
+    )
+    .toBe(m.integrationsGoogleSetUpAgain());
+  expect(googleRow()?.querySelector(".fm-forges-action")?.textContent).not.toContain(
+    m.settingsIntegrationsSignInAgain(),
+  );
+
+  // Open row menu while client is missing: offers Set up again and omits Sign in again.
+  const menuButtonMissing = googleRow()?.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="menu"]',
+  );
+  if (!menuButtonMissing) throw new Error("expected Google row menu trigger");
+  await userEvent.click(page.elementLocator(menuButtonMissing));
+  await expect
+    .element(page.getByRole("menuitem", { name: m.integrationsGoogleSetUpAgain(), exact: true }))
+    .toBeVisible();
+  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain(
+    m.settingsIntegrationsSignInAgain(),
+  );
+  await userEvent.keyboard("{Escape}");
+
+  // Pressing primary "Set up again" opens the Google setup form directly.
+  const primarySetUpAgain = googleRow()?.querySelector<HTMLButtonElement>(
+    ".fm-forges-action button",
+  );
+  if (!primarySetUpAgain) throw new Error("expected primary Set up again button");
+  await userEvent.click(page.elementLocator(primarySetUpAgain));
   await expect
     .poll(() => document.querySelector('[data-integration-setup="google"]'))
     .not.toBeNull();
-
-  // Cancel setup to return to the closed row.
   await userEvent.click(
     page
       .elementLocator(document.querySelector('[data-integration-setup="google"]') as HTMLElement)
       .getByRole("button", { name: m.integrationsSignInCancel(), exact: true }),
   );
 
-  // 4. Once Secrets is unlocked/available, an unavailable Google row reports Google unreachable,
-  //    and pressing Check now recovers the row to ok (Signed in).
-  secretsAvailability = "available";
-  bridge.push("inf:secrets:changed", {});
+  // 5. Reauth with client kept (needs_reauth + client.kept === true): primary button IS "Sign in again"
+  //    and row menu exposes both "Sign in again" and "Set up again".
+  googleRowState = {
+    ...GOOGLE_BASE,
+    health: "needs_reauth",
+    unavailableCause: undefined,
+    client: { kept: true },
+  };
+  bridge.push("inf:integrations", currentList());
+  await expect
+    .poll(
+      () => googleRow()?.querySelector<HTMLButtonElement>(".fm-forges-action button")?.innerText,
+    )
+    .toBe(m.settingsIntegrationsSignInAgain());
+
+  const menuButtonKept = googleRow()?.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="menu"]',
+  );
+  if (!menuButtonKept) throw new Error("expected Google row menu trigger");
+  await userEvent.click(page.elementLocator(menuButtonKept));
+  await expect
+    .element(page.getByRole("menuitem", { name: m.settingsIntegrationsSignInAgain(), exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("menuitem", { name: m.integrationsGoogleSetUpAgain(), exact: true }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+
+  // 6. Real Google network outage carries unavailableCause="unreachable" and recovers on Check now.
+  googleRowState = {
+    ...GOOGLE_BASE,
+    health: "unavailable",
+    unavailableCause: "unreachable",
+    client: { kept: true },
+  };
+  bridge.push("inf:integrations", currentList());
   await expect
     .poll(() => googleRow()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent)
     .toBe(m.settingsForgeUnreachable({ host: "Google" }));
 
-  const checkNowAfterUnlock = page
-    .elementLocator(googleRow() as HTMLElement)
-    .getByRole("button", { name: m.settingsIntegrationsCheckNow(), exact: true });
-  await userEvent.click(checkNowAfterUnlock);
+  const checkNowAfterUnlock = googleRow()?.querySelector<HTMLButtonElement>(
+    ".fm-forges-action button",
+  );
+  if (!checkNowAfterUnlock) throw new Error("expected Check now button");
+  await userEvent.click(page.elementLocator(checkNowAfterUnlock));
   await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
   expect(googleRow()?.textContent).toContain(m.settingsIntegrationsSignedIn());
 });

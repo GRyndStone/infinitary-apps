@@ -56,42 +56,39 @@ describe("Google row states in Settings -> Integrations", () => {
       reauth: false,
     });
 
-    // Locked Secrets: never misreport as "Could not reach Google".
-    const locked = integrationRowView(
-      { ...GOOGLE_BASE, health: "unavailable" },
-      undefined,
-      "locked",
-    );
+    // Typed per-connection Secrets locked cause: never misreport as "Could not reach Google".
+    const locked = integrationRowView({
+      ...GOOGLE_BASE,
+      health: "unavailable",
+      unavailableCause: "secrets-locked",
+    });
     expect(locked.tone).toBe("warn");
     expect(locked.unavailable).toBe(true);
     expect(locked.reauth).toBe(false);
     expect(locked.problem).toEqual({ tone: "warn", text: m.integrationsMcpKeyLocked() });
 
-    // Uninitialized / unavailable / unreadable Secrets: point to Secrets instead of network failure.
-    for (const state of [
-      "uninitialized",
-      "unavailable",
-      "lost",
-      "tampered",
-      "not-enabled",
-      "unreadable",
-    ] as const) {
-      const view = integrationRowView({ ...GOOGLE_BASE, health: "unavailable" }, undefined, state);
-      expect(view.problem).toEqual({ tone: "warn", text: m.integrationsMcpKeyUnreadable() });
-    }
+    // Typed per-connection Secrets unreadable cause (including open vault with corrupt hidden entry).
+    const unreadable = integrationRowView({
+      ...GOOGLE_BASE,
+      health: "unavailable",
+      unavailableCause: "secrets-unreadable",
+    });
+    expect(unreadable.tone).toBe("warn");
+    expect(unreadable.unavailable).toBe(true);
+    expect(unreadable.problem).toEqual({ tone: "warn", text: m.integrationsMcpKeyUnreadable() });
 
-    // Secrets is confirmed open: Google itself was unreachable.
-    const unreachable = integrationRowView(
-      { ...GOOGLE_BASE, health: "unavailable" },
-      undefined,
-      "available",
-    );
+    // Typed per-connection unreachable cause: Google itself could not be reached.
+    const unreachable = integrationRowView({
+      ...GOOGLE_BASE,
+      health: "unavailable",
+      unavailableCause: "unreachable",
+    });
     expect(unreachable.problem).toEqual({
       tone: "warn",
       text: m.settingsForgeUnreachable({ host: "Google" }),
     });
 
-    // Secrets state not yet read: neutral unavailable wording, never blames Google network reachability.
+    // Absent cause (e.g. older home or pre-check startup): neutral unavailable wording, never guesses.
     const neutral = integrationRowView({ ...GOOGLE_BASE, health: "unavailable" });
     expect(neutral.problem).toEqual({ tone: "warn", text: m.settingsUsageNotAvailable() });
 

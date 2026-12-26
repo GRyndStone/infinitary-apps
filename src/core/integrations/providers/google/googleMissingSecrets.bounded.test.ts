@@ -136,10 +136,12 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
               .call("Google", "search_mail", { max: 1 }, undefined, "Check mail");
 
             const remainingClient = new GoogleClientStore(world.dir).read();
-            const health = world.integrations.view().integrations[0]?.health;
+            const row = world.integrations.view().integrations[0];
+            const health = row?.health;
+            const unavailableCause = row?.unavailableCause;
             const label = `${custodyMode}/${clientMode}/${signInMode}`;
-            // CWE-200 & strict schema regression: missing refs must never leak onto SecretsView
-            // uses, entries, message, or any newly appended history record.
+            // CWE-200 & strict schema regression: missing refs and generations must never leak onto
+            // SecretsView uses, entries, message, or any newly appended history record.
             const rawView = await world.keys.keys.view();
             const parsedView = secretsViewSchema.safeParse(rawView);
             if (!parsedView.success) {
@@ -154,7 +156,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
                 message: parsedView.data.message,
                 newHistory,
               });
-              if (surface.includes('"missing"')) {
+              if (surface.includes('"missing"') || surface.includes('"missingGenerations"')) {
                 failures.push(`${label}: SecretsView leaked a missing field: ${surface}`);
               }
               if (clientMode === "missing" && surface.includes(clientRef)) {
@@ -177,9 +179,14 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
             const allGood = custodyOpen && clientMode === "present" && signInMode === "present";
 
             if (allGood) {
-              if (call.refused !== undefined || health !== "ok" || !remainingClient) {
+              if (
+                call.refused !== undefined ||
+                health !== "ok" ||
+                unavailableCause !== undefined ||
+                !remainingClient
+              ) {
                 failures.push(
-                  `${label}: expected ok, got refused=${call.refused} health=${health} client=${!!remainingClient}`,
+                  `${label}: expected ok, got refused=${call.refused} health=${health} cause=${unavailableCause} client=${!!remainingClient}`,
                 );
               }
             } else if (clientMissing) {
@@ -187,10 +194,11 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
                 call.refused !== "refused" ||
                 !call.text.includes(m.integrationsGoogleSetUpFirst()) ||
                 health !== "needs_reauth" ||
+                unavailableCause !== undefined ||
                 remainingClient !== undefined
               ) {
                 failures.push(
-                  `${label}: expected orphaned client removed + needs_reauth + setup-first, got health=${health} client=${!!remainingClient} text=${call.text}`,
+                  `${label}: expected orphaned client removed + needs_reauth + setup-first, got health=${health} cause=${unavailableCause} client=${!!remainingClient} text=${call.text}`,
                 );
               }
             } else if (signInOnlyMissing) {
@@ -198,23 +206,27 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
                 call.refused !== "refused" ||
                 !call.text.includes(SIGN_IN_AGAIN) ||
                 health !== "needs_reauth" ||
+                unavailableCause !== undefined ||
                 remainingClient?.id !== OWN_CLIENT_ID
               ) {
                 failures.push(
-                  `${label}: expected client kept + needs_reauth + SIGN_IN_AGAIN, got health=${health} client=${remainingClient?.id} text=${call.text}`,
+                  `${label}: expected client kept + needs_reauth + SIGN_IN_AGAIN, got health=${health} cause=${unavailableCause} client=${remainingClient?.id} text=${call.text}`,
                 );
               }
             } else {
               // Locked, uninitialized, unavailable, or ANY corrupt vault entry (JSON or sealed):
-              // never delete google-client.json and report SECRETS_LOCKED.
+              // never delete google-client.json and carry the exact per-connection Secrets cause.
+              const expectedCause =
+                custodyMode === "locked" ? "secrets-locked" : "secrets-unreadable";
               if (
                 call.refused !== "refused" ||
                 !call.text.includes(SECRETS_LOCKED) ||
                 health !== "unavailable" ||
+                unavailableCause !== expectedCause ||
                 remainingClient?.id !== OWN_CLIENT_ID
               ) {
                 failures.push(
-                  `${label}: expected SECRETS_LOCKED + unavailable + client preserved, got health=${health} client=${remainingClient?.id} text=${call.text}`,
+                  `${label}: expected SECRETS_LOCKED + unavailable(${expectedCause}) + client preserved, got health=${health} cause=${unavailableCause} client=${remainingClient?.id} text=${call.text}`,
                 );
               }
             }
@@ -344,10 +356,11 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     });
     expect(receipt.state).toBe("unavailable");
     expect("missing" in receipt).toBe(false);
+    expect("missingGenerations" in receipt).toBe(false);
     expect(JSON.stringify(receipt)).not.toContain(clientRef);
     expect(JSON.stringify(receipt)).not.toContain(signInRef);
 
-    // 2. Default use() without reportMissing: never exposes missing refs.
+    // 2. Default use() without reportMissing: never exposes missing refs or generations.
     const defaultUse = await world.keys.keys.use({
       id: "default-use-privacy-check",
       reason: "Check default use boundary",
@@ -356,9 +369,10 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     });
     expect(defaultUse).toEqual({ state: "unavailable", why: "gone" });
     expect("missing" in defaultUse).toBe(false);
+    expect("missingGenerations" in defaultUse).toBe(false);
 
-    // 3. Opt-in use({ reportMissing: true }): returns the missing ref only to the caller,
-    //    and never leaks it into SecretsView (uses, entries, message, or new history).
+    // 3. Opt-in use({ reportMissing: true }): returns the missing ref and its generation only to
+    //    the caller, and never leaks either into SecretsView.
     const optInUse = await world.keys.keys.use(
       {
         id: "opt-in-use-check",
@@ -368,7 +382,12 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       },
       { reportMissing: true },
     );
-    expect(optInUse).toEqual({ state: "unavailable", why: "gone", missing: [clientRef] });
+    expect(optInUse).toEqual({
+      state: "unavailable",
+      why: "gone",
+      missing: [clientRef],
+      missingGenerations: { [clientRef]: expect.any(String) },
+    });
 
     const view = secretsViewSchema.parse(await world.keys.keys.view());
     expect(view.history).toHaveLength(historyBefore);
@@ -378,8 +397,165 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       message: view.message,
     });
     expect(surface).not.toContain('"missing"');
+    expect(surface).not.toContain('"missingGenerations"');
     expect(surface).not.toContain(clientRef);
-    expect(view.uses.every((u) => !("missing" in u))).toBe(true);
+    expect(view.uses.every((u) => !("missing" in u) && !("missingGenerations" in u))).toBe(true);
+  });
+
+  it("held-continuation: delayed renew() absence result never deletes a freshly re-saved in-place client", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    await world.integrations.signIn("google", NOTICE_ACCEPTED);
+    await probeArrived(world);
+
+    const client = new GoogleClientStore(world.dir).read();
+    if (!client) throw new Error("expected kept client");
+    mutateVaultEntry(world.keys.dir, client.secret, "missing");
+    world.clock.now += 4_000_000;
+
+    // Hold the first brokered use() right after Secrets observes the missing client ref.
+    const originalUse = world.keys.keys.use.bind(world.keys.keys);
+    let arrived!: () => void;
+    let release!: () => void;
+    const pausedAtUse = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let intercepted = false;
+    world.keys.keys.use = async (input, opts) => {
+      const answer = await originalUse(input, opts);
+      if (!intercepted && opts?.reportMissing && answer.missing?.includes(client.secret)) {
+        intercepted = true;
+        arrived();
+        await gate;
+      }
+      return answer;
+    };
+
+    const delayedCheck = world.integrations.check("google").catch((error: unknown) => error);
+    await pausedAtUse;
+
+    // Repair the SAME client id in place (reusing the exact same client.secret ref) while renew() is held.
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    expect(new GoogleClientStore(world.dir).read()).toEqual(client);
+
+    // Release the stale renewal: it must not clear google-client.json or overwrite health to needs_reauth.
+    release();
+    const firstResult = await delayedCheck;
+    expect(firstResult).toBeInstanceOf(Error);
+    expect(new GoogleClientStore(world.dir).read()).toEqual(client);
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "ok",
+      client: { kept: true },
+    });
+
+    // A fresh check immediately renews cleanly using the repaired client.
+    await expect(world.integrations.check("google")).resolves.toBeDefined();
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "ok",
+      client: { kept: true },
+    });
+  });
+
+  it("held-continuation: delayed exchangeAs() absence result never deletes a freshly re-saved in-place client", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    const client = new GoogleClientStore(world.dir).read();
+    if (!client) throw new Error("expected kept client");
+    mutateVaultEntry(world.keys.dir, client.secret, "missing");
+
+    const originalUse = world.keys.keys.use.bind(world.keys.keys);
+    let arrived!: () => void;
+    let release!: () => void;
+    const pausedAtUse = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let intercepted = false;
+    world.keys.keys.use = async (input, opts) => {
+      const answer = await originalUse(input, opts);
+      if (!intercepted && opts?.reportMissing && answer.missing?.includes(client.secret)) {
+        intercepted = true;
+        arrived();
+        await gate;
+      }
+      return answer;
+    };
+
+    const delayedSignIn = world.integrations
+      .signIn("google", NOTICE_ACCEPTED)
+      .catch((error: unknown) => error);
+    await pausedAtUse;
+
+    // Repair the SAME client in place before exchangeAs() resumes with its stale absence result.
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    release();
+    expect(await delayedSignIn).toBeInstanceOf(Error);
+
+    expect(new GoogleClientStore(world.dir).read()).toEqual(client);
+    // Signing in again now succeeds using the preserved repaired client.
+    await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).resolves.toBeDefined();
+    await probeArrived(world);
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "ok",
+      client: { kept: true },
+    });
+  });
+
+  it("held-continuation: custody secret write advancing secretGeneration blocks stale client deletion even without keepClient", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    await world.integrations.signIn("google", NOTICE_ACCEPTED);
+    await probeArrived(world);
+
+    const client = new GoogleClientStore(world.dir).read();
+    if (!client) throw new Error("expected kept client");
+    mutateVaultEntry(world.keys.dir, client.secret, "missing");
+    world.clock.now += 4_000_000;
+
+    const originalUse = world.keys.keys.use.bind(world.keys.keys);
+    let arrived!: () => void;
+    let release!: () => void;
+    const pausedAtUse = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let intercepted = false;
+    world.keys.keys.use = async (input, opts) => {
+      const answer = await originalUse(input, opts);
+      if (!intercepted && opts?.reportMissing && answer.missing?.includes(client.secret)) {
+        intercepted = true;
+        arrived();
+        await gate;
+      }
+      return answer;
+    };
+
+    const delayedCheck = world.integrations.check("google").catch((error: unknown) => error);
+    await pausedAtUse;
+
+    // Restore the hidden secret directly in Secrets (advancing secretGeneration without calling keepClient).
+    const restoredRef = await world.keys.keys.keepHidden({
+      ref: client.secret,
+      label: "Google client",
+      value: Buffer.from(OWN_CLIENT_SECRET, "utf8"),
+    });
+    expect(restoredRef).toBe(client.secret);
+
+    release();
+    expect(await delayedCheck).toBeInstanceOf(Error);
+    expect(new GoogleClientStore(world.dir).read()).toEqual(client);
+    await expect(world.integrations.check("google")).resolves.toBeDefined();
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "ok",
+      client: { kept: true },
+    });
   });
 
   it("reports needs_reauth in connection() when google-client.json is missing beside google.json", async () => {

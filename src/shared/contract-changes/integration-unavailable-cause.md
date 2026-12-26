@@ -1,0 +1,2 @@
+Rows in integration replies and pushes may carry an optional `unavailableCause` (`secrets-locked`, `secrets-unreadable`, or `unreachable`) when `health` is `unavailable`, so Settings surfaces the exact per-connection failure cause without inferring from store-wide Secrets availability.
+A newer home omits `unavailableCause` for views and phones that do not list this change, keeping their strict schemas and phone decoders unchanged.
