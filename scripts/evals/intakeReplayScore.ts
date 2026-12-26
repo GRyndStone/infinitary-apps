@@ -52,7 +52,6 @@ type RecordedTask = {
   intelligence?: string | null;
   startPolicy?: string;
   parent?: string | null;
-  priority?: number;
   replacedBy?: string | null;
 };
 
