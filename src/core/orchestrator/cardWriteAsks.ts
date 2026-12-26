@@ -227,7 +227,7 @@ export class CardWriteAsks {
    * since, is told nothing. `cut` is the tasks an earlier run left marked.
    */
   tellCutPresses(cut: readonly TaskRecord[]): void {
-    const { tasks, inbox } = this.core.options;
+    const { tasks } = this.core.options;
     for (const record of cut) {
       const asks = [...(record.delivery?.writeAsks ?? [])].reverse();
       for (const press of new Set(asks.flatMap((ask) => ask.untold ?? []))) {
@@ -240,10 +240,7 @@ export class CardWriteAsks {
           ...took.filter((ask) => cardOf(ask) !== card),
         ].map((ask) => ({ id: ask.id, sent: this.keptSent(record.id, ask) }));
         const host = took.some((ask) => ask.kind === "integration" && ask.by !== undefined);
-        if (
-          inbox.woken(record.id, writeAnsweredOnce(press)) ||
-          (!host && TaskService.isClosed(record))
-        ) {
+        if (!host && TaskService.isClosed(record)) {
           tasks.delivery.pressTold(record.id, press);
           continue;
         }
