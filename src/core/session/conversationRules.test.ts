@@ -60,13 +60,13 @@ function hear(inbox: InboxStore, end: JobExit): Told {
 /** How a job really ended, or that nobody can know. */
 type Truth = "exited" | "completed" | "failed" | "stopped" | "unseen" | "crashed" | "client-gone";
 
-/** What one end told its crewmate, in the same words. */
+/** What one end told its crewmate, in the same words; a cut-off is read first, as its wake's words are. */
 function said(facts: Extract<WakeFacts, { kind: "job-exit" }>): Truth {
   if (facts.unseen) return "unseen";
-  if (facts.outcome) return facts.outcome;
   if (facts.interrupted === "crash") return "crashed";
   if (facts.interrupted === "quit" || facts.paused) return "stopped";
-  return facts.interrupted === "client" ? "client-gone" : "exited";
+  if (facts.interrupted === "client") return "client-gone";
+  return facts.outcome ?? "exited";
 }
 
 /** What each lane was told of each job, by its id. */
