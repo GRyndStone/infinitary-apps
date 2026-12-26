@@ -21,6 +21,7 @@ export const SECRET_TASK_YES_ELSEWHERE = contractChange("secret-task-yes-elsewhe
 export const SECRET_APPROVER_WINDOWS_HELLO = contractChange("secret-approver-windows-hello");
 export const LINUX_SEALED_SECRETS = contractChange("linux-sealed-secrets");
 export const SIGNED_SECRET_UPKEEP = contractChange("signed-secret-upkeep");
+export const SECRETS_HEADLESS_REMOTE_INIT = contractChange("secrets-headless-remote-init");
 
 const SECRETS_VIEWS = new Set(["inf:secrets:view", "inf:secrets:entry", "inf:secrets:action"]);
 
@@ -75,6 +76,7 @@ export function secretsViewFor(
   const hasWindowsHello = listsChange(changes, SECRET_APPROVER_WINDOWS_HELLO);
   const hasLinuxSealed = listsChange(changes, LINUX_SEALED_SECRETS);
   const hasSignedUpkeep = listsChange(changes, SIGNED_SECRET_UPKEEP);
+  const hasHeadlessRemoteInit = listsChange(changes, SECRETS_HEADLESS_REMOTE_INIT);
 
   const dropTop: string[] = [];
   if (!hasAlwaysAllowed) dropTop.push("alwaysAllowed", "alwaysOff");
@@ -89,6 +91,7 @@ export function secretsViewFor(
   if (!hasSignedRemovals) dropTop.push("removalMac");
   if (!hasLinuxSealed) dropTop.push("seal", "copyLocked");
   if (!hasSignedUpkeep) dropTop.push("setupConfirmation");
+  if (!hasHeadlessRemoteInit) dropTop.push("remoteInitHere");
 
   const dropEntry: string[] = [];
   if (!hasCopyValue) dropEntry.push("lastCopied");

@@ -454,12 +454,12 @@ The window's own program handles clipboard and recovery file access; a raw Setti
 Approves secret uses, Backup, Restore and Start over have their own approval checks ("Setting up from a computer that controls it", "Recovery boundary").
 Unlock and Set up keyring from another window never run the store's prompt, which shows only on that computer's screen.
 Where the first mate's store is GNOME Keyring, the view says so (`keyringPassword`), and the window takes the keyring password instead (`KeyringPasswordForm`), twice when it sets up a new keyring; Unlock carries it once inside the request (`password`, the contract change `secrets-keyring-password`), and the controller opens the keyring with it ("Opening GNOME Keyring with its password"), zero-fills its copy and records nothing of it.
-On an uninitialized headless home (`screen() === false`),
+On an uninitialized Linux home confirmed headless by `sessionScreenState` (`"no"`; headed sessions and failed or unknown display probes stay local-only),
 once a paired window's password creates or unlocks an empty keyring,
 a controlling computer turns on an approver switch (`ask-phone`) while the keyring is already open,
-or a paired window saves an allowed secret (`put`),
+or a paired window saves an allowed secret (`put`, signaled to the window via `remoteInitHere` under contract change `secrets-headless-remote-init`),
 the controller initializes Secrets to `available` instead of waiting for a local window;
-on headed computers all three remote paths leave uninitialized storage local-only.
+on headed computers and homes whose display probe cannot confirm headless, all three remote paths leave uninitialized storage local-only.
 A password that leaves the keyring locked answers that it was wrong, and one sent for a keyring that no longer needs it answers that the keyring changed.
 For any other store the window shows Unlock off, with a line saying only that computer's own screen opens it.
 

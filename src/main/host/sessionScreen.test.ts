@@ -1,6 +1,6 @@
 import type { Systemctl } from "@core/helper/serviceLifecycle";
 import { describe, expect, it } from "vitest";
-import { sessionScreen } from "./sessionScreen";
+import { sessionScreen, sessionScreenState } from "./sessionScreen";
 
 /** `systemctl --user show-environment` as it answers in each session, trimmed to what matters. */
 const GNOME_WAYLAND = [
@@ -65,5 +65,26 @@ describe("whether the desktop session can show the store's prompt", () => {
     const own = sessionScreen(later, manager({ ok: true, output: SERVER }).systemctl);
     later.DISPLAY = ":99";
     expect(await own()).toBe(false);
+  });
+
+  it("distinguishes confirmed headless no-screen from an unknown or failed display probe", async () => {
+    expect(await sessionScreenState({ DISPLAY: ":0" }, () => null)()).toBe("yes");
+    expect(
+      await sessionScreenState({}, manager({ ok: true, output: GNOME_WAYLAND }).systemctl)(),
+    ).toBe("yes");
+    expect(await sessionScreenState({}, manager({ ok: true, output: X11 }).systemctl)()).toBe(
+      "yes",
+    );
+    expect(await sessionScreenState({}, manager({ ok: true, output: SERVER }).systemctl)()).toBe(
+      "no",
+    );
+    expect(await sessionScreenState({}, manager({ ok: false, output: "" }).systemctl)()).toBe(
+      "unknown",
+    );
+    expect(await sessionScreenState({}, () => null)()).toBe("unknown");
+    const throwing = Object.assign(async () => {
+      throw new Error("dbus unavailable");
+    }) as Systemctl;
+    expect(await sessionScreenState({}, () => throwing)()).toBe("unknown");
   });
 });

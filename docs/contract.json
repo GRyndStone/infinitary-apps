@@ -156262,6 +156262,10 @@
           "setUpHere": {
             "type": "boolean"
           },
+          "remoteInitHere": {
+            "type": "boolean",
+            "const": true
+          },
           "signedRecoveryHere": {
             "type": "boolean"
           },
@@ -157316,6 +157320,10 @@
           },
           "setUpHere": {
             "type": "boolean"
+          },
+          "remoteInitHere": {
+            "type": "boolean",
+            "const": true
           },
           "signedRecoveryHere": {
             "type": "boolean"
@@ -158890,6 +158898,10 @@
           },
           "setUpHere": {
             "type": "boolean"
+          },
+          "remoteInitHere": {
+            "type": "boolean",
+            "const": true
           },
           "signedRecoveryHere": {
             "type": "boolean"
