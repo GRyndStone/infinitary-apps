@@ -16,7 +16,7 @@ fakeClockEachTest();
  * model changes only on their press.
  *
  * A bounded check on the real agent, its lane and its database: after a
- * message its account refused once, every order of four steps out of the six
+ * message its account refused once, every order of four steps out of the seven
  * below. The expected tries are counted here from the rule's sentence.
  */
 type Step = {
@@ -25,6 +25,8 @@ type Step = {
   event: "time" | "wake" | "restart" | "message" | "retry";
   /** How a try this step starts ends. */
   end: "refused" | "outage";
+  /** The captain presses Move, when the card offers it, while this step's try runs. */
+  moves?: true;
 };
 const STEPS: readonly Step[] = [
   { name: "time passes", event: "time", end: "refused" },
@@ -32,6 +34,7 @@ const STEPS: readonly Step[] = [
   { name: "a wake", event: "wake", end: "refused" },
   { name: "a restart", event: "restart", end: "refused" },
   { name: "a message", event: "message", end: "refused" },
+  { name: "a message, and Move during its try", event: "message", end: "refused", moves: true },
   { name: "Retry", event: "retry", end: "refused" },
 ];
 const LENGTH = 4;
@@ -52,8 +55,9 @@ it("asks the refused model again only for the captain, and moves only on their p
     await tick();
     await t.refuse();
     let inARow = 1;
+    let chosen = SOL;
     const told: string[] = [];
-    for (const { name, event, end } of order) {
+    for (const { name, event, end, moves } of order) {
       told.push(name);
       const said = told.join(" -> ");
       if (event === "restart") {
@@ -72,16 +76,31 @@ it("asks the refused model again only for the captain, and moves only on their p
       }
       const asked = event === "message" || event === "retry" || inARow < 3;
       expect(t.prompts().length - before, said).toBe(asked ? 1 : 0);
+      const moved = moves === true && inARow >= 3 && chosen === SOL;
+      if (moved) {
+        t.press("move-flagship");
+        await tick();
+      }
       if (asked) {
         if (end === "refused") await t.refuse();
         else await t.fail("upstream 529 overloaded");
         inARow = end === "refused" ? inARow + 1 : 0;
       }
-      expect(t.prompts().length - before, said).toBe(asked ? 1 : 0);
-      expect(t.settings.getFirstmateModel(), said).toEqual(SOL);
-      expect(new Set(t.sessions.map((session) => session.modelRef()?.id)), said).not.toContain(
-        TERRA.id,
-      );
+      if (moved) {
+        // The kept messages go to the chosen model at once, whose refusal is its first.
+        chosen = TERRA;
+        expect(t.prompts().length - before, said).toBe(2);
+        expect(t.last().prompts.join("\n"), said).toContain("which tasks are open?");
+        await t.refuse();
+        inARow = 1;
+      }
+      expect(t.prompts().length - before, said).toBe(moved ? 2 : asked ? 1 : 0);
+      expect(t.settings.getFirstmateModel(), said).toEqual(chosen);
+      if (asked) expect(t.last().modelRef(), said).toEqual(chosen);
+      if (chosen === SOL)
+        expect(new Set(t.sessions.map((session) => session.modelRef()?.id)), said).not.toContain(
+          TERRA.id,
+        );
     }
     if (inARow >= 3) {
       t.press("move-flagship");

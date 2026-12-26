@@ -139,6 +139,7 @@ The same provider refusal in a row is no outage that waiting ends: the retry wou
 - While nobody answers, the lane holds nothing deliverable, so the task counts as idle and the idle ladder's reminders and then the stall card follow.
 - A task on a computer that runs work moves among that computer's own sign-ins, so its notice names another model only when one of those serves it.
 - `RefusedModels` (`src/core/orchestrator/refusedModels.ts`) keeps which models each account refused, from the first mate's turns and the crew's alike, until that model answers a turn there.
+  A model's typed refusal of one conversation says nothing of its account, so it is not kept.
   It is in memory only, so after a restart a refused model can be offered once more; a move still waits for its answer.
 
 ### The first mate stuck on a refused model
@@ -157,9 +158,10 @@ A plan can leave out a model its account lists, so the first mate's own model, t
   the app's pick among the other models of the same account that the account has neither refused nor holds (`FirstmateSeat.raiseRefusedCard`).
   With none left it offers Open settings beside Retry.
 - Only a press changes the model.
-  Move keeps the first mate on the same account (`FirstmateSeat.moveFlagship`),
-  serves the kept messages there and starts a count of its own,
+  Move keeps the first mate on the same account, a restart included (`FirstmateSeat.moveFlagship`),
+  serves the kept messages there at once and starts a count of its own,
   as another model or account chosen in Settings does (`leaveRefusal`).
+  Pressed while a try runs, it takes the kept messages once that try ends, and the refused model is not asked again.
 - Retry and a new message from the captain each give the kept messages one try, and the same refusal then stops the lane again at once.
   Before the stop, Retry makes the kept messages due at once and keeps the count (`InboxStore.retryRefused`).
 - A Claude Code policy that leaves neither permission bypass nor auto mode is not counted here, since another model of that account meets it too.

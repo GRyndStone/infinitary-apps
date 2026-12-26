@@ -1109,7 +1109,14 @@ export class CrewTurns {
     if (ran) {
       const { refusedModels } = this.core;
       const on = account ?? ran.provider;
-      if (refusal !== undefined && !bypassWithheld && !cutOff && !signInFailure && !overflowed)
+      if (
+        refusal !== undefined &&
+        !modelRefused &&
+        !bypassWithheld &&
+        !cutOff &&
+        !signInFailure &&
+        !overflowed
+      )
         refusedModels.note(on, ran.id);
       else if (!providerError && !paused && !cut) refusedModels.answered(on, ran.id);
     }

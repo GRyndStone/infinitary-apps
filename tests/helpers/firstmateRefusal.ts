@@ -58,6 +58,19 @@ export function refusedInstall(options: { available?: Model[]; db?: HarnessDatab
     await tick();
   };
   const refuse = () => fail(notServed(last().modelRef() ?? SOL));
+  /** The model's own typed refusal of the conversation, as Claude's API answers one. */
+  const refuseConversation = async () => {
+    last().emit({
+      type: "turn_failed",
+      taskId: "firstmate",
+      error: "The model declined to answer this conversation.",
+      refused: { category: "reasoning_extraction" },
+    });
+    last().emit({ type: "turn_end", taskId: "firstmate" });
+    last().emit({ type: "turn_closed" });
+    last().resolveNextPrompt();
+    await tick();
+  };
   /** Time passes the longest retry wait, and the host's tick pokes the lane. */
   const later = async () => {
     vi.setSystemTime(Date.now() + 20 * 60_000);
@@ -78,6 +91,7 @@ export function refusedInstall(options: { available?: Model[]; db?: HarnessDatab
     last,
     fail,
     refuse,
+    refuseConversation,
     later,
     refuseUntilStuck,
     /** Every prompt sent to a model, over every session. */

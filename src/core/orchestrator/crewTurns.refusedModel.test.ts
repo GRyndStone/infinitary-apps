@@ -109,6 +109,28 @@ describe("a crewmate stuck on a model its account refuses", () => {
     expect(tasks.get(taskId)?.model).toBe("openai-codex/gpt-6.1-terra");
   });
 
+  it("is still offered a model that declined one conversation, since the account runs it", async () => {
+    const onTerra = fakeCrewmate({ model: TERRA });
+    const harness = await stopped(
+      { ...serving([SOL, TERRA]), crewmates: [onTerra] },
+      fakeCrewmate({ model: SOL }),
+    );
+    const { supervisor, crewmate, taskId, ops } = harness;
+    await supervisor.steer.steerCrewmate(taskId, "carry on with the review");
+    await settle();
+    for (let refusal = 1; refusal <= STUCK_REFUSAL_LIMIT; refusal += 1) {
+      if (refusal > 1) await sweepWhenDue(harness, taskId);
+      await failTurn(crewmate, taskId, "The model declined to answer this conversation.", {
+        refused: { category: "reasoning_extraction" },
+      });
+    }
+    await supervisor.turns.unstick(taskId, "move");
+    await settle();
+    await settle();
+    await stuckOn(harness, onTerra, TERRA);
+    expect(stuckWakes(ops)[1]).toContain("unstick move, to move it to GPT-6.1 Sol");
+  });
+
   it("is offered no other model of the account for a policy that stops every one of them", async () => {
     const harness = await stopped(serving([SOL, TERRA]), fakeCrewmate({ model: SOL }));
     const { supervisor, crewmate, taskId, ops } = harness;
