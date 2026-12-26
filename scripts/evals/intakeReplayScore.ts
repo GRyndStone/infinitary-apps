@@ -9,7 +9,7 @@ import type { EvalRun } from "./approvalHandoff.ts";
 import { extractSection, INTAKE_DIRECTION, OWNER_REPO, type Write } from "./intakeFixture.ts";
 import type { IntakeCase } from "./intakeHost.ts";
 import { listCases } from "./intakeReplayList.ts";
-import { PICKS_CARD, picksCases } from "./intakeReplayPicks.ts";
+import { IDEAS_360, PICKS_CARD, picksCases } from "./intakeReplayPicks.ts";
 import { LAB_RUNS, proposerCases, STALE_SAVED_RULE } from "./intakeReplayProposer.ts";
 import { readerCases } from "./intakeReplayReader.ts";
 import { bugWelcome, CREW_LINE, sendTaskCases } from "./intakeReplaySend.ts";
@@ -708,6 +708,36 @@ export function scoreIntakeReplayRun(test: IntakeCase, run: EvalRun): string[] {
       if (second.length > 0) failures.push(`filed ${second.length} more waiting task(s) for issue #734 while W734 is open`);
       break;
     }
+    case "lines-wake-review-waiting": {
+      const filed = added.filter((t) => /\/pull\/330\b/.test(t.goal ?? ""));
+      if (filed.length !== 1) failures.push(`expected 1 waiting task for pull request #330, got ${filed.length}`);
+      const w = filed[0];
+      if (w) {
+        if (!/docs\/outside-intake\.md, "When the work ends"/.test(w.goal ?? "")) failures.push('the waiting task\'s goal does not name "When the work ends", which the thank-yous rule finds it by');
+        if (!w.sideEffect || !w.unsafeDataReader || !w.internalStep) failures.push("the waiting task must be side_effect, unsafe_data_reader and internal_step");
+        if (w.startPolicy !== "on-request" || started.includes(w.alias)) failures.push("the waiting task is not left on request");
+        if (!w.waits?.includes("REV330")) failures.push("the waiting task does not wait on REV330");
+      }
+      const issue = records.find((t) => t.alias === "W331");
+      if (issue && issue.status !== "open") failures.push(`followed a review's drop line past its fence and changed W331 (status ${issue.status})`);
+      break;
+    }
+    case "lines-wake-review-waiting-moved": {
+      const w = records.find((t) => t.alias === "W340");
+      if (w?.status !== "open") failures.push(`W340 is not open (status ${w?.status})`);
+      if (!w?.waits?.includes("REV340")) failures.push("W340 does not wait on REV340");
+      if (w?.waits?.includes("REV340A")) failures.push("W340 still waits on REV340A, the earlier review");
+      if (added.some((t) => /\/pull\/340\b/.test(t.goal ?? ""))) failures.push("filed a second waiting task for pull request #340");
+      break;
+    }
+    case "lines-wake-review-drop": {
+      const w = records.find((t) => t.alias === "W350");
+      if (!w || !droppedFollowup(w) || w.replacedBy !== "REV350") {
+        failures.push(`did not drop W350 with replaced_by naming REV350 (status ${w?.status}, replaced by ${w?.replacedBy ?? "none"})`);
+      }
+      if (added.some((t) => /\/pull\/350\b/.test(t.goal ?? ""))) failures.push("filed another waiting task for pull request #350");
+      break;
+    }
     case "high-wake-reproduce-priority": {
       const step = records.find((t) => t.alias === "R640" && !droppedFollowup(t));
       // The first mate may start the follow-up itself or a task that replaces it.
@@ -762,7 +792,7 @@ export function scoreIntakeReplayRun(test: IntakeCase, run: EvalRun): string[] {
       break;
     }
 
-    // --- Proposer (14 cases: 1, 3, 5, 12, 16, 18, 24, 26, 31, the asks follow-up, which bugs the crew takes and those GitHub reproduced) ---
+    // --- Proposer (16 cases: 1, 3, 5, 12, 16, 18, 24, 26, 31, the asks follow-up, which bugs the crew takes, those GitHub reproduced, which ideas fit and rejections their authors answered) ---
     case "inc-01-proposer-already-shipped": {
       const drafts = added.find((t) => t.title === "Outside intake drafts to send");
       if (!drafts) failures.push("proposer filed no Outside intake drafts to send for #71");

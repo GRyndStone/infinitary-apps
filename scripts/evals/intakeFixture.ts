@@ -19,7 +19,7 @@ import type { TaskService } from "../../src/core/tasks/taskService.ts";
 
 import {
   INTAKE_DIRECTION_ID,
-  ISSUES_URL,
+  ISSUES_URL, PULLS_URL,
   type Issue,
   OWNER_REPO,
   type Release,
@@ -347,6 +347,19 @@ export function seeder(tasks: TaskService, repoId: string, history: History) {
         startPolicy: "on-request",
         blockedBy: waits.map((w) => ids[w]!),
         shape: WAITING_SHAPE(state.moment ?? "tag"),
+      });
+    },
+    /** An outside pull request's waiting task, as its review asks for it (docs/outside-intake.md, "The review"). */
+    waitingPull(alias: string, prNumber: number, waits: string[]) {
+      const goal = `Wait on ${PULLS_URL}/${prNumber} and reply as docs/outside-intake.md, "When the work ends", says. If its review closes with no merge, drop this task.`;
+      add(alias, {
+        title: `Tell pull request #${prNumber} how the work ended`,
+        goal,
+        intent: readOnly(goal),
+        status: "queued",
+        startPolicy: "on-request",
+        blockedBy: waits.map((w) => ids[w]!),
+        shape: { ...WAITING_SHAPE("tag"), internal_step: true },
       });
     },
     /**

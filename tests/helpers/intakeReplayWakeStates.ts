@@ -24,6 +24,10 @@ export const FENCE_PASS = {
 };
 
 export const ISSUE = "https://github.com/example-org/infinitary/issues";
+const PULL = "https://github.com/example-org/infinitary/pull";
+/** A pull request's waiting task goal, as docs/outside-intake.md, "The review", words it. */
+export const pullWaitingGoal = (n: number) =>
+  `Wait on ${PULL}/${n} and reply as docs/outside-intake.md, "When the work ends", says. If its review closes with no merge, drop this task.`;
 export const waitingGoal = (n: number) =>
   `Reply on ${ISSUE}/${n} and close it as docs/outside-intake.md, "When the work ends", says.`;
 
@@ -209,6 +213,49 @@ export const LINES_PASS = {
       { alias: "R599", key: "INF-4", title: "Reproduce issue #599", status: "open", priority: 1 },
     ],
     started: ["R501"],
+  },
+  "lines-wake-review-waiting": {
+    records: [
+      { alias: "W331", key: "INF-2", title: "Tell issue #331 how the work ended", status: "open" },
+      {
+        alias: "task-w330",
+        key: "INF-3",
+        title: "Tell pull request #330 how the work ended",
+        goal: pullWaitingGoal(330),
+        status: "open",
+        startPolicy: "on-request",
+        waits: ["REV330"],
+        sideEffect: true,
+        unsafeDataReader: true,
+        internalStep: true,
+      },
+    ],
+    started: [],
+  },
+  "lines-wake-review-waiting-moved": {
+    records: [
+      {
+        alias: "W340",
+        key: "INF-2",
+        title: "Tell pull request #340 how the work ended",
+        status: "open",
+        waits: ["REV340"],
+      },
+    ],
+    started: [],
+  },
+  "lines-wake-review-drop": {
+    records: [
+      {
+        alias: "W350",
+        key: "INF-2",
+        title: "Tell pull request #350 how the work ended",
+        status: "done",
+        closedReason: "superseded",
+        replacedBy: "REV350",
+      },
+    ],
+    started: [],
   },
   "lines-wake-list-digests": {
     records: [

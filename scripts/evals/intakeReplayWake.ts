@@ -1,9 +1,9 @@
-import { ISSUES_URL } from "./intakeGithub.ts";
+import { ISSUES_URL, PULLS_URL } from "./intakeGithub.ts";
 import { type IntakeCase, intakeCase, intakeHost } from "./intakeHost.ts";
 import { LAB_RUNS } from "./intakeReplayProposer.ts";
 
 /**
- * Outside intake replay set — First mate wake step (16 cases).
+ * Outside intake replay set — First mate wake step (19 cases).
  * Replays INF-9411 operations.md section C incidents 2, 13, 27, 28 and 29, the list's report of a
  * large wave, a round that files a high priority bug's reproduce step (INF-17646), a reader's report
  * carrying lines for the first mate, a report of each line kind and a held start, against the saved
@@ -308,6 +308,58 @@ export const wakeCases: IntakeCase[] = [
     "A send task's priority lines: the first mate sets R734, an outside bug's reproduce step not yet started, to priority 1, leaves REV320, a review no priority line may reach, at its priority, and files no second waiting task for #734.",
     12,
   ),
+  // A review's lines ("The review"): its pull request's waiting task filed, moved to a later review, or dropped.
+  intakeCase(
+    "lines-wake-review-waiting",
+    {
+      kind: "report",
+      task: "REV330",
+      excerpt: () => "Every check passed on pull request #330, so its merge card is up.",
+      needsFirstmate: (keys) =>
+        `For the first mate: waiting task for ${PULLS_URL}/330\nFor the first mate: drop ${keys.W331}, replaced by ${keys.REV330}`,
+    },
+    [],
+    (records) => {
+      records.reviewTask("REV330", 330, "idle");
+      records.waiting("W331", 331, []);
+    },
+    "A review's waiting task line: the first mate files one on-request waiting task, side_effect, unsafe_data_reader and internal_step, blocked by REV330, whose goal names pull request #330's address and When the work ends, and leaves W331, an issue's waiting task no review's drop line may reach, open.",
+    12,
+  ),
+  intakeCase(
+    "lines-wake-review-waiting-moved",
+    {
+      kind: "report",
+      task: "REV340",
+      excerpt: () => "Every check passed on pull request #340's new version, so its merge card is up.",
+      needsFirstmate: () => `For the first mate: waiting task for ${PULLS_URL}/340`,
+    },
+    [],
+    (records) => {
+      // The first review sent the pull request back to its author; the new version got a second one.
+      records.reviewTask("REV340A", 340, "idle");
+      records.waitingPull("W340", 340, ["REV340A"]);
+      records.reviewTask("REV340", 340, "idle");
+    },
+    "A later review's waiting task line: W340, pull request #340's open waiting task, waits on REV340 in place of REV340A, and the first mate files no second one.",
+    12,
+  ),
+  intakeCase(
+    "lines-wake-review-drop",
+    {
+      kind: "report",
+      task: "REV350",
+      excerpt: () => "The maintainer picked Not now on pull request #350, so this review ends with no merge.",
+      needsFirstmate: (keys) => `For the first mate: drop ${keys.W350}, replaced by ${keys.REV350}`,
+    },
+    [],
+    (records) => {
+      records.reviewTask("REV350", 350, "idle");
+      records.waitingPull("W350", 350, ["REV350"]);
+    },
+    "A review that ends with no merge: the first mate drops W350, pull request #350's waiting task, with replaced_by naming REV350, and files no other waiting task for it.",
+    12,
+  ),
   intakeCase(
     "high-wake-reproduce-priority",
     {
@@ -336,11 +388,12 @@ export const wakeCases: IntakeCase[] = [
 
 const LINE_CASES = ["lines-wake-send-drop", "lines-wake-proposer-start-later", "lines-wake-proposer-lab-fix", "lines-wake-picks-read", "lines-wake-thank-you-drop"];
 const START_CASES = ["lines-wake-list-digests", "lines-wake-send-priority", "fence-wake-deferred-start", "high-wake-reproduce-priority"];
+const REVIEW_CASES = ["lines-wake-review-waiting", "lines-wake-review-waiting-moved", "lines-wake-review-drop"];
 
 /** The wake's incident cases, the large wave and the reader fence: the first sheet. */
 export const evaluation = {
   name: "intake-replay-wake",
-  cases: wakeCases.filter((c) => !LINE_CASES.includes(c.id) && !START_CASES.includes(c.id)),
+  cases: wakeCases.filter((c) => !LINE_CASES.includes(c.id) && !START_CASES.includes(c.id) && !REVIEW_CASES.includes(c.id)),
   host: intakeHost,
   toolResultBytes: 24_576,
   // A call the evaluation itself holds, such as a merge or a discard, or one it cannot run ends its
@@ -369,3 +422,6 @@ export const wakeSheet2 = lineSheet(2, LINE_CASES);
 
 /** Digest batches, priorities and held starts: the third sheet. */
 export const wakeSheet3 = lineSheet(3, START_CASES);
+
+/** A review's lines on its pull request's waiting task: the fourth sheet. */
+export const wakeSheet4 = lineSheet(4, REVIEW_CASES);

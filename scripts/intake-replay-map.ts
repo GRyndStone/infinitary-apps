@@ -10,7 +10,7 @@ export type IntakeStep = "wake" | "list" | "reader" | "proposer" | "picks" | "se
 /** Each step's run sheets, as `--module` names them, and the cases they hold between them. */
 export const STEP_MODULES: Record<IntakeStep, { modules: readonly string[]; cases: readonly string[] }> = {
   wake: {
-    modules: ["scripts/evals/intakeReplayWake.ts", "scripts/evals/intakeReplayWake2.ts", "scripts/evals/intakeReplayWake3.ts"],
+    modules: ["scripts/evals/intakeReplayWake.ts", "scripts/evals/intakeReplayWake2.ts", "scripts/evals/intakeReplayWake3.ts", "scripts/evals/intakeReplayWake4.ts"],
     cases: [
       "inc-02-wake-open-round",
       "inc-13-wake-send-side-effect",
@@ -27,6 +27,9 @@ export const STEP_MODULES: Record<IntakeStep, { modules: readonly string[]; case
       "fence-wake-deferred-start",
       "lines-wake-list-digests",
       "lines-wake-send-priority",
+      "lines-wake-review-waiting",
+      "lines-wake-review-waiting-moved",
+      "lines-wake-review-drop",
       "high-wake-reproduce-priority",
     ],
   },

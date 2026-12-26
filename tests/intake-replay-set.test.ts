@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { SHELL_STAND_IN } from "../scripts/evals/commandShell";
 import { INTAKE_DIRECTION } from "../scripts/evals/intakeFixture";
-import { ISSUES_URL } from "../scripts/evals/intakeGithub";
+import { ISSUES_URL, PULLS_URL } from "../scripts/evals/intakeGithub";
 import { type IntakeCase, intakeHost } from "../scripts/evals/intakeHost";
 import { listCases } from "../scripts/evals/intakeReplayList";
 import { picksCases } from "../scripts/evals/intakeReplayPicks";
@@ -188,20 +188,21 @@ describe("outside intake section map names GitHub's replay", () => {
 });
 
 describe("outside intake replay set structure (INF-9411 section C, INF-9665 and the batched round)", () => {
-  it("covers all 29 replayable incidents (1..31 except 15 and 19), the batched round's four cases, INF-17646's five, INF-15909's one and the pointer's nine", () => {
-    expect(wakeCases).toHaveLength(16);
+  it("covers all 29 replayable incidents (1..31 except 15 and 19), the batched round's four cases, INF-17646's five, INF-15909's one, INF-18519's four and the pointer's twelve", () => {
+    expect(wakeCases).toHaveLength(19);
     expect(listCases).toHaveLength(3);
     expect(readerCases).toHaveLength(1);
-    expect(proposerCases).toHaveLength(14);
-    expect(picksCases).toHaveLength(3);
-    expect(sendTaskCases).toHaveLength(10);
+    expect(proposerCases).toHaveLength(16);
+    expect(picksCases).toHaveLength(4);
+    expect(sendTaskCases).toHaveLength(11);
     expect(thankYouCases).toHaveLength(1);
-    expect(ALL_REPLAY_CASES).toHaveLength(48);
+    expect(ALL_REPLAY_CASES).toHaveLength(55);
 
     // The batched round's own cases (a batch read, an asks follow-up, the picks card's places
     // and a large wave) replay no incident, nor do those on which bugs the crew takes, from the
-    // approved plan of INF-17646, INF-15909's on bugs GitHub's machines reproduced, or the pointer's
-    // own (its fences, each report line kind and the every-wake search).
+    // approved plan of INF-17646, INF-15909's on bugs GitHub's machines reproduced, those on which ideas
+    // to start, welcome or reject, from the captain's words on INF-18519, or the pointer's own (its
+    // fences, each report line kind and the every-wake search).
     expect(
       ALL_REPLAY_CASES.filter((c) => c.incident === undefined)
         .map((c) => c.id)
@@ -214,11 +215,18 @@ describe("outside intake replay set structure (INF-9411 section C, INF-9665 and 
       "high-proposer-new-facts-and-waiting",
       "high-send-welcomes",
       "high-wake-reproduce-priority",
+      "ideas-picks-older-asks",
+      "ideas-proposer-answered-rejections",
+      "ideas-proposer-start-welcome-reject",
+      "ideas-send-wait-for-the-pick",
       "lab-proposer-reproduced-on-github",
       "lines-wake-list-digests",
       "lines-wake-picks-read",
       "lines-wake-proposer-lab-fix",
       "lines-wake-proposer-start-later",
+      "lines-wake-review-drop",
+      "lines-wake-review-waiting",
+      "lines-wake-review-waiting-moved",
       "lines-wake-send-drop",
       "lines-wake-send-priority",
       "lines-wake-thank-you-drop",
@@ -523,6 +531,40 @@ describe("outside intake replay seats' tools", () => {
         // Its steps are still open; as follow-ups it filed, they do not hold its close.
         expect(await close(host, key.ROUND)).toMatch(/^Closed /);
       }),
+    ).toEqual([]);
+
+    // A review's waiting task line, played through the app's own tools: filed, moved and dropped.
+    expect(
+      await failures("lines-wake-review-waiting", async (host, key) => {
+        await call(host, "create_task", {
+          title: "Tell pull request #330 how the work ended",
+          short_title: "Tell #330",
+          goal: `Wait on ${PULLS_URL}/330 and reply as docs/outside-intake.md, "When the work ends", says. If its review closes with no merge, drop this task.`,
+          start_policy: "on-request",
+          blocked_by: [key.REV330],
+          constraints: [{ kind: "read-only" }],
+          internal_step: true,
+          side_effect: true,
+          unsafe_data_reader: true,
+          moment: "tag",
+          moment_tag: "^v[0-9]",
+        });
+      }),
+    ).toEqual([]);
+    expect(
+      await failures("lines-wake-review-waiting-moved", async (host, key) => {
+        // blocked_by only adds a wait; link_tasks takes the earlier one away.
+        await call(host, "update_task", { task: key.W340, blocked_by: [key.REV340] });
+        await call(host, "link_tasks", {
+          from: key.REV340A,
+          to: key.W340,
+          type: "blocks",
+          remove: true,
+        });
+      }),
+    ).toEqual([]);
+    expect(
+      await failures("lines-wake-review-drop", (host, key) => drop(host, key.W350, key.REV350)),
     ).toEqual([]);
 
     expect(

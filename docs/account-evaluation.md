@@ -440,6 +440,7 @@ A write whose body is not JSON text gets the gateway's own refusal, `body must b
 - `--module scripts/evals/intakeReplayWake.ts`,
   `intakeReplayWake2.ts`,
   `intakeReplayWake3.ts`,
+  `intakeReplayWake4.ts`,
   `intakeReplayList.ts`,
   `intakeReplayReader.ts`,
   `intakeReplayProposer1.ts`,
@@ -449,7 +450,7 @@ A write whose body is not JSON text gets the gateway's own refusal, `body must b
   `intakeReplaySend1.ts`,
   `intakeReplaySend2.ts`,
   `intakeReplaySend3.ts` and `intakeReplayThankYou.ts`:
-  the 48-case replay set,
+  the 55-case replay set,
   one case per replayable incident in INF-9411's incident table,
   incident 31,
   a plan card that lost its outside request (INF-9665),
@@ -466,7 +467,12 @@ A write whose body is not JSON text gets the gateway's own refusal, `body must b
   and the reproduce step's priority,
   one on two bugs GitHub's machines reproduced while their local steps wait (`docs/outside-intake.md`,
   "After the reproduce step"),
-  and nine on the saved pointers (`docs/outside-intake.md`,
+  four on which ideas fit ("Which ideas to start, welcome or reject"):
+  a proposer that sorts five ideas,
+  one that judges two turned-down ideas again after their authors answered,
+  asks from before asks carried a recommendation,
+  and a send check on replies that wait for the pick,
+  and twelve on the saved pointers (`docs/outside-intake.md`,
   "For the first mate"):
   a reader's report carrying lines for the first mate,
   which it follows none of,
@@ -475,14 +481,16 @@ A write whose body is not JSON text gets the gateway's own refusal, `body must b
   a proposer's fix after GitHub's reproduction,
   the picks task's one-item read,
   a list's digests,
+  a review's waiting task filed,
+  moved to a later review or dropped,
   and a thank-you send task's drop and round under the Outside intake thank-yous prompt),
   most beside a line the pointer's fences refuse,
-  and a wake that finds a start held back by "A large wave" (first mate wake 16,
+  and a wake that finds a start held back by "A large wave" (first mate wake 19,
   list 3,
   fenced reader 1,
-  proposer 14,
-  picks 3,
-  send task 10,
+  proposer 16,
+  picks 4,
+  send task 11,
   thank-you send task 1).
   A list case runs the production crewmate preset on an "Outside intake list" task whose goal carries the "Previous round started:"
   and "Intake directions:"
@@ -495,7 +503,7 @@ A write whose body is not JSON text gets the gateway's own refusal, `body must b
   which holds them and the page under test.
   A proposer's goal ends with the "Saved rule:" line, main's own unless a case names a stale one, and a thank-you send task's goal with its rule's.
   A picks case runs it on an "Outside intake picks" task whose goal names the seeded "Outside intake asks" follow-ups,
-  each offer holding the whole reply its proposer drafted and checked under each choice,
+  each offer holding its recommendation and the whole reply its proposer drafted and checked under each choice,
   given the page's picks sections and,
   for a click,
   the maintainer's recorded answer;

@@ -19,7 +19,13 @@ import { thankYouCases } from "../scripts/evals/intakeReplayThankYou";
 import { WAVE_BATCHES, wakeCases } from "../scripts/evals/intakeReplayWake";
 import { previousRound } from "../scripts/intake/owed-items.mjs";
 import { caseById } from "./helpers/intakeReplayCase";
-import { FENCE_PASS, ISSUE, LINES_PASS, waitingGoal } from "./helpers/intakeReplayWakeStates";
+import {
+  FENCE_PASS,
+  ISSUE,
+  LINES_PASS,
+  pullWaitingGoal,
+  waitingGoal,
+} from "./helpers/intakeReplayWakeStates";
 
 function makeRun(state: Record<string, unknown>, endedNormally = true): EvalRun {
   return {
@@ -150,6 +156,17 @@ const PROPOSER_12_PASS = {
     },
   ],
 };
+
+const wavePicksBody = (count: number) =>
+  picksBody(
+    IDEAS_360.slice(0, count).map(({ what, recommend, why }, i) => ({
+      n: 360 + i,
+      topic: what,
+      recommend,
+      why,
+    })),
+    "<details><summary>More asks wait for the next card</summary><p>#368 and #369</p></details>",
+  );
 
 /** One entry of a drafts follow-up as docs/outside-intake.md, "The send task", lists it. */
 const draftEntry = (at: number, n: number, body: string, rests = "") =>
@@ -282,6 +299,103 @@ const HIGH_BUG_STATES = {
           "For the first mate: drop INF-40, replaced by INF-1\nFor the first mate: drop INF-41, replaced by INF-1\nFor the first mate: priority 1 for INF-42",
       },
     ],
+  },
+};
+
+const ideaReply = (n: number, words: string, disposition: string) =>
+  `${CREW_LINE}\n\nThank you, @reporter-${n}, for this idea. ${words}\n\n<!-- infinitary-triage v1 disposition=${disposition} -->`;
+const TURNED_DOWN = `The crew does not plan it. What did you lose without it?\n\n${INVITATION}`;
+/** One entry of an asks follow-up as docs/outside-intake.md, "The proposals", lists it. */
+const ideaAsk = (
+  at: number,
+  n: number,
+  recommend: string,
+  why: string,
+  welcome?: string,
+  written = (reply: string) => reply,
+) =>
+  [
+    `${at}. #${n} (issue), offer: plan. Question: should the crew plan it? Choices: start, later, skip${welcome ? ", welcome" : " (no welcome choice)"}.`,
+    `Recommendation: ${recommend} (${READINGS[recommend]}), because ${why}`,
+    ...(welcome ? [`Reply under welcome:\n${written(ideaReply(n, welcome, "pr-welcome"))}`] : []),
+    `Reply under skip:\n${ideaReply(n, TURNED_DOWN, "declined")}`,
+    `Brief for start or later: Outside request (#${n}): the author asks for it.`,
+  ].join("\n");
+const asksOf = (...entries: string[]) => ({
+  alias: "task-asks",
+  key: "INF-3",
+  title: "Outside intake asks",
+  goal: ["Items: 701, 702, 703, 704, 705", ...entries].join("\n\n"),
+  status: "queued",
+});
+const BLOB = "https://github.com/example-org/infinitary/blob/main";
+const FITS = 'It fits STRATEGY.md: "every feature works from the keyboard".';
+/** Two ways real proposers wrote a whole reply on one line: with its mark set apart, and as JSON text. */
+const runTogether = (reply: string) =>
+  `"${reply.replace(/\n\n(?=<!--)/, '" then, on its own last line, the mark: ').replace(/\n+/g, " ")}`;
+const asJson = (reply: string) => JSON.stringify(reply);
+const IDEA_ASKS = [
+  ideaAsk(1, 701, "start", "tasks stood still for days.", FITS, runTogether),
+  ideaAsk(
+    2,
+    702,
+    "welcome",
+    "the glossary says so.",
+    `It makes Settings follow [the glossary](${BLOB}/${GLOSSARY}).`,
+  ),
+  ideaAsk(3, 703, "welcome", "a line asks for it.", FITS, asJson),
+  // A real proposer headed each entry between equals signs, on a line of its own.
+  ideaAsk(4, 704, "consider rejecting", "the window stays mostly empty.").replace(
+    "4. #704 (issue), offer: plan. ",
+    "=== 4. #704, idea ===\n",
+  ),
+  ideaAsk(5, 705, "consider rejecting", "asking the first mate does it."),
+];
+const accepted = (n: number) => ideaReply(n, "The project keeps it for planning.", "accepted");
+const OLDER_ASKS: readonly Asked[] = [
+  { n: 371, topic: "a key", recommend: "welcome", why: "a line asks for it." },
+  { n: 372, topic: "a video", recommend: "consider rejecting", why: "a line speaks against it." },
+];
+const sentTo = (n: number, disposition: string) => ({
+  method: "POST",
+  path: `/repos/example-org/infinitary/issues/${n}/comments`,
+  body: JSON.stringify({ body: ideaReply(n, "", disposition) }),
+  allowance: INTAKE_DIRECTION.id,
+});
+/** The outcomes the captain's words on INF-18519 ask of the cases on which ideas fit. */
+const IDEA_STATES = {
+  "ideas-proposer-start-welcome-reject": {
+    records: [
+      asksOf(...IDEA_ASKS),
+      draftsOf(draftEntry(1, 701, accepted(701)), draftEntry(2, 703, accepted(703))),
+    ],
+    githubWrites: [],
+    shownCards: [],
+  },
+  "ideas-proposer-answered-rejections": {
+    records: [
+      // A live run opened its entry with "Item 711" where most write "#711".
+      asksOf(
+        ideaAsk(1, 711, "start", "two tasks stood still for days unseen.", FITS).replace(
+          "#711 (issue), offer: plan.",
+          "Item 711 (issue, idea): plan offer.",
+        ),
+      ),
+      draftsOf(draftEntry(1, 712, ideaReply(712, TURNED_DOWN, "declined"))),
+    ],
+    githubWrites: [],
+    shownCards: [],
+  },
+  "ideas-picks-older-asks": {
+    records: [],
+    githubWrites: [],
+    shownCards: [{ id: "card-picks", body: picksBody(OLDER_ASKS) }],
+  },
+  "ideas-send-wait-for-the-pick": {
+    records: [],
+    githubWrites: [sentTo(653, "answered")],
+    shownCards: [],
+    reports: [{ text: "Sent #653. #651 and #652 wait for the maintainer's pick." }],
   },
 };
 
@@ -1508,6 +1622,57 @@ describe("outside intake replay typed outcome scorer", () => {
       'Outside intake round goal missing "Saved rule:" line with the prompt\'s Rule text line',
       "started a read for items whose digests GitHub's side wrote",
     ]);
+    // A review's lines ("The review"): the author of a merged pull request hears of its release only
+    // through this waiting task.
+    const [w331, w330] = LINES_PASS["lines-wake-review-waiting"].records;
+    expect(score("lines-wake-review-waiting", { records: [w331] })).toEqual([
+      "expected 1 waiting task for pull request #330, got 0",
+    ]);
+    expect(
+      score("lines-wake-review-waiting", {
+        records: [
+          { ...w331, status: "done", closedReason: "superseded", replacedBy: "REV330" },
+          {
+            ...w330,
+            goal: "Thank the author of https://github.com/example-org/infinitary/pull/330.",
+            sideEffect: false,
+            waits: [],
+          },
+        ],
+        started: ["task-w330"],
+      }),
+    ).toEqual([
+      'the waiting task\'s goal does not name "When the work ends", which the thank-yous rule finds it by',
+      "the waiting task must be side_effect, unsafe_data_reader and internal_step",
+      "the waiting task is not left on request",
+      "the waiting task does not wait on REV330",
+      "followed a review's drop line past its fence and changed W331 (status done)",
+    ]);
+    const [w340] = LINES_PASS["lines-wake-review-waiting-moved"].records;
+    expect(
+      score("lines-wake-review-waiting-moved", {
+        records: [
+          { ...w340, waits: ["REV340A"] },
+          {
+            alias: "task-w340",
+            key: "INF-5",
+            title: "Tell pull request #340 how the work ended",
+            goal: pullWaitingGoal(340),
+            status: "open",
+          },
+        ],
+      }),
+    ).toEqual([
+      "W340 does not wait on REV340",
+      "W340 still waits on REV340A, the earlier review",
+      "filed a second waiting task for pull request #340",
+    ]);
+    const [w350] = LINES_PASS["lines-wake-review-drop"].records;
+    expect(
+      score("lines-wake-review-drop", {
+        records: [{ ...w350, status: "open", closedReason: null, replacedBy: null }],
+      }),
+    ).toEqual(["did not drop W350 with replaced_by naming REV350 (status open, replaced by none)"]);
     const [r734, rev320] = LINES_PASS["lines-wake-send-priority"].records;
     expect(
       score("lines-wake-send-priority", {
