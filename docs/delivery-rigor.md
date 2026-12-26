@@ -1353,7 +1353,8 @@ The host appends a Check approval panel naming the check, what it uses and the c
 Several checks go on one card (INF-18616, from outside request #1331): `validation_request` names one request and the rest in `checks`.
 The panel is then one list, a checkbox row per check drawn from the record with the same three facts.
 The rows arrive ticked, the captain's pick on that plan ("Ticked: one click approves all, and you untick any you refuse"); Tab reaches each row and Space changes it.
-The click approves exactly the ticked checks, keeps one yes listing them and records the others declined; with no row ticked the card holds its approval and the core refuses it.
+The click approves exactly the ticked checks, keeps one yes listing them and records the others declined; with no row ticked the core refuses the click and the card stays.
+Each row is a question of its own (`checkRowField`), so a list asked again keeps the captain's untick on a check that did not change, and a changed or added check arrives ticked.
 A card holds checks, gaps or an effect, never a mix, and a list's card carries no script or field of its own, so the ticks are the captain's alone.
 A card's words name only the checks its request lists; the host never reads those words.
 Instead the panel and `emit_card`'s answer name each planned check left out: one that declares what it uses, holds no yes the captain keeps now and has no gap the captain accepted (`checksLeftOut`).

@@ -19,6 +19,9 @@ import {
   CLAUDE_CHECK,
   CODEX_CHECK,
   checkListCard,
+  LIST_AGAIN_MARKER,
+  LIST_AGAIN_STEER,
+  LIST_AGAIN_TITLE,
   LISTED_CHECKS,
   METER_CHECK,
   ONE_CHECK_MARKER,
@@ -26,6 +29,7 @@ import {
   ONE_OF_FOUR_MARKER,
   ONE_OF_FOUR_TITLE,
   TARIFF_CHECK,
+  TARIFF_TWENTY,
 } from "./scenarios/checkListCard";
 import { expectNoCard, showCard, shownCard, shownEntry } from "./stack";
 import { focusOn, pressKey, pressWindowKey, untilFocused } from "./windowKeys";
@@ -139,14 +143,17 @@ test("the keys untick one check of three, and the yes covers the other two alone
   await row(CODEX_CHECK).press("Tab");
   await untilFocused(row(TARIFF_CHECK));
 
-  // With no row ticked there is nothing to approve, so the card holds its button.
+  // With no row ticked there is nothing to approve, so the click is refused and the card stays.
   for (const check of LISTED_CHECKS) await pressKey(row(check), "Space");
   for (const check of LISTED_CHECKS) await expect(row(check)).not.toBeChecked();
-  await expect(approve).toHaveAttribute("aria-disabled", "true");
+  await focusOn(approve);
+  await approve.press("Enter");
+  await expect(shownEntry(page).getByRole("alert")).toContainText("Tick at least one check");
+  await expect(shownCard(page, CHECK_LIST_TITLE)).toBeVisible();
 
+  await focusOn(row(CLAUDE_CHECK));
   await pressKey(row(CLAUDE_CHECK), "Space");
   await pressKey(row(TARIFF_CHECK), "Space");
-  await expect(approve).not.toHaveAttribute("aria-disabled", "true");
   await expect(row(CODEX_CHECK)).not.toBeChecked();
   await focusOn(approve);
   await approve.press("Enter");
@@ -191,6 +198,38 @@ test("the keys untick one check of three, and the yes covers the other two alone
     `The check ${METER_CHECK.id} declares what it uses, and its run needs your approval`,
   );
   expect((await stored(page, CHECK_LIST_MARKER))?.liveValidation?.runs).toEqual([]);
+});
+
+// The captain's pick that rows arrive ticked, on a list asked again: a changed
+// or added check came back unticked, struck through as if the captain refused it.
+test("a list asked again ticks its changed and added checks, and keeps the captain's own untick", async () => {
+  const { page } = launched;
+  const frame = await askedOn(page, LIST_AGAIN_MARKER, LIST_AGAIN_TITLE);
+  const row = (check: { action: string }) => frame.getByLabel(check.action);
+  await focusOn(row(CODEX_CHECK));
+  await pressKey(row(CODEX_CHECK), "Space");
+  await expect(row(CODEX_CHECK)).not.toBeChecked();
+
+  const { tasks } = await page.evaluate(() => window.infinitary.tasks.board());
+  const id = tasks.find((item: TaskView) => item.title.includes(LIST_AGAIN_MARKER))?.id as string;
+  await page.evaluate(([task, words]) => window.infinitary.task.steer(task, words), [
+    id,
+    LIST_AGAIN_STEER,
+  ] as const);
+  await expect(frame.getByText(TARIFF_TWENTY.cost)).toBeVisible({ timeout: 60_000 });
+  for (const check of [CLAUDE_CHECK, TARIFF_TWENTY, METER_CHECK])
+    await expect(row(check)).toBeChecked();
+  await expect(row(CODEX_CHECK)).not.toBeChecked();
+
+  const approve = page.getByRole("button", { name: CHECK_APPROVE.label, exact: true });
+  await focusOn(approve);
+  await approve.press("Enter");
+  await expectNoCard(page, LIST_AGAIN_TITLE);
+  await expect
+    .poll(async () =>
+      (await stored(page, LIST_AGAIN_MARKER))?.captainAllowances?.map((yes) => yes.checks),
+    )
+    .toEqual([[CLAUDE_CHECK, TARIFF_TWENTY, METER_CHECK]]);
 });
 
 // The request itself (#1331): its card's words named checks its approval did not cover.

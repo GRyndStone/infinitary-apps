@@ -24,8 +24,9 @@ import type { Card } from "@shared/cards";
 import { choiceWords, STANDING_WORDS_FROM } from "@shared/holds";
 import { servedNumber } from "@shared/i18n/format";
 import {
+  CHECK_ROW_VALUE,
+  checkRowField,
   checkYesCovers,
-  VALIDATION_CHECKS_FIELD,
   type ValidationScenario,
 } from "@shared/liveValidation";
 import { describe, expect, it, vi } from "vitest";
@@ -463,7 +464,10 @@ describe("a yes the captain gave on a crewmate's card", () => {
     expect(left).toContain(PROFILE.action);
     expect(left).not.toContain(REPOSITORY_LIST.action);
     h.supervisor.cardActions.act(card.id, "approve", "chrome", {
-      answers: [{ name: VALIDATION_CHECKS_FIELD, values: ["repositories-ask"], changed: true }],
+      answers: [
+        { name: checkRowField("own-account-ask"), values: [], changed: true },
+        { name: checkRowField("repositories-ask"), values: [CHECK_ROW_VALUE], changed: false },
+      ],
     });
     await tick();
     const delivery = h.tasks.get(h.taskId)?.delivery;
@@ -529,13 +533,11 @@ describe("a yes the captain gave on a crewmate's card", () => {
     await endTurn(h.crewmate, h.taskId, "Both checks wait on your approval again.");
     expect(h.supervisor.cards.shown(card.id)?.body).toContain(cost);
     h.supervisor.cardActions.act(card.id, "approve", "chrome", {
-      answers: [
-        {
-          name: VALIDATION_CHECKS_FIELD,
-          values: ["own-account-twice", "repositories-ask"],
-          changed: false,
-        },
-      ],
+      answers: ["own-account-twice", "repositories-ask"].map((request) => ({
+        name: checkRowField(request),
+        values: [CHECK_ROW_VALUE],
+        changed: false,
+      })),
     });
     await tick();
     expect(
