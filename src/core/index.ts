@@ -7,7 +7,7 @@ import { ownComputerName } from "./devices/computerName";
 import { type CoreDispatch, createCoreDispatcher } from "./dispatcher";
 import { CoreEventBus } from "./events";
 import { unstepped } from "./freeze/passSteps";
-import { repairHandedOver } from "./homeMove/handOverRepair";
+import { bringKeptAside, repairHandedOver } from "./homeMove/handOverRepair";
 import {
   JoinHeldError,
   type JoinWorkOptions,
@@ -347,6 +347,12 @@ export async function startCore(given: HostCapabilities, options: CoreOptions = 
   // brought in once, in the background, so git's cleanup there finishes.
   if (!paused)
     void repairHandedOver(host.app.userDataDir, (line) => console.warn(`[devices] ${line}`)).catch(
+      () => {},
+    );
+  // The kept working files an earlier version's hand-over set aside come back
+  // to the folder Settings lists, and the hourly pass ends those due.
+  if (!paused)
+    void bringKeptAside(host.app.userDataDir, (line) => console.warn(`[devices] ${line}`)).catch(
       () => {},
     );
   // Saved work whose ref is gone from its project's folder is named again,
