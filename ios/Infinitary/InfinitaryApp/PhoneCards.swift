@@ -600,7 +600,7 @@ struct PhoneCards<Content: View>: View {
     private var newDot: some View {
         Circle().fill(PhoneTheme.accent).frame(width: 6, height: 6).padding(10).accessibilityHidden(true)
     }
-    private var pagerLabel: String { past != nil ? PhoneMessages.phoneCardsPagerPast() : PhoneMessages.phoneCardsPagerPosition(position: String(visibleIndex + 1), total: String(visibleStack.count)) }
+    private var pagerLabel: String { past != nil ? PhoneMessages.phoneCardsPagerPast() : PhoneMessages.phoneCardsPagerPosition(position: PhoneCardLinks.number(visibleIndex + 1), total: PhoneCardLinks.number(visibleStack.count)) }
     private var fresh: [PhoneCard] {
         // Read once: finding the shown card goes over the whole stack while a sent choice hides its card.
         let shown = card?.id

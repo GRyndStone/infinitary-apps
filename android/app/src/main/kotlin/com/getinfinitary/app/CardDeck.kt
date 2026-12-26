@@ -87,6 +87,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.getinfinitary.app.scene.CrewSceneHost
 import com.getinfinitary.kit.PhoneCard
 import com.getinfinitary.kit.PhoneCardDeckOrder
+import com.getinfinitary.kit.PhoneCardLinks
 import com.getinfinitary.kit.PhoneChrome
 import com.getinfinitary.kit.PhoneMessages
 import com.getinfinitary.kit.PhoneNewWalk
@@ -617,7 +618,7 @@ internal fun CardDeck(
                 pin(PhoneChrome.Pin.Menu, menu != null)
             }
         }
-        PagerPlace((showable.size > 1 || holding != null) && !pagerAside, PhoneMessages.`phoneCardsPagerPosition`(`position` = (showable.indexOfFirst { it.id == shownId } + 1).toString(), `total` = showable.size.toString()), pager = {
+        PagerPlace((showable.size > 1 || holding != null) && !pagerAside, PhoneMessages.`phoneCardsPagerPosition`(`position` = PhoneCardLinks.number(showable.indexOfFirst { it.id == shownId } + 1), `total` = PhoneCardLinks.number(showable.size)), pager = {
             Row(Modifier.fillMaxHeight().testTag("card-pager"), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { turn(-1) }) {
                     Icon(PhoneIcons.chevronLeft, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(18.dp))
@@ -627,7 +628,7 @@ internal fun CardDeck(
                     var pagerMenu by remember { mutableStateOf(false) }
                     Box {
                         Text(
-                            PhoneMessages.`phoneCardsPagerPosition`(`position` = (showable.indexOfFirst { it.id == shownId } + 1).toString(), `total` = showable.size.toString()),
+                            PhoneMessages.`phoneCardsPagerPosition`(`position` = PhoneCardLinks.number(showable.indexOfFirst { it.id == shownId } + 1), `total` = PhoneCardLinks.number(showable.size)),
                             style = PhoneFonts.mono, color = palette.secondary,
                             modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { pagerMenu = true }
                                 .wrapContentHeight().padding(horizontal = PhoneTheme.space2).testTag("card-pager-count"),
