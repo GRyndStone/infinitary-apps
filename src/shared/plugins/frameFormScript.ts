@@ -368,7 +368,6 @@ ${FRAME_QUESTION_SCRIPT}
     var open = {};
     answers.forEach(function (answer) {
       // Only where a step starts from: focus stays where it is.
-      if (answer && answer.name === LAST_QUESTION && Array.isArray(answer.labels) && typeof answer.labels[0] === "string") form.current = answer.labels[0];
       if (answer && typeof answer.name === "string" && answer.name.indexOf(OPENED) === 0) open[answer.name] = answer.changed === true;
     });
     document.querySelectorAll("details[data-inf-fold]").forEach(function (text) {
