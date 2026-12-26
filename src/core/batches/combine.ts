@@ -1034,7 +1034,7 @@ async function baseOf(
  * batch's version may be held whole by none, so its own work is looked for
  * first (`ownLanding`).
  */
-async function landedUnder(
+export async function landedUnder(
   repoDir: string,
   head: string,
   version: string,
