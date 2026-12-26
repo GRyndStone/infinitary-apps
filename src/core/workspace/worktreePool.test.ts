@@ -225,6 +225,43 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
     expect(trees).toHaveLength(2);
   });
 
+  it("retires older idle slots when combined disk bytes exceed maxIdleBytes without dropping kept refs or commits", async () => {
+    const repo = await project();
+    // Each slot writes a 256 KiB payload in node_modules; budget fits 1 slot (~256 KiB) but not 2 (~512 KiB).
+    const { paths, workspace } = service({
+      pool: { idlePerRepo: 3, idleTotal: 8, maxIdleBytes: 384 * 1024 },
+    });
+    const a = await workspace.createTaskWorktree("eb011111", repo);
+    const savedCommit = await commitFile(a.cwd, "work-a.txt", "kept commit from retired slot\n");
+    mkdirSync(join(a.cwd, "node_modules", "electron"), { recursive: true });
+    writeFileSync(join(a.cwd, "node_modules", "electron", "app.asar"), Buffer.alloc(256 * 1024, 1));
+    await closeTask(workspace, a);
+    expect(workspace.pooledTrees()).toHaveLength(1);
+
+    const b = await workspace.createTaskWorktree("eb022222", repo);
+    const c = await workspace.createTaskWorktree("eb033333", repo);
+    for (const ws of [b, c]) {
+      mkdirSync(join(ws.cwd, "node_modules", "electron"), { recursive: true });
+      writeFileSync(
+        join(ws.cwd, "node_modules", "electron", "app.asar"),
+        Buffer.alloc(256 * 1024, 2),
+      );
+    }
+    await closeTask(workspace, b);
+    expect(workspace.pooledTrees()).toHaveLength(1);
+    await closeTask(workspace, c);
+    expect(workspace.pooledTrees()).toHaveLength(1);
+    await workspace.deletionsSettled();
+    const seeds = realpathSync(dirname(paths.worktreeSeedsDir));
+    const trees = (await git(repo, ["worktree", "list"]))
+      .split("\n")
+      .filter((tree) => !tree.startsWith(join(seeds, "worktree-seeds")));
+    expect(trees).toHaveLength(2);
+    // Retiring older idle slots only prunes worktree admin files, preserving kept refs and commit objects.
+    expect(await git(repo, ["rev-parse", keptRefFor("eb011111")])).toBe(savedCommit);
+    expect(await git(repo, ["cat-file", "-t", savedCommit])).toBe("commit");
+  });
+
   it("retires a tree idle past the age limit instead of handing it out", async () => {
     const repo = await project();
     const { workspace } = service({ pool: { maxIdleAgeMs: 1 } });

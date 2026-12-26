@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { access, mkdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { lstat, readdir } from "../plainFs";
+import { hostPlatform } from "../platform";
 import { git } from "./git";
 import { OPERATION_UNDER_WAY } from "./operationUnderWay";
 
@@ -40,12 +42,18 @@ export type WorktreePoolOptions = {
   idleTotal?: number;
   /** An idle slot unused this long is retired. */
   maxIdleAgeMs?: number;
+  /** Maximum combined disk bytes of all idle slots across every repository. */
+  maxIdleBytes?: number;
+  /** Measures one slot's disk bytes; defaults to `measureDirectoryBytes`. */
+  measureSlotBytes?: (dir: string) => Promise<number>;
 };
 
-/** A slot costs ~370 MB of real disk on the app's own repository (scout measurement). */
+/** A slot costs ~370 MB on small repos and 2.4–3.4 GiB on large monorepos with `node_modules`. */
 const IDLE_PER_REPO = 3;
 const IDLE_TOTAL = 8;
 const MAX_IDLE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Keeps one warm slot for a large ~3.4 GiB repo while capping total pool disk use across repos. */
+export const MAX_IDLE_BYTES = 4 * 1024 * 1024 * 1024;
 
 const RETURNING_PREFIX = "returning-";
 
@@ -66,6 +74,53 @@ const KEPT_DIR = "node_modules";
 const HANDOVER_REF = "refs/worktree/infinitary/handed-over";
 
 type IdleSlot = { dir: string; key: string; parkedAt: number };
+
+export type IdleBudgetSlot = IdleSlot;
+
+export type IdleBudgetLimits = {
+  now: number;
+  maxIdleAgeMs: number;
+  idlePerRepo: number;
+  idleTotal: number;
+  maxIdleBytes: number;
+};
+
+/**
+ * Decides which idle slots stay and which retire, newest first, against age,
+ * per-repository count, total count, and combined disk bytes. Slots already
+ * over age or count limits are retired without calling `measure`.
+ */
+export async function planIdleBudget(
+  slots: readonly IdleBudgetSlot[],
+  limits: IdleBudgetLimits,
+  measure: (dir: string) => Promise<number>,
+): Promise<{ keep: IdleBudgetSlot[]; retire: IdleBudgetSlot[]; totalBytes: number }> {
+  const ordered = [...slots].sort((a, b) => b.parkedAt - a.parkedAt || b.dir.localeCompare(a.dir));
+  const perRepo = new Map<string, number>();
+  const keep: IdleBudgetSlot[] = [];
+  const retire: IdleBudgetSlot[] = [];
+  let totalBytes = 0;
+  for (const slot of ordered) {
+    const count = perRepo.get(slot.key) ?? 0;
+    if (
+      limits.now - slot.parkedAt > limits.maxIdleAgeMs ||
+      count >= limits.idlePerRepo ||
+      keep.length >= limits.idleTotal
+    ) {
+      retire.push(slot);
+      continue;
+    }
+    const bytes = Math.max(0, await measure(slot.dir).catch(() => 0));
+    if (totalBytes + bytes > limits.maxIdleBytes) {
+      retire.push(slot);
+      continue;
+    }
+    perRepo.set(slot.key, count + 1);
+    keep.push(slot);
+    totalBytes += bytes;
+  }
+  return { keep, retire, totalBytes };
+}
 
 export class WorktreePool {
   /** Every pool change runs one at a time, in order. */
@@ -217,24 +272,21 @@ export class WorktreePool {
     }
   }
 
-  /** Newest first, per repository and across all; everything past a limit goes. */
+  /** Newest first, per repository, total count and total bytes; everything past a limit goes. */
   private async enforceBudget(): Promise<void> {
-    const now = Date.now();
-    const perRepo = new Map<string, number>();
-    let total = 0;
-    for (const slot of this.allIdleSlots()) {
-      const count = perRepo.get(slot.key) ?? 0;
-      const over =
-        now - slot.parkedAt > this.maxIdleAgeMs ||
-        count >= (this.options.idlePerRepo ?? IDLE_PER_REPO) ||
-        total >= (this.options.idleTotal ?? IDLE_TOTAL);
-      if (over) {
-        await this.retire(slot.dir);
-        continue;
-      }
-      perRepo.set(slot.key, count + 1);
-      total += 1;
-    }
+    const measure = this.options.measureSlotBytes ?? measureDirectoryBytes;
+    const plan = await planIdleBudget(
+      this.allIdleSlots(),
+      {
+        now: Date.now(),
+        maxIdleAgeMs: this.maxIdleAgeMs,
+        idlePerRepo: this.options.idlePerRepo ?? IDLE_PER_REPO,
+        idleTotal: this.options.idleTotal ?? IDLE_TOTAL,
+        maxIdleBytes: this.options.maxIdleBytes ?? MAX_IDLE_BYTES,
+      },
+      measure,
+    );
+    for (const slot of plan.retire) await this.retire(slot.dir);
   }
 
   /**
@@ -259,7 +311,7 @@ export class WorktreePool {
     return entries
       .map((entry) => ({ dir: join(this.poolDir, key, entry), key, parkedAt: parkedAt(entry) }))
       .filter((slot): slot is IdleSlot => slot.parkedAt !== null)
-      .sort((a, b) => b.parkedAt - a.parkedAt);
+      .sort((a, b) => b.parkedAt - a.parkedAt || b.dir.localeCompare(a.dir));
   }
 
   private allIdleSlots(): IdleSlot[] {
@@ -269,7 +321,9 @@ export class WorktreePool {
     } catch {
       return [];
     }
-    return keys.flatMap((key) => this.idleSlots(key)).sort((a, b) => b.parkedAt - a.parkedAt);
+    return keys
+      .flatMap((key) => this.idleSlots(key))
+      .sort((a, b) => b.parkedAt - a.parkedAt || b.dir.localeCompare(a.dir));
   }
 
   private get maxIdleAgeMs(): number {
@@ -464,4 +518,52 @@ function slotId(): string {
 function parkedAt(name: string): number | null {
   const match = /^(\d{13})-[0-9a-f]{8}$/.exec(name);
   return match ? Number(match[1]) : null;
+}
+
+/**
+ * Real disk bytes under `root`, read through `plainFs` so `.asar` archives in
+ * `node_modules/electron` are counted as files rather than traversed as virtual
+ * folders. Never follows symlinks, stays on `root`'s filesystem device, and
+ * counts each hardlinked inode under `root` once.
+ */
+export async function measureDirectoryBytes(root: string): Promise<number> {
+  const rootStat = await lstat(root, { bigint: true }).catch(() => undefined);
+  if (!rootStat || rootStat.isSymbolicLink()) return 0;
+  if (rootStat.isFile()) return fileDiskBytes(rootStat);
+  if (!rootStat.isDirectory()) return 0;
+  const rootDev = rootStat.dev;
+  const seenInodes = new Set<string>();
+  let total = 0;
+  const stack: string[] = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    if (!dir) continue;
+    const names = await readdir(dir).catch(() => [] as string[]);
+    for (const name of names) {
+      const child = join(dir, name);
+      const stat = await lstat(child, { bigint: true }).catch(() => undefined);
+      if (!stat || stat.isSymbolicLink() || stat.dev !== rootDev) continue;
+      if (stat.isDirectory()) {
+        stack.push(child);
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      if (stat.nlink > 1n) {
+        const id = `${stat.dev}:${stat.ino}`;
+        if (seenInodes.has(id)) continue;
+        seenInodes.add(id);
+      }
+      total += fileDiskBytes(stat);
+    }
+  }
+  return total;
+}
+
+function fileDiskBytes(stat: { blocks?: bigint; size: bigint }): number {
+  // POSIX `blocks` reports allocated 512-byte sectors (avoiding sparse inflation);
+  // fall back to `size` on Windows and for filesystems storing tiny files inline.
+  if (hostPlatform() !== "win32" && typeof stat.blocks === "bigint" && stat.blocks > 0n) {
+    return Number(stat.blocks * 512n);
+  }
+  return Number(stat.size);
 }
