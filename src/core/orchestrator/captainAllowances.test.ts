@@ -543,17 +543,9 @@ describe("a yes the captain gave on a crewmate's card", () => {
         .get(h.taskId)
         ?.delivery?.captainAllowances?.map((yes) => [
           yes.card,
-          yes.checks?.map((check) => [check.id, check.cost]),
+          Object.fromEntries(yes.checks?.map((check) => [check.id, check.cost]) ?? []),
         ]),
-    ).toEqual([
-      [
-        card.id,
-        [
-          ["own-account", cost],
-          ["repository-list", REPOSITORY_LIST.cost],
-        ],
-      ],
-    ]);
+    ).toEqual([[card.id, { "own-account": cost, "repository-list": REPOSITORY_LIST.cost }]]);
   });
 
   // INF-6250 finding 2: on INF-2279 the crewmate committed a repair while its
