@@ -4531,6 +4531,7 @@
 "placeNamedModelWait" = "Wartet auf einen Computer, dessen Anmeldungen %1$@ anbieten – das Modell, um das du gebeten hast. Bestehende Arbeit bleibt, wo sie begonnen hat.";
 "placeOn" = "auf %1$@";
 "placeOnOther" = "auf dem anderen Computer";
+"placeOnThisComputer" = "auf diesem Computer";
 "placeOther" = "Der andere Computer";
 "placePickedAwayWait" = "Wartet, bis %1$@ wieder erreichbar ist: Das Entscheidungsmodell hat diesen Computer nach deinen dauerhaften Vorgaben gewählt. Bestehende Arbeit bleibt, wo sie begonnen hat.";
 "placePickedChose" = "Automatisch hat die Aufgabe %1$@ zugewiesen: Das Entscheidungsmodell hat sich nach deinen dauerhaften Vorgaben dafür entschieden.";
@@ -8870,6 +8871,7 @@
 "settingsWebsiteSignInsAutomaticFailed" = "%1$@ konnte diese Berechtigung gerade nicht ändern.";
 "settingsWebsiteSignInsEmpty" = "Noch keine. Eine Website kommt hinzu, wenn du dich im Browser einer Aufgabe bei ihr anmeldest und die Kontrolle zurückgibst.";
 "settingsWebsiteSignInsOn" = "Auf %1$@";
+"settingsWebsiteSignInsOnHere" = "Auf diesem Computer";
 "settingsWebsiteSignInsRemove" = "Entfernen";
 "settingsWebsiteSignInsRemoveAll" = "Alle entfernen";
 "settingsWebsiteSignInsRemoveAllFailed" = "%1$@ konnte gerade nicht alle Anmeldungen entfernen. Versuch es noch einmal.";

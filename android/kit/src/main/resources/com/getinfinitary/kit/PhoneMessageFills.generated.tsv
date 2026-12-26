@@ -4702,6 +4702,7 @@ placeModelWait
 placeNamedModelWait	model	
 placeOn	computer	
 placeOnOther		
+placeOnThisComputer		
 placeOther		
 placePickedAwayWait	computer	
 placePickedChose	computer	
@@ -9182,6 +9183,7 @@ settingsWebSearchUseResult
 settingsWebsiteSignInsAutomaticFailed	place	
 settingsWebsiteSignInsEmpty		
 settingsWebsiteSignInsOn	computer	
+settingsWebsiteSignInsOnHere		
 settingsWebsiteSignInsRemove		
 settingsWebsiteSignInsRemoveAll		
 settingsWebsiteSignInsRemoveAllFailed	place	

@@ -5050,6 +5050,7 @@
     <string name="placeNamedModelWait">頼んだモデル %1$s をサインインで使えるコンピューターを待っています。既存の作業は始まった場所に残ります。</string>
     <string name="placeOn">\u0020%1$s で</string>
     <string name="placeOnOther">別のコンピューターで</string>
+    <string name="placeOnThisComputer">\u0020このコンピューター で</string>
     <string name="placeOther">別のコンピューター</string>
     <string name="placePickedAwayWait">%1$s が戻るのを待っています。判断用モデルがあなたの方針を読んで選びました。既存の作業は始まった場所に残ります。</string>
     <string name="placePickedChose">自動は %1$s を選びました。判断用モデルがあなたの方針を読んで決めました。</string>
@@ -9812,6 +9813,7 @@
     <string name="settingsWebsiteSignInsAutomaticFailed">%1$s は現在その権限を変更できませんでした。</string>
     <string name="settingsWebsiteSignInsEmpty">まだありません。タスクのブラウザでサイトにサインインして操作を戻すと追加されます。</string>
     <string name="settingsWebsiteSignInsOn">%1$s</string>
+    <string name="settingsWebsiteSignInsOnHere">このコンピューター</string>
     <string name="settingsWebsiteSignInsRemove">削除</string>
     <string name="settingsWebsiteSignInsRemoveAll">すべて削除</string>
     <string name="settingsWebsiteSignInsRemoveAllFailed">%1$s は現在すべてのサインインを削除できませんでした。もう一度お試しください。</string>

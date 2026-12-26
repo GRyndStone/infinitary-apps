@@ -39,6 +39,7 @@
   "placeNamedModelWait": "Waiting for a computer whose sign-ins serve {model}, the model you asked for. Existing work stays where it started.",
   "placeOn": "on {computer}",
   "placeOnOther": "on the other computer",
+  "placeOnThisComputer": "on this computer",
   "placeOther": "The other computer",
   "placePickedAwayWait": "Waiting for {computer} to come back: the decision model picked it, reading your standing directions. Existing work stays where it started.",
   "placePickedChose": "Automatic chose {computer}: the decision model picked it, reading your standing directions.",

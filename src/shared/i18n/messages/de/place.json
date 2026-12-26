@@ -39,6 +39,7 @@
   "placeNamedModelWait": "Wartet auf einen Computer, dessen Anmeldungen {model} anbieten – das Modell, um das du gebeten hast. Bestehende Arbeit bleibt, wo sie begonnen hat.",
   "placeOn": "auf {computer}",
   "placeOnOther": "auf dem anderen Computer",
+  "placeOnThisComputer": "auf diesem Computer",
   "placeOther": "Der andere Computer",
   "placePickedAwayWait": "Wartet, bis {computer} wieder erreichbar ist: Das Entscheidungsmodell hat diesen Computer nach deinen dauerhaften Vorgaben gewählt. Bestehende Arbeit bleibt, wo sie begonnen hat.",
   "placePickedChose": "Automatisch hat die Aufgabe {computer} zugewiesen: Das Entscheidungsmodell hat sich nach deinen dauerhaften Vorgaben dafür entschieden.",

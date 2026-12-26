@@ -4531,6 +4531,7 @@
 "placeNamedModelWait" = "En attente d’un ordinateur dont les connexions donnent accès à %1$@, le modèle que vous avez demandé. Le travail existant reste là où il a commencé.";
 "placeOn" = "sur %1$@";
 "placeOnOther" = "sur l’autre ordinateur";
+"placeOnThisComputer" = "sur cet ordinateur";
 "placeOther" = "L’autre ordinateur";
 "placePickedAwayWait" = "En attente du retour de %1$@ : le modèle de décision l’a choisi d’après vos consignes permanentes. Le travail existant reste là où il a commencé.";
 "placePickedChose" = "Automatique a choisi %1$@ : le modèle de décision l’a choisi d’après vos consignes permanentes.";
@@ -8870,6 +8871,7 @@
 "settingsWebsiteSignInsAutomaticFailed" = "%1$@ n’a pas pu modifier cette autorisation pour l’instant.";
 "settingsWebsiteSignInsEmpty" = "Aucun pour l’instant. Un site s’ajoute quand vous vous y connectez dans le navigateur d’une tâche et rendez le contrôle.";
 "settingsWebsiteSignInsOn" = "Sur %1$@";
+"settingsWebsiteSignInsOnHere" = "Sur cet ordinateur";
 "settingsWebsiteSignInsRemove" = "Retirer";
 "settingsWebsiteSignInsRemoveAll" = "Tout retirer";
 "settingsWebsiteSignInsRemoveAllFailed" = "%1$@ n’a pas pu retirer toutes les connexions pour l’instant. Réessayez.";

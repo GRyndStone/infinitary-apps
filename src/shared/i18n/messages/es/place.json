@@ -39,6 +39,7 @@
   "placeNamedModelWait": "Esperando una computadora cuyos inicios de sesión ofrezcan {model}, el modelo que pediste. El trabajo existente se queda donde empezó.",
   "placeOn": "en {computer}",
   "placeOnOther": "en la otra computadora",
+  "placeOnThisComputer": "en esta computadora",
   "placeOther": "La otra computadora",
   "placePickedAwayWait": "Esperando a que {computer} vuelva: el modelo de decisiones eligió esa computadora según tus directrices permanentes. El trabajo existente se queda donde empezó.",
   "placePickedChose": "Automático eligió {computer}: así lo decidió el modelo de decisiones según tus directrices permanentes.",

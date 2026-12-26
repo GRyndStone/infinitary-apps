@@ -39,6 +39,7 @@
   "placeNamedModelWait": "頼んだモデル {model} をサインインで使えるコンピューターを待っています。既存の作業は始まった場所に残ります。",
   "placeOn": " {computer} で",
   "placeOnOther": "別のコンピューターで",
+  "placeOnThisComputer": " このコンピューター で",
   "placeOther": "別のコンピューター",
   "placePickedAwayWait": "{computer} が戻るのを待っています。判断用モデルがあなたの方針を読んで選びました。既存の作業は始まった場所に残ります。",
   "placePickedChose": "自動は {computer} を選びました。判断用モデルがあなたの方針を読んで決めました。",

@@ -4531,6 +4531,7 @@
 "placeNamedModelWait" = "頼んだモデル %1$@ をサインインで使えるコンピューターを待っています。既存の作業は始まった場所に残ります。";
 "placeOn" = " %1$@ で";
 "placeOnOther" = "別のコンピューターで";
+"placeOnThisComputer" = " このコンピューター で";
 "placeOther" = "別のコンピューター";
 "placePickedAwayWait" = "%1$@ が戻るのを待っています。判断用モデルがあなたの方針を読んで選びました。既存の作業は始まった場所に残ります。";
 "placePickedChose" = "自動は %1$@ を選びました。判断用モデルがあなたの方針を読んで決めました。";
@@ -8870,6 +8871,7 @@
 "settingsWebsiteSignInsAutomaticFailed" = "%1$@ は現在その権限を変更できませんでした。";
 "settingsWebsiteSignInsEmpty" = "まだありません。タスクのブラウザでサイトにサインインして操作を戻すと追加されます。";
 "settingsWebsiteSignInsOn" = "%1$@";
+"settingsWebsiteSignInsOnHere" = "このコンピューター";
 "settingsWebsiteSignInsRemove" = "削除";
 "settingsWebsiteSignInsRemoveAll" = "すべて削除";
 "settingsWebsiteSignInsRemoveAllFailed" = "%1$@ は現在すべてのサインインを削除できませんでした。もう一度お試しください。";

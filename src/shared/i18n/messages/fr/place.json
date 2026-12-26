@@ -39,6 +39,7 @@
   "placeNamedModelWait": "En attente d’un ordinateur dont les connexions donnent accès à {model}, le modèle que vous avez demandé. Le travail existant reste là où il a commencé.",
   "placeOn": "sur {computer}",
   "placeOnOther": "sur l’autre ordinateur",
+  "placeOnThisComputer": "sur cet ordinateur",
   "placeOther": "L’autre ordinateur",
   "placePickedAwayWait": "En attente du retour de {computer} : le modèle de décision l’a choisi d’après vos consignes permanentes. Le travail existant reste là où il a commencé.",
   "placePickedChose": "Automatique a choisi {computer} : le modèle de décision l’a choisi d’après vos consignes permanentes.",
