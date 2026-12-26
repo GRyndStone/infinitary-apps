@@ -6837,6 +6837,8 @@ public enum PhoneMessages {
     public static func `settingsDevicesExpiredLink`() -> String { PhoneWords.format("settingsDevicesExpiredLink", []) }
     public static func `settingsDevicesExpiredPhone`() -> String { PhoneWords.format("settingsDevicesExpiredPhone", []) }
     public static func `settingsDevicesExpiredPhoneReady`() -> String { PhoneWords.format("settingsDevicesExpiredPhoneReady", []) }
+    public static func `settingsDevicesFirewallBoth`() -> String { PhoneWords.format("settingsDevicesFirewallBoth", []) }
+    public static func `settingsDevicesFirewallBrowsers`() -> String { PhoneWords.format("settingsDevicesFirewallBrowsers", []) }
     public static func `settingsDevicesFirewallHere`() -> String { PhoneWords.format("settingsDevicesFirewallHere", []) }
     public static func `settingsDevicesFirewallNixos`() -> String { PhoneWords.format("settingsDevicesFirewallNixos", []) }
     public static func `settingsDevicesFirewallRunOnce`() -> String { PhoneWords.format("settingsDevicesFirewallRunOnce", []) }
@@ -17122,6 +17124,8 @@ extension PhoneWords {
         "settingsDevicesExpiredLink": [],
         "settingsDevicesExpiredPhone": [],
         "settingsDevicesExpiredPhoneReady": [],
+        "settingsDevicesFirewallBoth": [],
+        "settingsDevicesFirewallBrowsers": [],
         "settingsDevicesFirewallHere": [],
         "settingsDevicesFirewallNixos": [],
         "settingsDevicesFirewallRunOnce": [],
