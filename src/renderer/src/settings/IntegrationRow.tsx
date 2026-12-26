@@ -1,5 +1,5 @@
 import { changeRequestHostAt } from "@shared/forgeKinds";
-import { FORGE_CLI_WORDS, FORGE_SECTION_WORDS } from "@shared/forges";
+import { FORGE_CLI_WORDS } from "@shared/forges";
 import * as m from "@shared/i18n/messages.generated";
 import {
   INTEGRATION_KIND_NAMES,
@@ -10,8 +10,9 @@ import {
 import { useRef } from "react";
 import { menuItemForUseOn, type UseOnProject, UseOnTag } from "../accounts/UseOnPanel";
 import { Badge, Button, RowMenu, StatusDot, type StatusDotTone } from "../design";
-import { forgeRowView } from "./ForgeSection";
+import { forgeRowProblem, forgeRowView } from "./ForgeSection";
 import { type GoogleClientState, googleNextWords } from "./GoogleClientSetup";
+import { googleRowNeedsSetup } from "./GoogleRowAsides";
 
 /** How a row's line says where it is: a code host's sign-in, or where a connection runs. */
 export type IntegrationRowPlace = {
@@ -78,31 +79,40 @@ export function integrationRowTitle(
 }
 
 /** A row's dot and its words: a sign-in's for a kind that signs in, a connection's for an MCP server. */
-function integrationRowView(
+export function integrationRowView(
   integration: IntegrationView,
   way?: "cli",
 ): {
   tone: StatusDotTone;
   label: string;
   reauth: boolean;
+  unavailable: boolean;
   badge: string;
-  problem: string | null;
+  problem: { tone: "danger" | "warn"; text: string } | null;
 } {
   // Held by the administrator's policy: it does not start, whatever its health says.
   if (integration.held || integration.blocked) {
     const held = integration.blocked ? m.integrationsMcpBlocked() : m.integrationsMcpHeld();
-    return { tone: "danger", label: held, reauth: false, badge: held, problem: held };
+    return {
+      tone: "danger",
+      label: held,
+      reauth: false,
+      unavailable: false,
+      badge: held,
+      problem: { tone: "danger", text: held },
+    };
   }
   if (integration.kind !== "mcp") {
     const row = forgeRowView({ name: integration.name, state: integration.health });
+    const problem = forgeRowProblem({ name: integration.name, state: integration.health }, way);
+    const unavailable = integration.health === "unavailable";
     return {
       ...row,
+      tone: unavailable ? "warn" : row.tone,
+      label: problem ? problem.text : row.label,
+      unavailable,
       badge: m.settingsIntegrationsSignedIn(),
-      problem: row.reauth
-        ? way === "cli"
-          ? FORGE_CLI_WORDS.reauth
-          : FORGE_SECTION_WORDS.reauth
-        : null,
+      problem,
     };
   }
   // A server whose sign-in ended, or that asked for its first, signs in from its row.
@@ -114,16 +124,20 @@ function integrationRowView(
       tone: "danger",
       label: signedOut,
       reauth: true,
+      unavailable: false,
       badge: INTEGRATIONS_MCP_WORDS.connected,
-      problem: signedOut,
+      problem: { tone: "danger", text: signedOut },
     };
   }
-  const problem = integration.health === "unavailable" ? m.settingsIntegrationsUnreachable() : null;
+  const unavailable = integration.health === "unavailable";
+  const problem = unavailable
+    ? { tone: "danger" as const, text: m.settingsIntegrationsUnreachable() }
+    : null;
   return {
-    tone:
-      integration.health === "ok" ? "ok" : integration.health === "unavailable" ? "danger" : "ring",
-    label: problem ?? INTEGRATIONS_MCP_WORDS.connected,
+    tone: integration.health === "ok" ? "ok" : unavailable ? "danger" : "ring",
+    label: problem?.text ?? INTEGRATIONS_MCP_WORDS.connected,
     reauth: false,
+    unavailable,
     badge: INTEGRATIONS_MCP_WORDS.connected,
     problem,
   };
@@ -139,6 +153,7 @@ export function IntegrationRow({
   busy,
   onToggle,
   onSignIn,
+  onSetUpAgain,
   onCheck,
   onPause,
   onRemove,
@@ -160,6 +175,7 @@ export function IntegrationRow({
   busy: boolean;
   onToggle: () => void;
   onSignIn: () => void;
+  onSetUpAgain?: (() => void) | undefined;
   onCheck: () => void;
   onPause: (paused: boolean) => void;
   onRemove: () => void;
@@ -229,8 +245,8 @@ export function IntegrationRow({
             {client.words}
           </span>
         ) : row.problem ? (
-          <span className="fm-forges-state" data-tone="danger">
-            {row.problem}
+          <span className="fm-forges-state" data-tone={row.problem.tone}>
+            {row.problem.text}
           </span>
         ) : integration.paused ? (
           <Badge tone="outline">{m.settingsIntegrationsPaused()}</Badge>
@@ -272,6 +288,17 @@ export function IntegrationRow({
             {signInWords}
           </Button>
         )}
+        {!client && !row.reauth && row.unavailable && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={googleRowNeedsSetup(integration) && onSetUpAgain ? onSetUpAgain : onCheck}
+          >
+            {googleRowNeedsSetup(integration) && onSetUpAgain
+              ? m.integrationsGoogleSetUpAgain()
+              : m.settingsIntegrationsCheckNow()}
+          </Button>
+        )}
       </span>
       <span className="fm-forges-menu" ref={menu}>
         <RowMenu
@@ -296,8 +323,18 @@ export function IntegrationRow({
                 ]
               : []),
             { separator: true },
-            ...(integration.kind === "mcp" && integration.signIn
+            ...((integration.kind === "mcp" && integration.signIn) || integration.kind === "google"
               ? [{ id: "sign-in", label: signInWords, onSelect: onSignIn }]
+              : []),
+              : []),
+            ...(integration.kind === "google" && onSetUpAgain
+              ? [
+                  {
+                    id: "set-up-again",
+                    label: m.integrationsGoogleSetUpAgain(),
+                    onSelect: onSetUpAgain,
+                  },
+                ]
               : []),
             { id: "check", label: m.settingsIntegrationsCheckNow(), onSelect: onCheck },
             ...(onEditCommand

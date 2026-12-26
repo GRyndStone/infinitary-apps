@@ -1459,7 +1459,12 @@ export class SecretsSettings {
     return this.appServices.takeBrokerResult(request);
   }
 
-  use(input: BrokeredUse): Promise<{ state: UseState; result?: unknown; why?: KeyUnavailable }> {
+  use(input: BrokeredUse): Promise<{
+    state: UseState;
+    result?: unknown;
+    why?: KeyUnavailable;
+    missing?: readonly string[];
+  }> {
     return this.appServices.use(input);
   }
 

@@ -368,7 +368,14 @@ export function IntegrationsTab() {
   );
   const cancelSetup = () => {
     setSetup(false);
-    noticeFrom.current?.focus();
+    const place = aimedGoogle().place;
+    const fallback = place
+      ? (document.querySelector<HTMLElement>(
+          `[data-integration-row="${CSS.escape(place)}"] .fm-forges-action button`,
+        ) ??
+        document.querySelector<HTMLElement>(`[data-integration-toggle="${CSS.escape(place)}"]`))
+      : document.querySelector<HTMLElement>('[data-forge-chip="google"]');
+    (noticeFrom.current?.isConnected ? noticeFrom.current : fallback)?.focus();
   };
   const setupKept = (next: IntegrationsView) => {
     setView(next);
@@ -806,6 +813,14 @@ export function IntegrationsTab() {
                           integration.kind,
                           integration.kind === "google" ? googleRowAt(integration.id) : undefined,
                         )
+          }
+          onSetUpAgain={
+            integration.kind === "google"
+              ? () => {
+                  aimGoogle(googleRowAt(integration.id));
+                  openSetup();
+                }
+              : undefined
           }
           onCheck={() => change(() => window.infinitary.integrations.check(integration.id))}
           onPause={(paused) => configure(integration.id, { paused })}

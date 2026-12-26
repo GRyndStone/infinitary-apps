@@ -253,6 +253,18 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       }),
     secretKept: (ref, except) =>
       all().some((entry) => entry !== except && entry.clients.read()?.secret === ref),
+    clearMissingClient: (own) => {
+      for (const account of all()) {
+        const current = account.clients.read();
+        if (current?.id === own.id && current.secret === own.secret) {
+          account.clients.remove();
+          const signed = account.record();
+          if (signed && signed.client === own.id && signed.health !== "needs_reauth")
+            account.store.write({ ...signed, health: "needs_reauth" });
+        }
+      }
+      options.changed();
+    },
   };
 
   /**
@@ -351,8 +363,13 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
           broker: GOOGLE_BROKER,
           input: { exchange: id },
         });
-        if (used.state === "unavailable")
+        if (used.state === "unavailable") {
+          if (used.missing?.includes(own.secret)) {
+            shared.clearMissingClient(own);
+            throw new Error(m.integrationsGoogleSetUpFirst());
+          }
           throw new Error(options.keys.shown() ? SECRETS_LOCKED : NO_SECRETS);
+        }
         const response = used.state === "completed" ? used.result : undefined;
         if (!(response instanceof Response))
           throw new Error("Could not reach Google to finish signing in.");

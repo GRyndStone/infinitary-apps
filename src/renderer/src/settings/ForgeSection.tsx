@@ -9,6 +9,7 @@ import {
 } from "@shared/forgeKinds";
 import {
   FORGE_BROWSER_WORDS,
+  FORGE_CLI_WORDS,
   FORGE_SECTION_WORDS,
   type ForgeCliSignInResult,
   type ForgeHostView,
@@ -86,6 +87,25 @@ export function forgeRowView(signIn: Pick<ForgeSignInView, "state" | "name">): {
     default:
       return { tone: "ring", label: m.settingsForgeSignedInChecking(), reauth: false };
   }
+}
+
+/**
+ * The inline problem line for a sign-in row whose health is not ok:
+ * `needs_reauth` asks to sign in again and `unavailable` names that the
+ * service could not be reached rather than showing a green Signed in badge.
+ */
+export function forgeRowProblem(
+  signIn: Pick<ForgeSignInView, "state" | "name">,
+  way?: "cli",
+): { tone: "danger" | "warn"; text: string } | null {
+  if (signIn.state === "needs_reauth")
+    return {
+      tone: "danger",
+      text: way === "cli" ? FORGE_CLI_WORDS.reauth : FORGE_SECTION_WORDS.reauth,
+    };
+  if (signIn.state === "unavailable")
+    return { tone: "warn", text: m.settingsForgeUnreachable({ host: signIn.name }) };
+  return null;
 }
 
 /** Server sign-in setup on screen: the host it is for ("" for a new address) and the kind of server. */
