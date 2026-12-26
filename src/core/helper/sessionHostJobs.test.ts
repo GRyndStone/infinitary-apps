@@ -101,7 +101,7 @@ describe("a conversation held on a computer that runs work", () => {
     const told = () =>
       at.home.effects
         .filter((effect) => effect.channel === "inf:work:job-exit")
-        .map((effect) => effect.request.exit);
+        .map((effect) => effect.request.exit as { jobId: string });
     const survey = { id: "a9e93eac", type: "local_agent", description: "Survey the rivets" };
     const suite = { id: "bybac1mss", description: "Run the long suite" };
     const lint = { id: "b7rk2q0zt", description: "Lint the project" };
@@ -131,7 +131,7 @@ describe("a conversation held on a computer that runs work", () => {
       claude.answerStops([suite.id]);
       await at.restartComputer();
       await expect.poll(() => told().length).toBe(3);
-      const end = (id: string) => told().find((exit) => exit?.jobId === id);
+      const end = (id: string) => told().find((exit) => exit.jobId === id);
       expect(end(suite.id)).toMatchObject({
         interrupted: "quit",
         output: { path: path(suite.id) },
