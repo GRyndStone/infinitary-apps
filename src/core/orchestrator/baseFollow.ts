@@ -145,8 +145,9 @@ type TaskVersion = { taskId: string; head: string };
  * reading: a repair's approved version (`stackedOnVersions`) and a change in
  * line (`unnamedBase`) are read by it alike, and so is the work under a repair's
  * new base, where each version found is asked for an approval
- * (`repairBaseRefusal`, `./repairBase`). It throws where git cannot read the
- * range, since to that caller none found means none to ask.
+ * (`repairBaseRefusal`, `./repairBase`). `movedOnto` names versions that count
+ * too, whatever became of their task. It throws where git cannot read the
+ * range, since to a caller that asks for approvals none found means none to ask.
  */
 export async function otherVersionsUnder(
   tasks: TaskService,
@@ -154,6 +155,7 @@ export async function otherVersionsUnder(
   repoDir: string,
   head: string,
   beyond: string,
+  movedOnto: (version: TaskVersion) => Promise<boolean> = async () => false,
 ): Promise<TaskVersion[]> {
   const listed = await git(repoDir, ["rev-list", `${head}^@`, `^${beyond}`]);
   const commits = listed.split("\n").filter(Boolean);
@@ -163,7 +165,8 @@ export async function otherVersionsUnder(
   );
   const versions: TaskVersion[] = [];
   for (const version of tasks.changesAt(record.repoId, commits)) {
-    if (version.taskId === record.id || !goesInByItself(tasks, version.taskId, version.head))
+    if (version.taskId === record.id) continue;
+    if (!goesInByItself(tasks, version.taskId, version.head) && !(await movedOnto(version)))
       continue;
     const carried = await Promise.all(own.map((at) => holds(repoDir, version.head, at.head)));
     if (!carried.includes(true)) versions.push(version);
@@ -215,32 +218,54 @@ export async function unnamedBase(
 ): Promise<{ after: string; base: string } | undefined> {
   const { id, repoId } = record;
   if (!repoId || record.shape?.built_on) return undefined;
+  const bases = repairBases(record, head);
+  const movedOnto = async (version: TaskVersion) => {
+    for (const base of bases) if (await holds(repoDir, base, version.head)) return true;
+    return false;
+  };
+  const own = { id, repoId };
   const held: TaskVersion[] = [];
-  for (const version of await otherVersionsUnder(tasks, { id, repoId }, repoDir, head, workBranch))
-    if (await lineFollows(tasks, version.taskId, repoDir, head)) held.push(version);
+  for (const version of await otherVersionsUnder(tasks, own, repoDir, head, workBranch, movedOnto))
+    if (await lineFollows(tasks, version, repoDir, head, movedOnto)) held.push(version);
   const nearest = await nearestOf(repoDir, [...new Set(held.map((version) => version.head))]);
   const on = tasks.get(held.find((version) => version.head === nearest)?.taskId ?? "");
   return on ? { after: on.id, base: on.branch } : undefined;
 }
 
 /**
- * Whether the line can follow `taskId` as the base of a change at `head`: the
- * task is open and its merge closes it, since the line waits for a task to
- * close, or it closed by a merge whose commit on the branch work goes into
- * `head` does not hold. A branch that holds that commit was brought up to date
- * with it, so its own difference is already the one from that branch.
+ * The bases that accepted repairs moved a change onto, on the approval that
+ * covers `head`. A repair's paths are read from its new base, so the work
+ * under one was never approved with this change: it stays another task's, also
+ * once that task's approval ended or it closed without merging.
+ */
+function repairBases(record: TaskRecord, head: string): string[] {
+  const approval = record.delivery?.mergeAuthorization;
+  if (!approval || TaskGraph.newestApproved(approval) !== head) return [];
+  return [...new Set(approval.lineage.map((step) => step.newBase))];
+}
+
+/**
+ * Whether the line can follow `version`'s task as the base of a change at
+ * `head`: the task is open and its merge closes it, since the line waits for a
+ * task to close, or it closed by a merge whose commit on the branch work goes
+ * into `head` does not hold, or it closed unmerged after a repair moved the
+ * change onto it, which leaves the change out. A branch that holds that commit
+ * was brought up to date with it, so its own difference is already the one from
+ * that branch.
  */
 async function lineFollows(
   tasks: TaskService,
-  taskId: string,
+  version: TaskVersion,
   repoDir: string,
   head: string,
+  movedOnto: (version: TaskVersion) => Promise<boolean>,
 ): Promise<boolean> {
-  const task = tasks.get(taskId);
+  const task = tasks.get(version.taskId);
   if (!task) return false;
   const approval = task.delivery?.mergeAuthorization;
   if (!TaskService.isClosed(task)) return approval?.after !== "continue";
-  if (TaskGraph.mergedAt(task) === undefined) return false;
+  if (TaskGraph.mergedAt(task) === undefined)
+    return !TaskGraph.workMerged(task) && (await movedOnto(version));
   const landed = approval?.receipt?.sha;
   return !landed || (await holds(repoDir, head, landed)) !== true;
 }
