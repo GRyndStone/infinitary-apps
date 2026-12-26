@@ -528,7 +528,15 @@ The proposer reports to the first mate what it filed and closes; it waits on no 
 ### A draft from GitHub
 
 GitHub's side read the issue, drafted its reply and checked that draft before it handed the issue over ("On GitHub").
-So for an issue whose entry holds `github`, the proposer reads nothing of the issue and drafts nothing again.
+So for an issue whose entry holds `github`, the proposer drafts nothing again and reads nothing of the issue on GitHub:
+not its words,
+and not its state,
+labels,
+comments or timeline either.
+The entry holds those facts as the hand-off read them,
+an entry with no `openPulls` has no open pull request that names it,
+and the send task and the picks task read the issue again before anything is posted.
+Only a fact the entry gives as `unknown` is read ("The proposals").
 It adds the one thing GitHub lacks, the task record.
 
 `github` holds:
