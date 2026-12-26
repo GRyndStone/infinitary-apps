@@ -5,7 +5,7 @@ import {
   type CardWidth,
   cardQuestionsBytes,
   cardQuestionsSchema,
-  withoutOpenedTexts,
+  questionAnswers,
 } from "@shared/cards";
 import type { MoveKey } from "@shared/keyboard";
 import {
@@ -1007,7 +1007,7 @@ export class FrameController {
         if (!this.spec.form) return;
         const { answered, of, changed, picked, defaults, steps, answers, seq } = message;
         if (answered > of || changed > of || picked > of) return;
-        if (withoutOpenedTexts(answers).length !== of) return;
+        if (questionAnswers(answers).length !== of) return;
         if (steps !== undefined && steps > of) return;
         if (defaults !== undefined && defaults > of) return;
         const reading = {
