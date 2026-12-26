@@ -62,6 +62,7 @@ import { PolicyLockedLine, useManagedPolicy } from "./policyLock";
 import { alwaysAddRefusal, CrewUseChoice } from "./SecretCrewUse";
 import { SecretQuestion } from "./SecretQuestion";
 import { startSecretsMove } from "./secretsMove";
+import { secretsReadError } from "./secretsReadError";
 import { secretsTabOf } from "./secretsTabOf";
 import { LABEL_GAP, ROW_GAP, SECTION_GAP, SectionLabel, SettingError } from "./settingRows";
 import { WebsiteSignInsSection } from "./WebsiteSignInsSection";
@@ -236,10 +237,10 @@ function SecretsPage() {
       setReadError(null);
       // Move from another tool reads the store's, so it starts as soon as this page offers it.
       useShellStore.setState({ secretsCrewOff: secretsCrewOff(next) });
-    } catch {
-      if (live.current) setReadError(SECRETS_WORDS.unavailable);
+    } catch (caught) {
+      if (live.current) setReadError(secretsReadError(caught, { there, kind: "read" }));
     }
-  }, []);
+  }, [there]);
   useEffect(() => {
     live.current = true;
     void refresh();
@@ -280,8 +281,8 @@ function SecretsPage() {
         shell.setView("home");
         shell.focusCard(next.offeredCard);
       }
-    } catch {
-      setActError(SECRETS_WORDS.unavailable);
+    } catch (caught) {
+      setActError(secretsReadError(caught, { there, kind: "action" }));
     } finally {
       setBusy(false);
     }
@@ -491,7 +492,9 @@ function SecretsPage() {
           <p role="status">{SECRETS_WORDS.disabled}</p>
         </div>
       ) : !view ? (
-        <p role="status">{m.settingsSecretsReading()}</p>
+        readError ? null : (
+          <p role="status">{m.settingsSecretsReading()}</p>
+        )
       ) : (
         <>
           {message && !view.copyLocked && (canWrite || recoveryNeeded) && (
@@ -772,6 +775,13 @@ function SecretsPage() {
         </>
       )}
       <SettingError error={actError ?? readError} surface="secrets" />
+      {!notEnabled && !view && readError && (
+        <div className="fm-secrets-actions">
+          <Button variant="secondary" onClick={() => void refresh()}>
+            {m.settingsSecretsRefresh()}
+          </Button>
+        </div>
+      )}
       {/* Last, in every storage state: the sign-ins keep their own storage
           (docs/task-browser.md, "Signed-in sites"). */}
       <div hidden={managing && !notEnabled}>
@@ -1334,6 +1344,7 @@ function SecureEntry({
   onSaved: (view: SecretsView) => void;
 }) {
   const prefix = useId();
+  const there = useThere();
   const [label, setLabel] = useState(entry?.label ?? "");
   const [value, setValue] = useState("");
   const [environment, setEnvironment] = useState(entry?.environment ?? "");
@@ -1383,8 +1394,8 @@ function SecureEntry({
       )
         onSaved(next);
       else setError(next.message ?? SECRETS_WORDS.unavailable);
-    } catch {
-      setError(SECRETS_WORDS.unavailable);
+    } catch (caught) {
+      setError(secretsReadError(caught, { there, kind: "action" }));
     } finally {
       input.value = "";
       setBusy(false);

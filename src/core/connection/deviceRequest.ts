@@ -43,6 +43,7 @@ import { phoneNamed } from "./phoneNamed";
 import { reposFor } from "./projectFileCompatibility";
 import { draftsFor } from "./reviewModelDraftCompatibility";
 import { secretConsumersFor } from "./secretConsumersCompatibility";
+import { secretsViewFor } from "./secretsViewCompatibility";
 import { readRequest } from "./stagedText";
 import { withoutUnreadActions } from "./taskAllow";
 import {
@@ -259,9 +260,13 @@ export async function answerRequest(
                             channel,
                             liveVoiceGeminiListFor(
                               channel,
-                              secretConsumersFor(
+                              secretsViewFor(
                                 channel,
-                                keptFilesSavedFor(channel, answered, client.changes),
+                                secretConsumersFor(
+                                  channel,
+                                  keptFilesSavedFor(channel, answered, client.changes),
+                                  client.changes,
+                                ),
                                 client.changes,
                               ),
                               client.changes,
