@@ -307410,229 +307410,229 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   function settleChecksRestAfter(input2) {
     const counts = input2.counts;
     const duration2 = input2.duration;
-    const read = input2.read;
+    const read2 = input2.read;
     const started = input2.started;
     switch (currentLanguage()) {
       case "ar":
-        return `${counts} بعد ${duration2} · البدء ${started} · القراءة ${read}`;
+        return `${counts} بعد ${duration2} · البدء ${started} · القراءة ${read2}`;
       case "cs":
-        return `${counts} po ${duration2} · začátek ${started} · načteno ${read}`;
+        return `${counts} po ${duration2} · začátek ${started} · načteno ${read2}`;
       case "de":
-        return `${counts} nach ${duration2} · gestartet ${started} · gelesen ${read}`;
+        return `${counts} nach ${duration2} · gestartet ${started} · gelesen ${read2}`;
       case "es":
-        return `${counts} tras ${duration2} · inicio ${started} · lectura ${read}`;
+        return `${counts} tras ${duration2} · inicio ${started} · lectura ${read2}`;
       case "fr":
-        return `${counts} après ${duration2} · début ${started} · lecture ${read}`;
+        return `${counts} après ${duration2} · début ${started} · lecture ${read2}`;
       case "ja":
-        return `${counts}（${duration2}後に終了） · 開始 ${started} · 取得 ${read}`;
+        return `${counts}（${duration2}後に終了） · 開始 ${started} · 取得 ${read2}`;
       case "ko":
-        return `${counts} · ${duration2} 후 종료 · ${started} 시작 · ${read} 읽음`;
+        return `${counts} · ${duration2} 후 종료 · ${started} 시작 · ${read2} 읽음`;
       case "pl":
-        return `${counts} po ${duration2} · start ${started} · odczyt ${read}`;
+        return `${counts} po ${duration2} · start ${started} · odczyt ${read2}`;
       case "pt-BR":
-        return `${counts} após ${duration2} · início ${started} · leitura ${read}`;
+        return `${counts} após ${duration2} · início ${started} · leitura ${read2}`;
       case "ru":
-        return `${counts} через ${duration2} · начало ${started} · прочитано ${read}`;
+        return `${counts} через ${duration2} · начало ${started} · прочитано ${read2}`;
       case "vi":
-        return `${counts} sau ${duration2} · bắt đầu ${started} · đọc ${read}`;
+        return `${counts} sau ${duration2} · bắt đầu ${started} · đọc ${read2}`;
       case "zh-Hans":
-        return `${counts}，运行 ${duration2}后结束 · ${started} 开始 · ${read} 读取`;
+        return `${counts}，运行 ${duration2}后结束 · ${started} 开始 · ${read2} 读取`;
       case "zh-Hant":
-        return `${counts}，執行 ${duration2}後結束 · ${started} 開始 · ${read} 讀取`;
+        return `${counts}，執行 ${duration2}後結束 · ${started} 開始 · ${read2} 讀取`;
       case "en-XA":
-        return `[${counts} áƒţéŕ ${duration2} · šţáŕţéð ${started} · ŕéáð ${read} ~~~~~~~~~]`;
+        return `[${counts} áƒţéŕ ${duration2} · šţáŕţéð ${started} · ŕéáð ${read2} ~~~~~~~~~]`;
       case "ar-XB":
-        return `${counts}‮ after ‬${duration2}‮ · started ‬${started}‮ · read ‬${read}`;
+        return `${counts}‮ after ‬${duration2}‮ · started ‬${started}‮ · read ‬${read2}`;
     }
-    return `${counts} after ${duration2} · started ${started} · read ${read}`;
+    return `${counts} after ${duration2} · started ${started} · read ${read2}`;
   }
   function settleChecksRestCounts(input2) {
     const counts = input2.counts;
-    const read = input2.read;
+    const read2 = input2.read;
     switch (currentLanguage()) {
       case "ar":
-        return `${counts} · القراءة ${read}`;
+        return `${counts} · القراءة ${read2}`;
       case "cs":
-        return `${counts} · načteno ${read}`;
+        return `${counts} · načteno ${read2}`;
       case "de":
-        return `${counts} · gelesen ${read}`;
+        return `${counts} · gelesen ${read2}`;
       case "es":
-        return `${counts} · lectura ${read}`;
+        return `${counts} · lectura ${read2}`;
       case "fr":
-        return `${counts} · lecture ${read}`;
+        return `${counts} · lecture ${read2}`;
       case "ja":
-        return `${counts} · 取得 ${read}`;
+        return `${counts} · 取得 ${read2}`;
       case "ko":
-        return `${counts} · ${read} 읽음`;
+        return `${counts} · ${read2} 읽음`;
       case "pl":
-        return `${counts} · odczyt ${read}`;
+        return `${counts} · odczyt ${read2}`;
       case "pt-BR":
-        return `${counts} · leitura ${read}`;
+        return `${counts} · leitura ${read2}`;
       case "ru":
-        return `${counts} · прочитано ${read}`;
+        return `${counts} · прочитано ${read2}`;
       case "vi":
-        return `${counts} · đọc ${read}`;
+        return `${counts} · đọc ${read2}`;
       case "zh-Hans":
-        return `${counts} · ${read} 读取`;
+        return `${counts} · ${read2} 读取`;
       case "zh-Hant":
-        return `${counts} · ${read} 讀取`;
+        return `${counts} · ${read2} 讀取`;
       case "en-XA":
-        return `[${counts} · ŕéáð ${read} ~~~]`;
+        return `[${counts} · ŕéáð ${read2} ~~~]`;
       case "ar-XB":
-        return `${counts}‮ · read ‬${read}`;
+        return `${counts}‮ · read ‬${read2}`;
     }
-    return `${counts} · read ${read}`;
+    return `${counts} · read ${read2}`;
   }
   function settleChecksRestFor(input2) {
     const counts = input2.counts;
     const duration2 = input2.duration;
-    const read = input2.read;
+    const read2 = input2.read;
     const started = input2.started;
     switch (currentLanguage()) {
       case "ar":
-        return `${counts} منذ ${duration2} · البدء ${started} · القراءة ${read}`;
+        return `${counts} منذ ${duration2} · البدء ${started} · القراءة ${read2}`;
       case "cs":
-        return `${counts} již ${duration2} · začátek ${started} · načteno ${read}`;
+        return `${counts} již ${duration2} · začátek ${started} · načteno ${read2}`;
       case "de":
-        return `${counts} seit ${duration2} · gestartet ${started} · gelesen ${read}`;
+        return `${counts} seit ${duration2} · gestartet ${started} · gelesen ${read2}`;
       case "es":
-        return `${counts} durante ${duration2} · inicio ${started} · lectura ${read}`;
+        return `${counts} durante ${duration2} · inicio ${started} · lectura ${read2}`;
       case "fr":
-        return `${counts} depuis ${duration2} · début ${started} · lecture ${read}`;
+        return `${counts} depuis ${duration2} · début ${started} · lecture ${read2}`;
       case "ja":
-        return `${counts}（${duration2}経過） · 開始 ${started} · 取得 ${read}`;
+        return `${counts}（${duration2}経過） · 開始 ${started} · 取得 ${read2}`;
       case "ko":
-        return `${counts} · ${duration2} 경과 · ${started} 시작 · ${read} 읽음`;
+        return `${counts} · ${duration2} 경과 · ${started} 시작 · ${read2} 읽음`;
       case "pl":
-        return `${counts} od ${duration2} · start ${started} · odczyt ${read}`;
+        return `${counts} od ${duration2} · start ${started} · odczyt ${read2}`;
       case "pt-BR":
-        return `${counts} há ${duration2} · início ${started} · leitura ${read}`;
+        return `${counts} há ${duration2} · início ${started} · leitura ${read2}`;
       case "ru":
-        return `${counts} уже ${duration2} · начало ${started} · прочитано ${read}`;
+        return `${counts} уже ${duration2} · начало ${started} · прочитано ${read2}`;
       case "vi":
-        return `${counts} được ${duration2} · bắt đầu ${started} · đọc ${read}`;
+        return `${counts} được ${duration2} · bắt đầu ${started} · đọc ${read2}`;
       case "zh-Hans":
-        return `${counts}，已持续 ${duration2} · ${started} 开始 · ${read} 读取`;
+        return `${counts}，已持续 ${duration2} · ${started} 开始 · ${read2} 读取`;
       case "zh-Hant":
-        return `${counts}，已持續 ${duration2} · ${started} 開始 · ${read} 讀取`;
+        return `${counts}，已持續 ${duration2} · ${started} 開始 · ${read2} 讀取`;
       case "en-XA":
-        return `[${counts} ƒöŕ ${duration2} · šţáŕţéð ${started} · ŕéáð ${read} ~~~~~~~~]`;
+        return `[${counts} ƒöŕ ${duration2} · šţáŕţéð ${started} · ŕéáð ${read2} ~~~~~~~~]`;
       case "ar-XB":
-        return `${counts}‮ for ‬${duration2}‮ · started ‬${started}‮ · read ‬${read}`;
+        return `${counts}‮ for ‬${duration2}‮ · started ‬${started}‮ · read ‬${read2}`;
     }
-    return `${counts} for ${duration2} · started ${started} · read ${read}`;
+    return `${counts} for ${duration2} · started ${started} · read ${read2}`;
   }
   function settleChecksRestIn(input2) {
     const counts = input2.counts;
     const duration2 = input2.duration;
-    const read = input2.read;
+    const read2 = input2.read;
     const started = input2.started;
     switch (currentLanguage()) {
       case "ar":
-        return `${counts} خلال ${duration2} · البدء ${started} · القراءة ${read}`;
+        return `${counts} خلال ${duration2} · البدء ${started} · القراءة ${read2}`;
       case "cs":
-        return `${counts} za ${duration2} · začátek ${started} · načteno ${read}`;
+        return `${counts} za ${duration2} · začátek ${started} · načteno ${read2}`;
       case "de":
-        return `${counts} in ${duration2} · gestartet ${started} · gelesen ${read}`;
+        return `${counts} in ${duration2} · gestartet ${started} · gelesen ${read2}`;
       case "es":
-        return `${counts} en ${duration2} · inicio ${started} · lectura ${read}`;
+        return `${counts} en ${duration2} · inicio ${started} · lectura ${read2}`;
       case "fr":
-        return `${counts} en ${duration2} · début ${started} · lecture ${read}`;
+        return `${counts} en ${duration2} · début ${started} · lecture ${read2}`;
       case "ja":
-        return `${counts}（所要 ${duration2}） · 開始 ${started} · 取得 ${read}`;
+        return `${counts}（所要 ${duration2}） · 開始 ${started} · 取得 ${read2}`;
       case "ko":
-        return `${counts} · ${duration2} 걸림 · ${started} 시작 · ${read} 읽음`;
+        return `${counts} · ${duration2} 걸림 · ${started} 시작 · ${read2} 읽음`;
       case "pl":
-        return `${counts} w ${duration2} · start ${started} · odczyt ${read}`;
+        return `${counts} w ${duration2} · start ${started} · odczyt ${read2}`;
       case "pt-BR":
-        return `${counts} em ${duration2} · início ${started} · leitura ${read}`;
+        return `${counts} em ${duration2} · início ${started} · leitura ${read2}`;
       case "ru":
-        return `${counts} за ${duration2} · начало ${started} · прочитано ${read}`;
+        return `${counts} за ${duration2} · начало ${started} · прочитано ${read2}`;
       case "vi":
-        return `${counts} trong ${duration2} · bắt đầu ${started} · đọc ${read}`;
+        return `${counts} trong ${duration2} · bắt đầu ${started} · đọc ${read2}`;
       case "zh-Hans":
-        return `${counts}，用时 ${duration2} · ${started} 开始 · ${read} 读取`;
+        return `${counts}，用时 ${duration2} · ${started} 开始 · ${read2} 读取`;
       case "zh-Hant":
-        return `${counts}，耗時 ${duration2} · ${started} 開始 · ${read} 讀取`;
+        return `${counts}，耗時 ${duration2} · ${started} 開始 · ${read2} 讀取`;
       case "en-XA":
-        return `[${counts} îñ ${duration2} · šţáŕţéð ${started} · ŕéáð ${read} ~~~~~~~~]`;
+        return `[${counts} îñ ${duration2} · šţáŕţéð ${started} · ŕéáð ${read2} ~~~~~~~~]`;
       case "ar-XB":
-        return `${counts}‮ in ‬${duration2}‮ · started ‬${started}‮ · read ‬${read}`;
+        return `${counts}‮ in ‬${duration2}‮ · started ‬${started}‮ · read ‬${read2}`;
     }
-    return `${counts} in ${duration2} · started ${started} · read ${read}`;
+    return `${counts} in ${duration2} · started ${started} · read ${read2}`;
   }
   function settleChecksRestRead(input2) {
-    const read = input2.read;
+    const read2 = input2.read;
     switch (currentLanguage()) {
       case "ar":
-        return `القراءة ${read}`;
+        return `القراءة ${read2}`;
       case "cs":
-        return `načteno ${read}`;
+        return `načteno ${read2}`;
       case "de":
-        return `gelesen ${read}`;
+        return `gelesen ${read2}`;
       case "es":
-        return `lectura ${read}`;
+        return `lectura ${read2}`;
       case "fr":
-        return `lecture ${read}`;
+        return `lecture ${read2}`;
       case "ja":
-        return `取得 ${read}`;
+        return `取得 ${read2}`;
       case "ko":
-        return `${read} 읽음`;
+        return `${read2} 읽음`;
       case "pl":
-        return `odczyt ${read}`;
+        return `odczyt ${read2}`;
       case "pt-BR":
-        return `leitura ${read}`;
+        return `leitura ${read2}`;
       case "ru":
-        return `прочитано ${read}`;
+        return `прочитано ${read2}`;
       case "vi":
-        return `đọc ${read}`;
+        return `đọc ${read2}`;
       case "zh-Hans":
-        return `${read} 读取`;
+        return `${read2} 读取`;
       case "zh-Hant":
-        return `${read} 讀取`;
+        return `${read2} 讀取`;
       case "en-XA":
-        return `[ŕéáð ${read} ~~]`;
+        return `[ŕéáð ${read2} ~~]`;
       case "ar-XB":
-        return `‮read ‬${read}`;
+        return `‮read ‬${read2}`;
     }
-    return `read ${read}`;
+    return `read ${read2}`;
   }
   function settleChecksRestStarted(input2) {
-    const read = input2.read;
+    const read2 = input2.read;
     const started = input2.started;
     switch (currentLanguage()) {
       case "ar":
-        return `البدء ${started} · القراءة ${read}`;
+        return `البدء ${started} · القراءة ${read2}`;
       case "cs":
-        return `začátek ${started} · načteno ${read}`;
+        return `začátek ${started} · načteno ${read2}`;
       case "de":
-        return `gestartet ${started} · gelesen ${read}`;
+        return `gestartet ${started} · gelesen ${read2}`;
       case "es":
-        return `inicio ${started} · lectura ${read}`;
+        return `inicio ${started} · lectura ${read2}`;
       case "fr":
-        return `début ${started} · lecture ${read}`;
+        return `début ${started} · lecture ${read2}`;
       case "ja":
-        return `開始 ${started} · 取得 ${read}`;
+        return `開始 ${started} · 取得 ${read2}`;
       case "ko":
-        return `${started} 시작 · ${read} 읽음`;
+        return `${started} 시작 · ${read2} 읽음`;
       case "pl":
-        return `start ${started} · odczyt ${read}`;
+        return `start ${started} · odczyt ${read2}`;
       case "pt-BR":
-        return `início ${started} · leitura ${read}`;
+        return `início ${started} · leitura ${read2}`;
       case "ru":
-        return `начало ${started} · прочитано ${read}`;
+        return `начало ${started} · прочитано ${read2}`;
       case "vi":
-        return `bắt đầu ${started} · đọc ${read}`;
+        return `bắt đầu ${started} · đọc ${read2}`;
       case "zh-Hans":
-        return `${started} 开始 · ${read} 读取`;
+        return `${started} 开始 · ${read2} 读取`;
       case "zh-Hant":
-        return `${started} 開始 · ${read} 讀取`;
+        return `${started} 開始 · ${read2} 讀取`;
       case "en-XA":
-        return `[šţáŕţéð ${started} · ŕéáð ${read} ~~~~~~]`;
+        return `[šţáŕţéð ${started} · ŕéáð ${read2} ~~~~~~]`;
       case "ar-XB":
-        return `‮started ‬${started}‮ · read ‬${read}`;
+        return `‮started ‬${started}‮ · read ‬${read2}`;
     }
-    return `started ${started} · read ${read}`;
+    return `started ${started} · read ${read2}`;
   }
   function settleCouldNotDiscard(input2) {
     const problem = input2.problem;
@@ -369438,6 +369438,20 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     uses: string().max(1e3).optional()
   });
   const afterMergeShownListSchema = array(afterMergeShownSchema);
+  function isHigh(code) {
+    return code >= 55296 && code <= 56319;
+  }
+  function isLow(code) {
+    return code >= 56320 && code <= 57343;
+  }
+  function cutText(text, max) {
+    if (text.length <= max) return text;
+    const end = Math.max(0, max);
+    if (end > 0 && isHigh(text.charCodeAt(end - 1)) && isLow(text.charCodeAt(end))) {
+      return text.slice(0, end - 1);
+    }
+    return text.slice(0, end);
+  }
   const REFERENCED_FILE_MAX_BYTES = 1024 * 1024 * 1024;
   const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
   function hasControlChars(value) {
@@ -369762,12 +369776,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     return `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
   }
   function refuseCharacters(text, allowLines, path, ctx) {
-    const found = firstRefusedCharacter(text, allowLines);
-    if (!found) return;
+    const found2 = firstRefusedCharacter(text, allowLines);
+    if (!found2) return;
     ctx.addIssue({
       code: "custom",
       path,
-      message: `character ${found.position} (${hex(found.code)}) is ${found.why}; ${allowLines ? "a command may hold newlines and tabs, but no other control, invisible or direction-changing character" : "it may hold no control, invisible or direction-changing character"}, so the terminal shows exactly what runs`
+      message: `character ${found2.position} (${hex(found2.code)}) is ${found2.why}; ${allowLines ? "a command may hold newlines and tabs, but no other control, invisible or direction-changing character" : "it may hold no control, invisible or direction-changing character"}, so the terminal shows exactly what runs`
     });
   }
   const computerId = string().min(1).max(128);
@@ -375264,6 +375278,14 @@ ${FRAME_TAG_SCRIPT}
     // keeps a word that only starts with AIza readable.
     googleApiKey: keyFormat("AIza", "[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])")
   };
+  const SINGLE_QUOTES = /[‘’‚‛ʼ]/g;
+  const DOUBLE_QUOTES = /[“”„‟]/g;
+  function plainQuotes(text) {
+    return text.replace(SINGLE_QUOTES, "'").replace(DOUBLE_QUOTES, '"');
+  }
+  function foldForSearch(text) {
+    return plainQuotes(text.toLowerCase());
+  }
   const LETTER = String.raw`\p{L}\p{N}`;
   const OCTET = String.raw`(?:25[0-5]|2[0-4]\d|[01]?\d?\d)`;
   const V6_BEFORE = String.raw`(?:(?<![\p{L}\p{N}_:])|(?<=[\p{L}\p{N}_]:)|${AFTER_CODE})`;
@@ -375562,7 +375584,10 @@ ${FRAME_PRIVATE_FINDER}
   privateStyle.textContent = "::highlight(inf-private){background-color:var(--fg-3);color:transparent;-webkit-text-fill-color:transparent;text-shadow:none}[data-inf-private-field]{-webkit-text-security:disc}[data-inf-private-figure]{fill:transparent!important;stroke:transparent!important}:root[data-inf-private-pointing],:root[data-inf-private-pointing] *{cursor:pointer}";
   document.head.appendChild(privateStyle);
 `;
+  const SECTION_NAME_CHARS = 400;
   const SECTION_KEY_CHARS = 199;
+  const sectionKey = (name) => name.replace(/\s+/gu, "").slice(0, SECTION_KEY_CHARS);
+  const sameSection = (one, other) => one.kind === other.kind && one.nth === other.nth && one.of === other.of && sectionKey(one.name) === sectionKey(other.name);
   const SECTION_NAMED_BY = {
     details: { kind: "fold", by: "summary" },
     fieldset: { kind: "question", by: "legend" },
@@ -377748,12 +377773,12 @@ ${FRAME_KEYBOARD_SCRIPT}
   }
   const LOG_SOURCE = new RegExp(`data-(?:${SPELLINGS.join("|")})-log="([^"]*)"`, "g");
   function logSources(body) {
-    const found = /* @__PURE__ */ new Set();
+    const found2 = /* @__PURE__ */ new Set();
     for (const match of body.matchAll(LOG_SOURCE)) {
       const src = match[1] ?? "";
-      if (isReadableLogSource(src)) found.add(src);
+      if (isReadableLogSource(src)) found2.add(src);
     }
-    return found;
+    return found2;
   }
   function parseCardDataFileName(name) {
     const match = DATA_FILE_NAME.exec(name);
@@ -377809,24 +377834,24 @@ ${FRAME_KEYBOARD_SCRIPT}
   }
   const SOUND_SOURCE = /data-inf-sound="([^"]*)"/g;
   function soundSources(body) {
-    const found = /* @__PURE__ */ new Set();
+    const found2 = /* @__PURE__ */ new Set();
     for (const match of body.matchAll(SOUND_SOURCE)) {
       const src = match[1] ?? "";
-      if (playableSoundKind(src)) found.add(src);
+      if (playableSoundKind(src)) found2.add(src);
     }
-    return found;
+    return found2;
   }
   const DEMO_SOURCE = new RegExp(`data-(?:${SPELLINGS.join("|")})-demo="([^"]*)"`, "g");
   function isPlayableDemoSource(src) {
     return playableDemoKind(src) !== void 0;
   }
   function demoSources(body) {
-    const found = /* @__PURE__ */ new Set();
+    const found2 = /* @__PURE__ */ new Set();
     for (const match of body.matchAll(DEMO_SOURCE)) {
       const src = match[1] ?? "";
-      if (isPlayableDemoSource(src)) found.add(src);
+      if (isPlayableDemoSource(src)) found2.add(src);
     }
-    return found;
+    return found2;
   }
   const VIEWABLE_DATA_PICTURE = /^data:image\/(png|jpeg|gif|webp)[;,]/;
   function isViewablePictureSource(src) {
@@ -377849,16 +377874,16 @@ ${FRAME_KEYBOARD_SCRIPT}
   }
   async function readCardLibraryPieces(piece) {
     let whole;
-    let read = 0;
-    while (whole === void 0 || read < whole.byteLength) {
-      const { size, data } = await piece(read, CARD_MEDIA_PIECE_BYTES);
+    let read2 = 0;
+    while (whole === void 0 || read2 < whole.byteLength) {
+      const { size, data } = await piece(read2, CARD_MEDIA_PIECE_BYTES);
       if (size > MAX_CARD_LIBRARY_BYTES) throw new Error("That card library is too large.");
       whole ??= new Uint8Array(size);
-      if (size !== whole.byteLength || data.byteLength === 0 || read + data.byteLength > size) {
+      if (size !== whole.byteLength || data.byteLength === 0 || read2 + data.byteLength > size) {
         throw new Error("That card library's copy is not whole.");
       }
-      whole.set(data, read);
-      read += data.byteLength;
+      whole.set(data, read2);
+      read2 += data.byteLength;
     }
     return whole;
   }
@@ -383302,6 +383327,7 @@ ${FRAME_KEYBOARD_SCRIPT}
     });
   }
   const NON_COPY = /* @__PURE__ */ new Set(["script", "style", "template"]);
+  const HEADING_TAGS = /* @__PURE__ */ new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
   const ELEMENT_TYPES = /* @__PURE__ */ new Set([
     Tag,
     Script,
@@ -383418,13 +383444,13 @@ ${FRAME_KEYBOARD_SCRIPT}
   function isElement(node2) {
     return ELEMENT_TYPES.has(node2.type);
   }
-  function tagOf$1(node2) {
+  function tagOf$2(node2) {
     return node2.name?.toLowerCase() ?? "";
   }
   function words$4(node2) {
     const collect = (each) => {
       if (each.type === Text$1) return each.data ?? "";
-      if (!isElement(each) || NON_COPY.has(tagOf$1(each))) return "";
+      if (!isElement(each) || NON_COPY.has(tagOf$2(each))) return "";
       return (each.children ?? []).map(collect).join("");
     };
     return collect(node2).replace(/\s+/g, " ").trim();
@@ -383438,24 +383464,24 @@ ${FRAME_KEYBOARD_SCRIPT}
     return into;
   }
   function cellsOf(row) {
-    return (row.children ?? []).filter((child) => ["th", "td"].includes(tagOf$1(child)));
+    return (row.children ?? []).filter((child) => ["th", "td"].includes(tagOf$2(child)));
   }
   function rowsOf(table) {
     const rows = [];
     for (const child of table.children ?? []) {
-      const tag = tagOf$1(child);
+      const tag = tagOf$2(child);
       if (tag === "tr") rows.push(child);
       else if (tag === "thead" || tag === "tbody" || tag === "tfoot") {
-        for (const row of child.children ?? []) if (tagOf$1(row) === "tr") rows.push(row);
+        for (const row of child.children ?? []) if (tagOf$2(row) === "tr") rows.push(row);
       }
     }
     return rows;
   }
   function questionOf(table, root2) {
-    for (let at = table.parent; at; at = at.parent) if (tagOf$1(at) === "fieldset") return at;
+    for (let at = table.parent; at; at = at.parent) if (tagOf$2(at) === "fieldset") return at;
     const starts = table.startIndex ?? 0;
     let nearest;
-    for (const each of descendants(root2, (node2) => tagOf$1(node2) === "fieldset")) {
+    for (const each of descendants(root2, (node2) => tagOf$2(node2) === "fieldset")) {
       const ends = each.endIndex ?? Number.POSITIVE_INFINITY;
       if (ends < starts && ends > (nearest?.endIndex ?? -1)) nearest = each;
     }
@@ -383463,19 +383489,19 @@ ${FRAME_KEYBOARD_SCRIPT}
   }
   function choicesIn(question) {
     return descendants(question, (each) => {
-      if (tagOf$1(each) !== "input") return false;
+      if (tagOf$2(each) !== "input") return false;
       const type = (each.attribs?.type ?? "").toLowerCase();
       return type === "radio" || type === "checkbox";
     });
   }
   function labelOf(choice, root2) {
-    for (let at = choice.parent; at; at = at.parent) if (tagOf$1(at) === "label") return at;
+    for (let at = choice.parent; at; at = at.parent) if (tagOf$2(at) === "label") return at;
     const id2 = choice.attribs?.id;
     if (!id2) return void 0;
-    return descendants(root2, (each) => tagOf$1(each) === "label" && each.attribs?.for === id2)[0];
+    return descendants(root2, (each) => tagOf$2(each) === "label" && each.attribs?.for === id2)[0];
   }
   function labelWords(label, html) {
-    return (label.children ?? []).filter((child) => tagOf$1(child) !== "input").map((child) => html.slice(child.startIndex ?? 0, (child.endIndex ?? -1) + 1)).join("").trim();
+    return (label.children ?? []).filter((child) => tagOf$2(child) !== "input").map((child) => html.slice(child.startIndex ?? 0, (child.endIndex ?? -1) + 1)).join("").trim();
   }
   function readTable(table, root2, html) {
     const [header, ...body] = rowsOf(table);
@@ -383612,12 +383638,12 @@ ${FRAME_KEYBOARD_SCRIPT}
     });
     const tables = descendants(
       root2,
-      (each) => tagOf$1(each) === "table" && hasHook(each.attribs, "tradeoff")
+      (each) => tagOf$2(each) === "table" && hasHook(each.attribs, "tradeoff")
     );
     return tables.map((table) => readTable(table, root2, html));
   }
   function tradeoffTables(html) {
-    return readAll(html).flatMap((read) => read.table ? [read.table] : []);
+    return readAll(html).flatMap((read2) => read2.table ? [read2.table] : []);
   }
   function rank(level) {
     return TRADEOFF_LEVELS.indexOf(level) + 1;
@@ -383828,11 +383854,11 @@ ${FRAME_KEYBOARD_SCRIPT}
       return core ? `${escapeHtml(lead)}<${tag}>${escapeHtml(core)}</${tag}>${escapeHtml(tail)}` : escapeHtml(part.text);
     }).join("");
   }
-  const tagOf = (node2) => node2.name?.toLowerCase() ?? "";
+  const tagOf$1 = (node2) => node2.name?.toLowerCase() ?? "";
   function figuresIn(node2, into = []) {
     for (const child of node2.children ?? []) {
       if (!ELEMENT_TYPES.has(child.type)) continue;
-      if (tagOf(child) === "figure" && hasHook(child.attribs, "wording")) into.push(child);
+      if (tagOf$1(child) === "figure" && hasHook(child.attribs, "wording")) into.push(child);
       else figuresIn(child, into);
     }
     return into;
@@ -383845,14 +383871,14 @@ ${FRAME_KEYBOARD_SCRIPT}
   function closedAsWritten(html, node2) {
     const end = (node2.endIndex ?? -1) + 1;
     const tail = html.slice(Math.max(node2.startIndex ?? 0, end - 64), end);
-    return new RegExp(`</${tagOf(node2)}\\s*>$`, "i").test(tail);
+    return new RegExp(`</${tagOf$1(node2)}\\s*>$`, "i").test(tail);
   }
   function sidesOf(figure) {
-    const quotes = (figure.children ?? []).filter((child) => tagOf(child) === "blockquote");
+    const quotes = (figure.children ?? []).filter((child) => tagOf$1(child) === "blockquote");
     const one = (key) => {
-      const found = quotes.filter((quote2) => hasHook(quote2.attribs, key));
-      const quote = found[0];
-      if (found.length !== 1 || !quote) return void 0;
+      const found2 = quotes.filter((quote2) => hasHook(quote2.attribs, key));
+      const quote = found2[0];
+      if (found2.length !== 1 || !quote) return void 0;
       const words2 = plainWords(quote);
       return words2 === void 0 ? void 0 : { quote, words: words2.trim() };
     };
@@ -385097,6 +385123,155 @@ ${CARD_MAXIMIZED_STYLE}`;
     );
     return existing ?? note;
   }
+  const PARAGRAPHS = /* @__PURE__ */ new Set([
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "details",
+    "dl",
+    "fieldset",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "ul"
+  ]);
+  const LINES = /* @__PURE__ */ new Set([
+    "caption",
+    "dd",
+    "div",
+    "dt",
+    "figcaption",
+    "legend",
+    "summary",
+    "tr"
+  ]);
+  const parsedBody = (body) => parseDocument(body, { decodeEntities: true }).children;
+  const tagOf = (node2) => ELEMENT_TYPES.has(node2.type) ? node2.name?.toLowerCase() ?? "" : void 0;
+  const childrenOf = (node2) => node2.children ?? [];
+  const SILENT = new Set(SECTION_SILENT_TAGS);
+  const silent = (tag, node2) => SILENT.has(tag) || node2.attribs?.hidden !== void 0;
+  function rawName(node2) {
+    if (node2.type === Text$1) return node2.data ?? "";
+    const tag = tagOf(node2);
+    if (tag === void 0 || silent(tag, node2)) return "";
+    const words2 = childrenOf(node2).map(rawName).join("");
+    return tag === "br" || tag === "td" || tag === "th" || PARAGRAPHS.has(tag) || LINES.has(tag) ? ` ${words2} ` : words2;
+  }
+  const nameOf = (node2) => rawName(node2).replace(/\s+/gu, " ").trim();
+  function found(nodes, into) {
+    for (const node2 of nodes) {
+      const tag = tagOf(node2);
+      if (tag === void 0 || silent(tag, node2)) continue;
+      if (HEADING_TAGS.has(tag)) {
+        const name = nameOf(node2);
+        if (name) into.push({ kind: "heading", name, opens: node2, named: node2 });
+        continue;
+      }
+      const holder = Object.hasOwn(SECTION_NAMED_BY, tag) ? SECTION_NAMED_BY[tag] : void 0;
+      const named = holder && childrenOf(node2).find((child) => tagOf(child) === holder.by);
+      if (holder) {
+        const written = named && !silent(holder.by, named) ? nameOf(named) : "";
+        const label = tag === "figure" ? (node2.attribs?.["aria-label"] ?? "").trim() : "";
+        const name = written || label.replace(/\s+/gu, " ");
+        if (name)
+          into.push({
+            kind: holder.kind,
+            name,
+            opens: node2,
+            ...written && named ? { named } : {}
+          });
+      }
+      found(
+        childrenOf(node2).filter((child) => child !== named),
+        into
+      );
+    }
+  }
+  function read(body) {
+    const nodes = parsedBody(body);
+    const all = [];
+    found(nodes, all);
+    const same = /* @__PURE__ */ new Map();
+    const placed = all.map(({ kind, name }) => {
+      const key = `${kind} ${sectionKey(name)}`;
+      const nth = (same.get(key) ?? 0) + 1;
+      same.set(key, nth);
+      return { kind, name: cutText(name, SECTION_NAME_CHARS), nth, key };
+    });
+    return {
+      nodes,
+      sections: placed.map(({ key, ...section }) => ({ ...section, of: same.get(key) ?? 1 })),
+      marks: {
+        opens: new Map(all.map(({ opens }, at) => [opens, at])),
+        // A name kept whole is said once, as the name; a longer one stays among the words too.
+        names: new Set(
+          all.flatMap(
+            ({ name, named }) => named && name.length <= SECTION_NAME_CHARS ? [named] : []
+          )
+        )
+      }
+    };
+  }
+  function cardSections(body) {
+    return read(body).sections;
+  }
+  const MARKS = new RegExp("\\p{M}", "gu");
+  const SPACES = /\s/u;
+  const FINAL_SIGMA = /ς/gu;
+  function foldForFind(text) {
+    let folded = "";
+    const from = [];
+    const to = [];
+    let at = 0;
+    let inSpaces = false;
+    for (const character of text) {
+      const next2 = at + character.length;
+      const space = SPACES.test(character);
+      if (space && inSpaces) {
+        to[to.length - 1] = next2;
+        at = next2;
+        continue;
+      }
+      inSpaces = space;
+      const plain = space ? " " : foldForSearch(character.normalize("NFD").replace(MARKS, "")).replace(FINAL_SIGMA, "σ");
+      for (let i = 0; i < plain.length; i++) {
+        from.push(at);
+        to.push(next2);
+      }
+      folded += plain;
+      at = next2;
+    }
+    return { folded, from, to };
+  }
+  function findMatches(text, words2) {
+    const wanted = foldForFind(words2).folded;
+    if (!wanted.trim()) return [];
+    const { folded, from, to } = foldForFind(text);
+    const spans = [];
+    let at = folded.indexOf(wanted);
+    while (at >= 0) {
+      const end = at + wanted.length;
+      spans.push({ start: from[at] ?? 0, end: to[end - 1] ?? text.length });
+      at = folded.indexOf(wanted, end);
+    }
+    return spans;
+  }
   const english = (word) => inLanguage(SOURCE_LANGUAGE, word);
   english(() => welcomeTitle());
   function chapterWords() {
@@ -385332,18 +385507,159 @@ ${startersHtml()}`;
   function appBodyOf(saved) {
     return saved.includes(WELCOME_BODY_MARK) ? welcomeBody() : void 0;
   }
+  function drawnSection(body, section) {
+    const saved = cardSections(body);
+    const at = saved.findIndex((each) => sameSection(each, section));
+    if (at < 0) return void 0;
+    const worded = appBodyOf(body) ?? wordSaidBody(body).body;
+    if (worded === body) return saved[at];
+    const drawn = cardSections(worded);
+    return drawn.length === saved.length ? drawn[at] : void 0;
+  }
+  function matchInSection(text, words2, within) {
+    return findMatches(text, words2).find(
+      (span) => span.start >= within.start && span.end <= within.end
+    );
+  }
+  function sectionTop(section, phrase, sight) {
+    if (!phrase) return section.top;
+    return Math.max(section.top, Math.min(phrase.top, phrase.top + phrase.height - sight));
+  }
+  const boxOf = (message) => message.top !== void 0 && message.height !== void 0 ? { top: message.top, height: message.height } : void 0;
+  class FrameFind {
+    constructor(port, document2, answerMs) {
+      this.port = port;
+      this.document = document2;
+      this.answerMs = answerMs;
+    }
+    port;
+    document;
+    answerMs;
+    seq = 0;
+    marks = 0;
+    finding;
+    sectionSeq = 0;
+    sectioning;
+    /**
+     * The words the document shows, in reading order, for finding in the
+     * shown card (docs/keyboard.md, "Finding in the shown card"); undefined
+     * when the document is not born or does not answer. Each read starts a new
+     * finding: the marks that follow name the words of this read.
+     */
+    read() {
+      const document2 = this.document();
+      if (!document2) return Promise.resolve(void 0);
+      this.finding?.read?.(void 0);
+      this.finding?.mark?.(void 0);
+      const seq = ++this.seq;
+      return new Promise((resolve) => {
+        const timer = globalThis.setTimeout(() => finish(void 0), this.answerMs);
+        const finish = (text) => {
+          globalThis.clearTimeout(timer);
+          if (this.finding?.seq === seq) this.finding = { seq };
+          resolve(text === void 0 ? void 0 : { seq, text });
+        };
+        this.finding = { seq, read: finish };
+        this.port.post({ fm: FRAME_BRIDGE_VERSION, type: "find-read", document: document2, seq });
+      });
+    }
+    /**
+     * Opens a section of the page with every fold holding it, and says where it
+     * sits (docs/live-voice/sections.md); undefined when the page draws no such
+     * section or does not answer. `read` is the read its words are counted in,
+     * 0 for none.
+     */
+    section(section, read2) {
+      const document2 = this.document();
+      if (!document2) return Promise.resolve(void 0);
+      this.sectioning?.resolve(void 0);
+      const seq = ++this.sectionSeq;
+      return new Promise((resolve) => {
+        const finish = (where) => {
+          globalThis.clearTimeout(timer);
+          if (this.sectioning?.seq === seq) this.sectioning = void 0;
+          resolve(where);
+        };
+        const timer = globalThis.setTimeout(() => finish(void 0), this.answerMs);
+        this.sectioning = { seq, resolve: finish };
+        this.port.post({
+          fm: FRAME_BRIDGE_VERSION,
+          type: "find-section",
+          document: document2,
+          seq,
+          read: read2,
+          kind: section.kind,
+          key: sectionKey(section.name),
+          nth: section.nth,
+          of: section.of
+        });
+      });
+    }
+    /**
+     * Draws the matches of the read numbered `seq` - offsets into its words -
+     * with `current` lit and its folded section open, and answers with the
+     * current match's box in the document. No spans clears every match, and
+     * `once` has the next key pressed in the page clear them.
+     */
+    mark(seq, spans, current, once) {
+      const document2 = this.document();
+      if (!document2) return Promise.resolve(void 0);
+      if (spans.length > 0 && this.finding?.seq !== seq) return Promise.resolve(void 0);
+      this.finding?.mark?.(void 0);
+      const mark = spans.length > 0 ? seq : ++this.seq;
+      return new Promise((resolve) => {
+        const timer = globalThis.setTimeout(() => finish(void 0), this.answerMs);
+        const finish = (box) => {
+          globalThis.clearTimeout(timer);
+          if (this.finding?.seq === mark && this.finding.mark === finish)
+            this.finding = { seq: mark };
+          resolve(box);
+        };
+        const markId = ++this.marks;
+        this.finding = { seq: mark, mark: finish, markId };
+        this.port.post({
+          fm: FRAME_BRIDGE_VERSION,
+          type: "find-mark",
+          document: document2,
+          seq: mark,
+          mark: markId,
+          spans,
+          current,
+          ...once ? { once } : {}
+        });
+      });
+    }
+    heardText(message) {
+      if (this.finding?.seq === message.seq) this.finding.read?.(message.text);
+    }
+    heardMark(message) {
+      if (this.finding?.seq === message.seq && this.finding.markId === message.mark)
+        this.finding.mark?.(boxOf(message));
+    }
+    heardSection(message) {
+      if (message.document !== this.document() || this.sectioning?.seq !== message.seq) return;
+      const box = boxOf(message);
+      this.sectioning.resolve(
+        box && message.start !== void 0 && message.end !== void 0 ? { ...box, words: { start: message.start, end: message.end } } : box
+      );
+    }
+    /** The frame is gone, so a section still asked for will not be answered. */
+    stop() {
+      this.sectioning?.resolve(void 0);
+    }
+  }
   const steppedByView = /* @__PURE__ */ new WeakMap();
   function tasksStepped(view) {
     let stepped = steppedByView.get(view);
     if (!stepped) {
-      const found = /* @__PURE__ */ new Set();
+      const found2 = /* @__PURE__ */ new Set();
       for (const { leftOut, open: open2 } of view.repos) {
         for (const entry2 of [...leftOut, ...open2?.repair ? [open2.repair] : []]) {
-          found.add(entry2.taskId);
-          if (entry2.review) found.add(entry2.review.taskId);
+          found2.add(entry2.taskId);
+          if (entry2.review) found2.add(entry2.review.taskId);
         }
       }
-      stepped = found;
+      stepped = found2;
       steppedByView.set(view, stepped);
     }
     return stepped;
@@ -385495,8 +385811,8 @@ ${startersHtml()}`;
     crewTranscriptSchema,
     crewTranscriptHeldSchema
   ]);
-  const transcriptHeld = (read) => typeof read === "object" && read !== null && read.unchanged === true;
-  const transcriptTail = (read) => typeof read === "object" && read !== null && typeof read.from === "number";
+  const transcriptHeld = (read2) => typeof read2 === "object" && read2 !== null && read2.unchanged === true;
+  const transcriptTail = (read2) => typeof read2 === "object" && read2 !== null && typeof read2.from === "number";
   function withTail(held, tail) {
     const shift = tail.earlier - held.earlier;
     if (tail.taskId !== held.taskId || tail.base !== held.revision || shift < 0 || shift + tail.from > held.lines.length)
@@ -385508,10 +385824,10 @@ ${startersHtml()}`;
       revision: tail.revision
     };
   }
-  function transcriptAfter(held, read) {
-    if (transcriptHeld(read)) return read.revision === held.revision ? held : null;
-    if (transcriptTail(read)) return withTail(held, read);
-    return read;
+  function transcriptAfter(held, read2) {
+    if (transcriptHeld(read2)) return read2.revision === held.revision ? held : null;
+    if (transcriptTail(read2)) return withTail(held, read2);
+    return read2;
   }
   object({
     taskId: string(),
@@ -396967,9 +397283,9 @@ ${startersHtml()}`;
         // A newer board, or the whole board where a lesser one is held, is news.
         sameValue: (current, next2) => {
           const held = current;
-          const read = next2;
-          if (held.seq !== read.seq) return held.seq > read.seq;
-          return held.closedLeftOut === void 0 || read.closedLeftOut !== void 0;
+          const read2 = next2;
+          if (held.seq !== read2.seq) return held.seq > read2.seq;
+          return held.closedLeftOut === void 0 || read2.closedLeftOut !== void 0;
         },
         // After the first push the core pushes what changed; the executor
         // folds it onto the board it holds, and a gap re-reads.
@@ -397353,9 +397669,9 @@ ${startersHtml()}`;
         heldUnfit = false;
         const input2 = readArgs();
         const round2 = welcome;
-        const read = () => round2 ? this.api.read(readName, input2, grant, held, round2) : this.api.read(readName, input2, grant, ...held === void 0 ? [] : [held]);
+        const read2 = () => round2 ? this.api.read(readName, input2, grant, held, round2) : this.api.read(readName, input2, grant, ...held === void 0 ? [] : [held]);
         welcome = void 0;
-        const result = round2 ? round2.ask(entry2.channel, entry2.toRequest(input2, grant, held), read) : read();
+        const result = round2 ? round2.ask(entry2.channel, entry2.toRequest(input2, grant, held), read2) : read2();
         result.then((value) => {
           if (disposed) return;
           if (started !== delivered) {
@@ -397606,7 +397922,7 @@ ${startersHtml()}`;
     }
     /** Every read held live now, as asked, with the value each last delivered. */
     liveReads() {
-      return [...this.asked.values()].map((read) => ({ ...read }));
+      return [...this.asked.values()].map((read2) => ({ ...read2 }));
     }
     /** Ends one subscription the frame asked to stop, or says why not. */
     unsubscribe(sub) {
@@ -397627,8 +397943,8 @@ ${startersHtml()}`;
      */
     redeclared(before, after) {
       const viewsMoved = viewsOf(after.grant) !== viewsOf(before.grant);
-      for (const [sub, read] of this.named) {
-        if (after.reads.includes(read) && !(read === "sql" && viewsMoved)) continue;
+      for (const [sub, read2] of this.named) {
+        if (after.reads.includes(read2) && !(read2 === "sql" && viewsMoved)) continue;
         this.live.get(sub)?.();
         this.live.delete(sub);
         this.named.delete(sub);
@@ -397641,7 +397957,7 @@ ${startersHtml()}`;
           error: {
             code: "read_not_declared",
             // i18n-exempt: not shown (a console line, or an error for the panel's code)
-            message: `"${read}" is no longer a read this frame may use`
+            message: `"${read2}" is no longer a read this frame may use`
           }
         });
       }
@@ -398105,16 +398421,16 @@ ${startersHtml()}`;
   const START = new Uint32Array(8);
   (() => {
     const fraction = (value) => (value - Math.floor(value)) * 4294967296 >>> 0;
-    for (let candidate = 2, found = 0; found < 64; candidate += 1) {
+    for (let candidate = 2, found2 = 0; found2 < 64; candidate += 1) {
       let prime = true;
       for (let divisor = 2; divisor * divisor <= candidate; divisor += 1) if (candidate % divisor === 0) {
         prime = false;
         break;
       }
       if (!prime) continue;
-      if (found < 8) START[found] = fraction(Math.sqrt(candidate));
-      K[found] = fraction(Math.cbrt(candidate));
-      found += 1;
+      if (found2 < 8) START[found2] = fraction(Math.sqrt(candidate));
+      K[found2] = fraction(Math.cbrt(candidate));
+      found2 += 1;
     }
   })();
   function sha256(bytes2) {
@@ -398677,6 +398993,29 @@ svg { ${pinned} }
   const reveals = /* @__PURE__ */ new Map();
   const questionings = /* @__PURE__ */ new Map();
   const questioned = (message) => message.end === true ? "end" : message.top === void 0 || message.height === void 0 ? "none" : { top: message.top, height: message.height };
+  const SECTION_ANSWER_MS = 1e3;
+  const find = new FrameFind({ post: (message) => frame?.contentWindow?.postMessage(message, "*") }, () => documentID, SECTION_ANSWER_MS);
+  let sectionAsks = 0;
+  let sectionLit = false;
+  let savedBody = "";
+  const lightsWords = () => typeof CSS !== "undefined" && "highlights" in CSS;
+  function grownTo(bottom) {
+    const body = frame;
+    const grown = () => !body || body.clientHeight + 1 >= bottom;
+    if (!body || grown()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(giveUp);
+        watch.disconnect();
+        resolve();
+      };
+      const watch = new ResizeObserver(() => {
+        if (grown()) done();
+      });
+      const giveUp = setTimeout(done, SECTION_ANSWER_MS);
+      watch.observe(body);
+    });
+  }
   const pressed = () => document.hasFocus() && navigator.userActivation.isActive;
   let next = 0;
   const collections = /* @__PURE__ */ new Map();
@@ -398895,6 +399234,15 @@ svg { ${pinned} }
         done(questioned(message));
         break;
       }
+      case "find-text":
+        find.heardText(message);
+        break;
+      case "found":
+        find.heardMark(message);
+        break;
+      case "section-found":
+        find.heardSection(message);
+        break;
       case "revealed": {
         const done = reveals.get(message.seq);
         if (!done) break;
@@ -398929,6 +399277,7 @@ svg { ${pinned} }
   }
   async function draw(given, mount) {
     setCurrentLanguage(given.language ?? "en");
+    savedBody = given.body;
     const app = appBodyOf(given.body);
     const worded = app === void 0 ? wordSaidBody(given.body) : { body: app, at: () => 0 };
     const value = worded.body === given.body ? given : { ...given, body: worded.body, ...given.marks ? { marks: given.marks.map(worded.at) } : {} };
@@ -399059,6 +399408,40 @@ svg { ${pinned} }
           keyboard: ask.keyboard === true
         });
       });
+    },
+    // A call's voice asks for one section of the card (docs/live-voice/sections.md): the desktop window's own steps, up to
+    // where the card scrolls to, which native code's scroller does.
+    async section(ask) {
+      window.phoneCard.unlight();
+      const asked = sectionAsks;
+      const overtaken = () => asked !== sectionAsks;
+      const section = documentID && !input.expanded ? drawnSection(savedBody, ask.section) : void 0;
+      if (!section) return "missing";
+      const words2 = ask.words?.trim();
+      const read2 = words2 ? await find.read() : void 0;
+      if (overtaken()) return "overtaken";
+      const box = await find.section(section, read2?.seq ?? 0);
+      if (overtaken()) return "overtaken";
+      if (!box) return "missing";
+      const match = words2 && read2 && box.words ? matchInSection(read2.text, words2, box.words) : void 0;
+      const lights = lightsWords();
+      sectionLit = match !== void 0 && lights;
+      const phrase = match && read2 && lights ? await find.mark(read2.seq, [[match.start, match.end]], 0, true) : void 0;
+      if (overtaken()) return "overtaken";
+      const reach = phrase ?? { top: box.top, height: Math.min(box.height, 1) };
+      await grownTo(reach.top + reach.height);
+      if (overtaken()) return "overtaken";
+      return {
+        top: sectionTop(box, phrase, ask.sight),
+        height: frame?.clientHeight ?? 0,
+        ...words2 ? { words: phrase ? "lit" : match && !lights ? "unlit" : "missing" } : {}
+      };
+    },
+    // The captain's own scroll or the voice's next one: the phrase a section was shown with goes out.
+    unlight() {
+      sectionAsks += 1;
+      if (sectionLit) void find.mark(0, [], -1, false);
+      sectionLit = false;
     },
     // A number key or Enter the web view heard but did not deliver to the body: its bridge presses it on the focused question.
     questionKey(key, shift) {
