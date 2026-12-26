@@ -60,6 +60,8 @@ export class BrokeredUses {
       stopped: () => boolean;
       /** The named secrets' own counts of writes and removals (`secretWrites`). */
       writes: (refs: readonly string[]) => string;
+      /** Opaque generation for a single ref across writes, removals, and custody recoveries. */
+      secretGeneration: (ref: string) => string | undefined;
       /** How many recoveries or start-overs began; one that fails keeps this owner, and still ends the uses before it. */
       recoveries: () => number;
       readEpoch: () => number;
@@ -123,6 +125,9 @@ export class BrokeredUses {
     }
     // Read before the records, so a write to one of them from here on ends this use; another secret's write leaves it.
     const written = this.host.writes(refs);
+    const gensBefore = new Map<string, string | undefined>(
+      refs.map((ref) => [ref, this.host.secretGeneration(ref)]),
+    );
     const entries: VaultEntry[] = [];
     let anyMissing = false;
     for (const ref of refs) {
@@ -144,7 +149,16 @@ export class BrokeredUses {
       // AES-256-GCM sealed payload): any corrupt/unreadable record stays opaque `unavailable`.
       const inspected = await ready.vault.inspectEntries(refs);
       await prepared.dispose?.();
-      return inspected.kind === "missing" ? { gone: true, missing: inspected.missing } : undefined;
+      if (inspected.kind !== "missing") return undefined;
+      // Refuse stale absence if a write, removal, or recovery landed while inspecting.
+      const missingGenerations: Record<string, string> = {};
+      for (const ref of inspected.missing) {
+        const before = gensBefore.get(ref);
+        const after = this.host.secretGeneration(ref);
+        if (!before || before !== after) return undefined;
+        missingGenerations[ref] = before;
+      }
+      return { gone: true, missing: inspected.missing, missingGenerations };
     }
     const authority = ready.authority.authority;
     const operation = sha256(canonical({ kind: "broker", facts }));

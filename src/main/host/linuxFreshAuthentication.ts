@@ -203,11 +203,16 @@ export function linuxDesktop(busctl?: string): () => Promise<SecretsDesktop | un
       "org.freedesktop.login1.Manager",
       "ListSeats",
     ]);
-    const seats = listed.code === 0 ? seatPaths(listed.stdout) : undefined;
+    const seats = listed.code === 0 ? seatEntries(listed.stdout) : undefined;
     if (!seats) return undefined;
     let graphical = false;
     for (const seat of seats) {
-      const can = await busBoolean(program, seat, "org.freedesktop.login1.Seat", "CanGraphical");
+      const can = await busBoolean(
+        program,
+        seat.path,
+        "org.freedesktop.login1.Seat",
+        "CanGraphical",
+      );
       if (can === undefined) return undefined;
       if (can) {
         graphical = true;
@@ -227,17 +232,128 @@ export function linuxDesktop(busctl?: string): () => Promise<SecretsDesktop | un
 }
 
 /**
- * The seats' object paths from busctl's answer to `ListSeats`, as
+ * Affirmative logind seat/session check for headless Linux authorization:
+ * answers `"no"` only when logind answers cleanly and either no seat can show
+ * a graphical desktop (`CanGraphical = false` on every seat) or every live
+ * session is non-graphical, carries no `Display`, and is not attached to a
+ * graphical seat. Any missing/failed `busctl` or logind query, or any live
+ * graphical or local graphical-seat session, answers `"unknown"` so headed
+ * Linux homes without exported `DISPLAY`/`WAYLAND_DISPLAY` stay local-only.
+ */
+export function linuxNoGraphicalSession(busctl?: string): () => Promise<"no" | "unknown"> {
+  let resolved: Promise<string | undefined> | undefined;
+  return async () => {
+    resolved ??= busctl ? Promise.resolve(busctl) : trustedSystemProgram("busctl");
+    const program = await resolved;
+    if (!program) return "unknown";
+    const listedSeats = await run(program, [
+      "--system",
+      "call",
+      LOGIND,
+      "/org/freedesktop/login1",
+      "org.freedesktop.login1.Manager",
+      "ListSeats",
+    ]);
+    const seats = listedSeats.code === 0 ? seatEntries(listedSeats.stdout) : undefined;
+    if (!seats) return "unknown";
+    const graphicalSeats = new Set<string>();
+    for (const seat of seats) {
+      const can = await busBoolean(
+        program,
+        seat.path,
+        "org.freedesktop.login1.Seat",
+        "CanGraphical",
+      );
+      if (can === undefined) return "unknown";
+      if (can) graphicalSeats.add(seat.id);
+    }
+    if (graphicalSeats.size === 0) return "no";
+    const listedSessions = await run(program, [
+      "--system",
+      "call",
+      LOGIND,
+      "/org/freedesktop/login1",
+      "org.freedesktop.login1.Manager",
+      "ListSessions",
+    ]);
+    const sessions = listedSessions.code === 0 ? sessionEntries(listedSessions.stdout) : undefined;
+    if (!sessions) return "unknown";
+    for (const session of sessions) {
+      const facts = await sessionFacts(program, session.path);
+      if (!facts) return "unknown";
+      if (facts.state === "closing") continue;
+      if (
+        facts.type === "x11" ||
+        facts.type === "wayland" ||
+        facts.type === "mir" ||
+        facts.display.length > 0 ||
+        (session.seat.length > 0 && graphicalSeats.has(session.seat))
+      )
+        return "unknown";
+    }
+    return "no";
+  };
+}
+
+/**
+ * The seats' ids and object paths from busctl's answer to `ListSeats`, as
  * `a(so) 1 "seat0" "/org/freedesktop/login1/seat/seat0"`: its count, then
  * each seat's id and path. Undefined when the pairs do not add up to it.
  */
-function seatPaths(answer: string): string[] | undefined {
+function seatEntries(answer: string): { id: string; path: string }[] | undefined {
   const head = /^a\(so\) (\d+)/.exec(answer.trim());
   if (!head) return undefined;
-  const paths = [...answer.matchAll(/"[^"]*" "(\/org\/freedesktop\/login1\/seat\/[^"]+)"/g)].map(
-    (pair) => pair[1] ?? "",
-  );
-  return paths.length === Number(head[1]) ? paths : undefined;
+  const entries = [
+    ...answer.matchAll(/"([^"]+)" "(\/org\/freedesktop\/login1\/seat\/[^"]+)"/g),
+  ].map((pair) => ({ id: pair[1] ?? "", path: pair[2] ?? "" }));
+  return entries.length === Number(head[1]) ? entries : undefined;
+}
+
+/**
+ * The sessions' seat ids and object paths from busctl's answer to `ListSessions`,
+ * as `a(susso) <count> "<id>" <uid> "<user>" "<seat>" "<path>" ...`.
+ * Undefined when the tuples do not add up to the declared count.
+ */
+function sessionEntries(answer: string): { seat: string; path: string }[] | undefined {
+  const head = /^a\(susso\) (\d+)/.exec(answer.trim());
+  if (!head) return undefined;
+  const entries = [
+    ...answer.matchAll(
+      /"[^"]*" \d+ "[^"]*" "([^"]*)" "(\/org\/freedesktop\/login1\/session\/[^"]+)"/g,
+    ),
+  ].map((tuple) => ({ seat: tuple[1] ?? "", path: tuple[2] ?? "" }));
+  return entries.length === Number(head[1]) ? entries : undefined;
+}
+
+/** Reads `Type`, `Display`, and `State` of one logind session; undefined on failure or unexpected shape. */
+async function sessionFacts(
+  busctl: string,
+  path: string,
+): Promise<{ type: string; display: string; state: string } | undefined> {
+  const read = await run(busctl, [
+    "--system",
+    "get-property",
+    LOGIND,
+    path,
+    "org.freedesktop.login1.Session",
+    // i18n-exempt: logind's property names, never shown
+    "Type",
+    // i18n-exempt: logind's property name, never shown
+    "Display",
+    // i18n-exempt: logind's property name, never shown
+    "State",
+  ]);
+  if (read.code !== 0) return undefined;
+  const lines = read.stdout
+    .trim()
+    .split("\n")
+    .map((line) => /^s "([^"]*)"$/.exec(line.trim())?.[1]);
+  if (lines.length !== 3 || lines.some((value) => value === undefined)) return undefined;
+  return {
+    type: lines[0] as string,
+    display: lines[1] as string,
+    state: lines[2] as string,
+  };
 }
 
 /** A logind boolean property as busctl prints it (`b true`), undefined when it does not answer one. */

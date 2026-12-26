@@ -110,7 +110,7 @@ import {
 import { openWindowStandIn } from "./host/openWindowStandIn";
 import { followWindowHiding } from "./host/outsideWords";
 import { chooseSecretRecoveryPaths } from "./host/secretRecoveryDialogs";
-import { sessionScreenState } from "./host/sessionScreen";
+import { sessionScreen, sessionScreenState } from "./host/sessionScreen";
 import { broadcast, registerIpc } from "./ipc";
 import { KeyReminderStore } from "./keyReminders";
 import { launchMarks } from "./launchMarks";
@@ -425,7 +425,7 @@ export async function startApp(
   });
 
   const desktopScreenState = sessionScreenState(process.env); // Before a run's own display, which no one sees.
-  const desktopScreen = async () => (await desktopScreenState()) === "yes";
+  const desktopScreen = sessionScreen(process.env);
   let ownDisplay = false;
   if (windowless) {
     // On Linux a run draws its hidden pages - a task's browser, a card's
