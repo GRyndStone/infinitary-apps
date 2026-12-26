@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { chmod, lstat, mkdir, rename, rm } from "../plainFs";
+import { chmod, lstat, mkdir, readdir, rename, rm } from "../plainFs";
+import { sqliteThread } from "../storage/sqliteThread";
 import { AGY_OWN_TOKEN_FILE_NAMES, ANTIGRAVITY_APP_DATA_DIR_NAME } from "./antigravityFolder";
 
 /** The crewmate's own program folder, at the top of its record folder. */
@@ -90,6 +91,70 @@ export async function removeStore(store: string, trashDir?: string): Promise<boo
   }
   await rm(at, { recursive: true, force: true, maxRetries: 3 });
   return true;
+}
+
+/**
+ * Folds and truncates SQLite write-ahead logs `agy` left inside a program
+ * folder (`antigravity-cli/*.db` and `antigravity-cli/conversations/*.db`)
+ * once no `agy` process runs in that folder. Runs off the main thread on the
+ * shared SQLite worker so idle `-wal` files do not linger on disk or churn
+ * standby copies. Never follows symlinks (a symlinked `antigravity-cli`
+ * points to an account's shared folder) and never throws.
+ */
+export async function checkpointAntigravityWals(
+  crewHome: string,
+  truncate: (path: string) => Promise<unknown> = (path) => sqliteThread().truncateLog(path),
+): Promise<string[]> {
+  const folder = join(crewHome, ANTIGRAVITY_APP_DATA_DIR_NAME);
+  try {
+    if (!(await realFolder(crewHome)) || !(await realFolder(folder))) return [];
+  } catch (caught) {
+    if (!isGone(caught)) console.warn(`[antigravity] could not read ${folder}:`, caught);
+    return [];
+  }
+  const checkpointed: string[] = [];
+  for (const dir of [folder, join(folder, "conversations")]) {
+    let names: string[];
+    try {
+      if (!(await realFolder(dir))) continue;
+      names = await readdir(dir);
+    } catch (caught) {
+      if (!isGone(caught)) console.warn(`[antigravity] could not read ${dir}:`, caught);
+      continue;
+    }
+    const entries = new Set(names);
+    for (const name of names) {
+      if (!name.endsWith("-wal")) continue;
+      const dbName = name.slice(0, -"-wal".length);
+      if (!entries.has(dbName) || (!dbName.endsWith(".db") && !dbName.endsWith(".sqlite")))
+        continue;
+      const dbPath = join(dir, dbName);
+      const walPath = join(dir, name);
+      try {
+        if (!(await lstat(dbPath)).isFile()) continue;
+        const walStat = await lstat(walPath);
+        if (!walStat.isFile() || walStat.size === 0) continue;
+        await truncate(dbPath);
+        checkpointed.push(dbPath);
+      } catch (caught) {
+        if (!isGone(caught)) console.warn(`[antigravity] could not checkpoint ${dbPath}:`, caught);
+      }
+    }
+  }
+  return checkpointed;
+}
+
+/** Checkpoints any Antigravity WAL files under a task's session record folder (`antigravity/`). */
+export function checkpointCrewWals(
+  recordDir: string,
+  truncate?: (path: string) => Promise<unknown>,
+): Promise<string[]> {
+  return checkpointAntigravityWals(join(recordDir, CREW_HOME_NAME), truncate);
+}
+
+/** A folder as it stands, never through a link: `lstat` reads a link as no folder. */
+async function realFolder(path: string): Promise<boolean> {
+  return (await lstat(path)).isDirectory();
 }
 
 function isGone(error: unknown): boolean {

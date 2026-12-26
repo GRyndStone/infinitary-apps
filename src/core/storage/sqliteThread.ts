@@ -66,6 +66,17 @@ export type LogFolding = {
   foldLog(path: string, from: number): Promise<FoldedLog>;
 };
 
+/** Folds and truncates an idle SQLite database's write-ahead log off the main thread. */
+export type LogTruncating = {
+  /**
+   * Folds every frame in a database's write-ahead log into its main file and
+   * truncates the log (`PRAGMA wal_checkpoint(TRUNCATE)`). Used after an
+   * external writer (such as `agy`) exits so stale `-wal` files do not linger
+   * on disk or trigger repeated standby backups.
+   */
+  truncateLog(path: string): Promise<FoldedLog>;
+};
+
 /** A write-ahead log's length in frames, and how many of them, from its first, are in the database's file. */
 export type FoldedLog = { frames: number; folded: number };
 
@@ -76,7 +87,8 @@ type Ask =
   | { kind: "write"; handle: number; statements: readonly SqliteStatement[] }
   | { kind: "close"; handle: number }
   | { kind: "read"; path: string; from: number; max: number }
-  | { kind: "foldLog"; path: string; from: number };
+  | { kind: "foldLog"; path: string; from: number }
+  | { kind: "truncateLog"; path: string };
 
 type Answer = { id: number; value?: unknown; error?: string };
 
@@ -170,6 +182,16 @@ function answer(ask) {
         db.close();
       }
     }
+    case "truncateLog": {
+      // Short busy timeout so an unexpected live reader/writer yields without stalling the shared thread.
+      const db = new Database(ask.path, { fileMustExist: true, timeout: 250 });
+      try {
+        const [{ log, checkpointed }] = db.pragma("wal_checkpoint(TRUNCATE)");
+        return { frames: log, folded: checkpointed };
+      } finally {
+        db.close();
+      }
+    }
   }
   throw new Error("no such ask: " + ask.kind);
 }
@@ -194,7 +216,7 @@ export function sqliteEntry(): string {
   return unpackedAsarPath(resolved) ?? resolved;
 }
 
-class SqliteWorker implements SqliteThread, LogFolding {
+class SqliteWorker implements SqliteThread, LogFolding, LogTruncating {
   private worker: Worker | undefined;
   private id = 0;
   private readonly waiting = new Map<
@@ -229,6 +251,10 @@ class SqliteWorker implements SqliteThread, LogFolding {
 
   foldLog(path: string, from: number): Promise<FoldedLog> {
     return this.ask({ kind: "foldLog", path, from }) as Promise<FoldedLog>;
+  }
+
+  truncateLog(path: string): Promise<FoldedLog> {
+    return this.ask({ kind: "truncateLog", path }) as Promise<FoldedLog>;
   }
 
   private ask(ask: Ask): Promise<unknown> {
@@ -274,7 +300,7 @@ class SqliteWorker implements SqliteThread, LogFolding {
 let shared: SqliteWorker | undefined;
 
 /** The process's one database thread, started at its first ask. */
-export function sqliteThread(): SqliteThread & LogFolding {
+export function sqliteThread(): SqliteThread & LogFolding & LogTruncating {
   shared ??= new SqliteWorker();
   return shared;
 }
