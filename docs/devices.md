@@ -1651,7 +1651,23 @@ A read of the database, begun in the turn that read the log to its end and held 
 A fold the thread failed runs on the main thread instead, right after the next read of the log in the same turn.
 A log that began again unread anyway starts a new stream.
 So does a change the home cannot keep on its disk, or a turn that could not read the record's changes: every copy then takes a full copy rather than miss one.
-Any other file of the record is a change when the watch on the record's folders names it, or when the look over the whole record, a minute after the last one ended, finds it changed: a file that only grew sends what it added, any other its whole content, and another database its own consistent copy, taken with SQLite's backup.
+Any other file of the record is a change when the watch on the record's folders names it,
+or when the look over the whole record,
+a minute after the last one ended,
+finds it changed:
+a file that only grew sends what it added,
+any other its whole content,
+and another database its own consistent copy,
+taken page by page through a pinned SQLite backup (`backupDatabaseTo`,
+`src/core/standby/databaseChanges.ts`).
+Watch touches on a non-pages SQLite database coalesce behind a quiet window (`OTHER_DB_DEBOUNCE_MS`,
+10 s) and a ceiling (`OTHER_DB_MAX_WAIT_MS`,
+60 s,
+`DatabaseDebounce`),
+share one backup across concurrent followers (`SharedDatabaseBackups`),
+stream copies past half a piece as blobs,
+and send no file change when the backed-up SHA-256 matches what the follower already holds;
+`flush()` and `settled()` drain pending touches at once.
 What the home keeps of each file a copy holds is its size and SHA-256 alone, so a record of a million files costs the home a few hundred bytes a file, never its last bytes.
 A file that only grew is told by its last 4 KB and the hash's state at its end, kept only for the `ENDINGS_KEPT`, 1,024, file contents the home read or saw grow most recently and shared by every copy (`Endings`, `src/core/standby/known.ts`): the home then reads and hashes only what the file added.
 Each kept ending's last bytes sit in memory of their own, never a slice of Node's shared buffer pool (`tailAfter`): a slice would keep its whole pool block, 64 KB in Electron, so the 1,024 endings hold about 4 MB, not about 64 MB.
@@ -1663,6 +1679,7 @@ Each file the home sends a change of is read again as it is kept, and the thread
 A thread that fails or ends takes what it knew with it, so the home starts another, lists the record again, and every copy takes a full copy.
 The watch on the tasks' folders skips each task's temporary and move folders,
 the same `SKIPPED_IN_TASK` the record's walk skips,
+and Antigravity's transient cache, crash and log folders (`SKIPPED_IN_ANTIGRAVITY_CLI`),
 through the watch's own `ignore`,
 so Node's watch never enters them (`openWatches`,
 `src/core/standby/watchThread.ts`).

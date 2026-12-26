@@ -153,6 +153,27 @@ export const CLAUDE_PREFIX = "claude";
 /** A task's own folders that are this computer's only: its temporary files and a move's packs. */
 export const SKIPPED_IN_TASK = new Set(["temp", "move"]);
 
+/**
+ * Ephemeral Antigravity CLI subdirectories under `sessions/antigravity/antigravity-cli/`
+ * (runtime caches, crash dumps and logs) that belong only to this run and never
+ * cross in a home move or standby copy.
+ */
+export const SKIPPED_IN_ANTIGRAVITY_CLI = new Set(["cache", "crashes", "log", "acp-logs"]);
+
+/** Whether a record path inside `crewmates/<taskId>/...` is transient and skipped. */
+export function isSkippedTaskPath(path: string): boolean {
+  const parts = path.split("/");
+  if (parts[0] !== "crewmates") return false;
+  if (parts.length >= 3 && SKIPPED_IN_TASK.has(parts[2] ?? "")) return true;
+  return (
+    parts.length >= 6 &&
+    parts[2] === "sessions" &&
+    parts[3] === "antigravity" &&
+    parts[4] === "antigravity-cli" &&
+    SKIPPED_IN_ANTIGRAVITY_CLI.has(parts[5] ?? "")
+  );
+}
+
 /** What SQLite keeps beside a database, which a database's own backup already holds. */
 export const DATABASE_SIDECARS = ["-wal", "-shm", "-journal"] as const;
 
@@ -288,9 +309,7 @@ function* recordEntries(
     }
     for (const entry of entries) {
       const child = `${path}/${entry.name}`;
-      const parts = child.split("/");
-      if (parts[0] === "crewmates" && parts.length === 3 && SKIPPED_IN_TASK.has(entry.name))
-        continue;
+      if (isSkippedTaskPath(child)) continue;
       yield* add(join(dir, entry.name), child);
     }
   }

@@ -73,6 +73,37 @@ describe("the record's thread", () => {
     }
   });
 
+  it("skips Antigravity cache, crashes, log and acp-logs while keeping conversations", async () => {
+    const { userData, claudeDir } = record();
+    const agyCli = join(userData, "crewmates", "t1", "sessions", "antigravity", "antigravity-cli");
+    for (const folder of ["cache", "crashes", "log", "acp-logs", "conversations"])
+      mkdirSync(join(agyCli, folder), { recursive: true });
+    for (const folder of ["cache", "crashes", "log", "acp-logs"])
+      writeFileSync(join(agyCli, folder, "noise.log"), "churn");
+    writeFileSync(join(agyCli, "conversations", "c1.db"), "SQLite format 3\0");
+
+    const looks = new LookThread(recordPlaces(userData, claudeDir), () => {});
+    try {
+      const found: string[] = [];
+      await looks.look(PAGES, (paths) => found.push(...paths));
+      expect(found).toContain(
+        "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/c1.db",
+      );
+      for (const folder of ["cache", "crashes", "log", "acp-logs"]) {
+        expect(found).not.toContain(
+          `crewmates/t1/sessions/antigravity/antigravity-cli/${folder}/noise.log`,
+        );
+      }
+      const listed = listRecord(userData, claudeDir, { kinds: false })
+        .map((entry) => entry.path)
+        .filter((path) => !PAGES.includes(path))
+        .sort();
+      expect(found.sort()).toEqual(listed);
+    } finally {
+      looks.close();
+    }
+  });
+
   it("after its listing, a look finds only the files that appeared, changed or went", async () => {
     const { userData, claudeDir } = record();
     const looks = new LookThread(recordPlaces(userData, claudeDir), () => {});

@@ -8,6 +8,7 @@ import {
   DATABASE_SIDECARS,
   MOVE_ONLY_ROOTS,
   RECORD_ROOTS,
+  SKIPPED_IN_ANTIGRAVITY_CLI,
   SKIPPED_IN_TASK,
 } from "../homeMove/record";
 import { hostEnv } from "../hostEnv";
@@ -19,6 +20,7 @@ export type RecordPlaces = {
   /** Each Claude conversation folder that may hold the record, and its place in the record. */
   claude: readonly { dir: string; path: string }[];
   skippedInTask: readonly string[];
+  skippedInAntigravityCli: readonly string[];
   sidecars: readonly string[];
 };
 
@@ -37,6 +39,7 @@ export function recordPlaces(userData: string, claudeDir: string | null): Record
         }))
       : [],
     skippedInTask: [...SKIPPED_IN_TASK],
+    skippedInAntigravityCli: [...SKIPPED_IN_ANTIGRAVITY_CLI],
     sidecars: DATABASE_SIDECARS,
   };
 }
@@ -67,6 +70,7 @@ export type SeenFile = [path: string, facts: { size: number; mtimeMs: number } |
 const CORE = `
 function recordLooks(fs, path, places) {
   const skipped = new Set(places.skippedInTask);
+  const skippedAgy = new Set(places.skippedInAntigravityCli ?? []);
   // Each file as last known, stamped with the look that last found it, so a
   // look compares in place and one map holds the record, never two.
   const known = new Map();
@@ -96,7 +100,18 @@ function recordLooks(fs, path, places) {
       }
       for (const name of entries) {
         const child = at + "/" + name;
-        if (at.startsWith("crewmates/") && at.indexOf("/", 10) === -1 && skipped.has(name)) continue;
+        if (at.startsWith("crewmates/")) {
+          const parts = child.split("/");
+          if (parts.length === 3 && skipped.has(name)) continue;
+          if (
+            parts.length === 6 &&
+            parts[2] === "sessions" &&
+            parts[3] === "antigravity" &&
+            parts[4] === "antigravity-cli" &&
+            skippedAgy.has(name)
+          )
+            continue;
+        }
         add(path.join(dir, name), child);
       }
     }
