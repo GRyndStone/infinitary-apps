@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { disposableCustody, standInKeyring } from "../../../tests/helpers/disposableCustody";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { asAView } from "../askedFromAView";
-import { SECRET_APPROVER_FROM_CONTROLLER } from "./fromAWindow";
+import { SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP } from "./fromAWindow";
 import { ProtectedSecrets } from "./protected";
 import { SecretsSettings } from "./settings";
 
@@ -127,6 +127,37 @@ describe("Headless Linux remote Secrets initialization", () => {
     const asked = await f.fromAir(() => f.settings.action({ kind: "ask-phone", paired: AIR }));
     expect(asked.availability).toBe("uninitialized");
     expect(asked.setup).toBe("no-keyring");
+  });
+
+  it("advertises setupConfirmation only for uninitialized headless homes with an open keyring and refuses remote ask-phone on headed homes", async () => {
+    const headless = fixture({ screen: false, canConfirm: false });
+    const headlessView = await asAView(() => headless.settings.view(), {
+      view: AIR,
+      changes: [SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP],
+    });
+    expect(headlessView.availability).toBe("uninitialized");
+    expect(headlessView.setupConfirmation).toBe("local");
+
+    headless.custody.lacks = "no-keyring";
+    const missingKeyringView = await asAView(() => headless.settings.view(), {
+      view: AIR,
+      changes: [SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP],
+    });
+    expect(missingKeyringView.setupConfirmation).toBeUndefined();
+
+    for (const screen of [true, undefined] as const) {
+      const headed = fixture({ screen, canConfirm: true });
+      const headedView = await asAView(() => headed.settings.view(), {
+        view: AIR,
+        changes: [SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP],
+      });
+      expect(headedView.setupConfirmation).toBeUndefined();
+      const refused = await headed.fromAir(() =>
+        headed.settings.action({ kind: "ask-phone", paired: AIR }),
+      );
+      expect(refused.availability).toBe("uninitialized");
+      expect(refused.phones).toEqual([]);
+    }
   });
 
   it("never remotely initializes a headed home through unlock with password (including already-unlocked empty keyrings)", async () => {

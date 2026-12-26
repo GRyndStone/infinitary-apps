@@ -103,16 +103,18 @@ export class SecretEnrollments {
       return "local";
   }
 
-  setupView(devices: ApprovalDevice[] | undefined, homeConfirms: boolean) {
+  setupView(devices: ApprovalDevice[] | undefined, homeConfirms: boolean, canInitHeadless = false) {
     const window = askingView();
     if (!window || !askingViewLists(SIGNED_SECRET_UPKEEP)) return {};
-    const setupConfirmation = this.confirmation(devices, window, homeConfirms, true);
+    const effectiveDevices = devices ?? (canInitHeadless ? [] : undefined);
+    const setupConfirmation = this.confirmation(effectiveDevices, window, homeConfirms, true);
     return setupConfirmation ? { setupConfirmation } : {};
   }
 
-  async canAsk(owner: ProtectedSecrets, window: string) {
+  async canAsk(owner: ProtectedSecrets, window: string, canInitHeadless = false) {
+    const devices = owner.authority()?.devices ?? (canInitHeadless ? [] : undefined);
     return this.confirmation(
-      owner.authority()?.devices,
+      devices,
       window,
       await owner.canConfirm(),
       askingViewLists(SIGNED_SECRET_UPKEEP),

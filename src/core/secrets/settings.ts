@@ -654,7 +654,14 @@ export class SecretsSettings {
         }),
       ),
       phones: this.enrollments.setups(),
-      ...this.enrollments.setupView(authority?.devices, allows === "here"),
+      ...this.enrollments.setupView(
+        authority?.devices,
+        allows === "here",
+        availability === "uninitialized" &&
+          !setup &&
+          allows !== "here" &&
+          (await this.isHeadless()),
+      ),
       ...copyView(
         this.options.clipboard,
         allows === "here",
@@ -725,6 +732,10 @@ export class SecretsSettings {
     return answer;
   }
 
+  private async isHeadless(): Promise<boolean> {
+    return this.options.screen !== undefined && !(await this.options.screen());
+  }
+
   private forgetCopy(): void {
     if (this.copied) clearTimeout(this.copied.timer);
     this.copied = null;
@@ -765,8 +776,7 @@ export class SecretsSettings {
       // except on a headless computer whose unlocked keyring has no local window to initialize it.
       const elsewhere = fromAnotherWindow();
       const replacing = input.expectedVersion !== 0 || input.expectedRevision !== null;
-      const headless =
-        elsewhere && this.options.screen !== undefined && !(await this.options.screen());
+      const headless = elsewhere && (await this.isHeadless());
       const current = headless ? await this.ready() : undefined;
       const initialize =
         !elsewhere ||
@@ -899,13 +909,19 @@ export class SecretsSettings {
     this.offers.dropQuestion();
     const owner = await this.ready();
     if (!owner) return this.view();
+    const canInitHeadless =
+      action.kind === "ask-phone" &&
+      owner.protected.availability === "uninitialized" &&
+      !(await owner.protected.setup()) &&
+      !(await owner.protected.canConfirm()) &&
+      (await this.isHeadless());
     if (
       (remote &&
         action.kind === "cancel-phone" &&
         !this.enrollments.askedBy(action.paired, remote)) ||
       (remote &&
         action.kind === "ask-phone" &&
-        !(await this.enrollments.canAsk(owner.protected, remote))) ||
+        !(await this.enrollments.canAsk(owner.protected, remote, canInitHeadless))) ||
       (remote &&
         removal &&
         !owner.protected.authority()?.devices.some(({ paired }) => paired === remote))
@@ -950,7 +966,7 @@ export class SecretsSettings {
         )
           await this.recovery.recoverSeal(owner, action.password.value, there);
         else {
-          const headless = this.options.screen !== undefined && !(await this.options.screen());
+          const headless = await this.isHeadless();
           const neededOpen =
             owner.protected.availability === "locked" ||
             owner.protected.availability === "unavailable" ||
@@ -1072,9 +1088,9 @@ export class SecretsSettings {
       }
       case "ask-phone":
         if (
-          setUp &&
           owner.protected.availability === "uninitialized" &&
-          !(await owner.protected.setup())
+          !(await owner.protected.setup()) &&
+          (!remote || canInitHeadless)
         )
           await this.ready(true);
         this.enrollments.ask(action.paired, askingViewLists(SIGNED_SECRET_UPKEEP));
@@ -1459,13 +1475,16 @@ export class SecretsSettings {
     return this.appServices.takeBrokerResult(request);
   }
 
-  use(input: BrokeredUse): Promise<{
+  use(
+    input: BrokeredUse,
+    options?: { reportMissing?: true },
+  ): Promise<{
     state: UseState;
     result?: unknown;
     why?: KeyUnavailable;
     missing?: readonly string[];
   }> {
-    return this.appServices.use(input);
+    return this.appServices.use(input, options);
   }
 
   keepHidden(input: HiddenEntryInput): Promise<string | undefined> {

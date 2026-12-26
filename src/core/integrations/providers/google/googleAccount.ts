@@ -311,12 +311,16 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         throw new Error(SIGN_IN_AGAIN);
       }
       shared.register();
-      const used = await options.keys.use({
-        id: randomUUID(),
-        reason: "Infinitary renews your Google sign-in so Gmail, Calendar and Drive keep working.",
-        broker: GOOGLE_BROKER,
-        input: { ref },
-      });
+      const used = await options.keys.use(
+        {
+          id: randomUUID(),
+          reason:
+            "Infinitary renews your Google sign-in so Gmail, Calendar and Drive keep working.",
+          broker: GOOGLE_BROKER,
+          input: { ref },
+        },
+        { reportMissing: true },
+      );
       if (used.state === "unavailable") {
         if (used.missing?.length) {
           if (renewingAs.own && used.missing.includes(renewingAs.own.secret)) {
