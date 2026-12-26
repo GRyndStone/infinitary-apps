@@ -119,7 +119,7 @@ async function stackGoesInto(
     const part = tasks.graph.unmergedBuiltOn(task);
     const named = part ? (tasks.changeFor(part.task.id)?.versions ?? []) : [];
     const moved = approval.lineage.find((step) => step.toHead === version)?.newBase;
-    const own = { id: task.id, repoId: repo.id };
+    const own = { id: task.id, shape: task.shape, repoId: repo.id };
     const under = await otherVersionsUnder(tasks, own, dir, version, fork, repos, {
       anyBranch: true,
     });
