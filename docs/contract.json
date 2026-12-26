@@ -186776,6 +186776,36 @@
                   "stopped": {
                     "type": "string",
                     "const": "owner"
+                  },
+                  "output": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "transcript": {
+                        "type": "boolean",
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "completed",
+                      "failed"
+                    ]
+                  },
+                  "unseen": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "paused": {
+                    "type": "boolean",
+                    "const": true
                   }
                 },
                 "required": [

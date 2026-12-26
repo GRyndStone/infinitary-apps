@@ -1703,9 +1703,10 @@ export class CrewSupervisor {
     }
     this.tasks.clear();
     // An update that saved the crew's work replaces this copy only once
-    // every conversation is closed: no bound (docs/alpha.md, "Saving work
-    // before an update").
-    return this.updates.savedHere() ? this.settled() : this.settled(QUIT_SETTLE_MS);
+    // every conversation is closed, which each session bounds itself
+    // (docs/alpha.md, "Saving work before an update").
+    const settled = this.updates.savedHere() ? this.settled() : this.settled(QUIT_SETTLE_MS);
+    return settled.finally(() => this.jobEnds.close());
   }
 
   /**

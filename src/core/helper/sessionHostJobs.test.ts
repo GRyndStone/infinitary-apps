@@ -65,6 +65,85 @@ describe("a conversation held on a computer that runs work", () => {
     else expect(exit).not.toHaveProperty("stopped");
   });
 
+  // INF-19201 (#2320): a home that lists the change hears where the output is
+  // and that a client's task finished; an older one hears a plain exit.
+  it.each([
+    { home: "lists", changes: ["job-real-ends"] },
+    { home: "predates", changes: [] },
+  ])("tells a home that $home the change how a client's task really ended", async ({ changes }) => {
+    const at = await placed({ homeChanges: changes });
+    await at.open();
+    const plain = {
+      jobId: "a9e93eac",
+      command: "Survey the rivets",
+      exitCode: 0,
+      durationMs: 37_000,
+      tail: "Forty rivets.",
+    };
+    const real = {
+      outcome: "completed" as const,
+      output: { path: "/private/tmp/claude-501/tasks/a9e93eac.output", transcript: true as const },
+    };
+    at.host().jobExit({ ...plain, ...real, ownerId: TASK });
+    await expect
+      .poll(() => at.home.effects.map((effect) => effect.request.exit))
+      .toEqual([changes.length > 0 ? { ...plain, ...real } : plain]);
+  });
+
+  // INF-19201 (#2320): this computer's own update holds the conversation, so
+  // a subagent its pause stops is told at once, and one its client says it
+  // stopped as this computer stops is told at the next start, each as it ended.
+  it("tells the home how each of a client's tasks ended when its update pauses, then stops, the conversation", async () => {
+    const claude = await scriptedClaudeWorld();
+    const at = await placed({ claude, homeChanges: ["job-real-ends"] });
+    const spec: PlacedSpec = { ...at.spec, binding: { backend: "claude" }, model: claude.model };
+    const tasks = new PlacedTasks(at.dataDir);
+    const told = () =>
+      at.home.effects
+        .filter((effect) => effect.channel === "inf:work:job-exit")
+        .map((effect) => effect.request.exit);
+    const survey = { id: "a9e93eac", type: "local_agent", description: "Survey the rivets" };
+    const suite = { id: "bybac1mss", description: "Run the long suite" };
+    const lint = { id: "b7rk2q0zt", description: "Lint the project" };
+    const path = (id: string) => `/private/tmp/claude-501/tasks/${id}.output`;
+    try {
+      claude.answer({ text: "All three run in the background." });
+      await at.order("inf:session:open", [{ orderId: "open:tasks", task: TASK, spec }]);
+      await at.order("inf:session:prompt", [
+        { orderId: "rows:tasks", task: TASK, text: "Run all three in the background." },
+      ]);
+      await at.ended(1);
+      claude.listBackgroundTasks([survey, suite, lint]);
+      await expect.poll(() => tasks.jobs(TASK)).toHaveLength(3);
+      await at.order("inf:session:save-for-update", []);
+      claude.listBackgroundTasks([suite, lint]);
+      claude.endBackgroundTask({ id: survey.id, status: "completed", summary: "Forty rivets." });
+      await expect.poll(told).toEqual([
+        expect.objectContaining({
+          jobId: survey.id,
+          outcome: "completed",
+          tail: "Forty rivets.",
+          output: { path: path(survey.id), transcript: true },
+        }),
+      ]);
+
+      // As this computer stops it, the client stops the one and does not answer for the other.
+      claude.answerStops([suite.id]);
+      await at.restartComputer();
+      await expect.poll(() => told().length).toBe(3);
+      const end = (id: string) => told().find((exit) => exit?.jobId === id);
+      expect(end(suite.id)).toMatchObject({
+        interrupted: "quit",
+        output: { path: path(suite.id) },
+      });
+      expect(end(suite.id)).not.toHaveProperty("unseen");
+      expect(end(lint.id)).toMatchObject({ interrupted: "quit", unseen: true });
+      await expect.poll(() => tasks.jobs(TASK)).toEqual([]);
+    } finally {
+      claude.endClient();
+    }
+  });
+
   // Intent: INF-416 piece A (audit R6): a cut-off knowledge write is safe to
   // ask again on the work computer, as the home already treats it, instead of
   // reading as though the change may already be done.
@@ -321,8 +400,12 @@ describe("a conversation held on a computer that runs work", () => {
       ]);
       // The lint finished: the client tells its own model, and its row goes.
       claude.listBackgroundTasks([suite]);
+      claude.endBackgroundTask({ id: lint.id, status: "completed" });
+      claude.answer({ text: "The lint passed." });
+      claude.continueTurn();
       await expect.poll(rows).toEqual([{ id: suite.id, command: suite.description }]);
-      // The home hears how many, as before, and nothing of the tasks themselves
+      // The home hears how many each time the client's tasks change - the lint
+      // left the list, said how it ended, and was heard by its model - and nothing of the tasks themselves
       // (the client's attach says it runs none it knows of yet).
       await expect
         .poll(() =>
@@ -330,7 +413,7 @@ describe("a conversation held on a computer that runs work", () => {
             type === "background_work_changed" ? [said] : [],
           ),
         )
-        .toEqual([{}, { count: 2 }, { count: 1 }]);
+        .toEqual([{}, { count: 2 }, { count: 1 }, { count: 1 }, { count: 1 }]);
       expect(told()).toEqual([]);
 
       await at.restartComputer();

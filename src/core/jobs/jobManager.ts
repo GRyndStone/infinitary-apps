@@ -54,7 +54,22 @@ export type JobExit = {
   interrupted?: "quit" | "crash" | "client";
   /** Its owner stopped it by its id (`JobManager.stopOwned`): it exited, on that stop's signal. */
   stopped?: "owner";
+  /** The file its output is in, on the computer that ran it, when its client named one. */
+  output?: JobOutput;
+  /**
+   * How a Claude client's background task that ran to its end came out, in
+   * its client's words: the client gives no exit code, so `exitCode` is 0
+   * or 1 for a home that does not read this. `tail` is what it answered.
+   */
+  outcome?: "completed" | "failed";
+  /** With `interrupted`: its client went without saying how it ended, so it may have finished. */
+  unseen?: true;
+  /** With `interrupted`: Infinitary's pause for an update stopped it, before anything quit. */
+  paused?: true;
 };
+
+/** A background job's output file; `transcript` when it is a subagent's whole transcript. */
+export type JobOutput = { path: string; transcript?: true };
 
 /**
  * A job's id as `run` makes it: eight lowercase hexadecimal characters,
@@ -413,9 +428,19 @@ export class JobManager {
         // Only a job has a row. The quit's kill leaves it for the next boot
         // to name, and so does an exit, for its hearer to let go once its
         // owner heard it; a job that finished on its own before the quit's
-        // kill landed is no news, and leaves none.
+        // kill landed leaves its real exit in the mark's place.
         if (becameJob && job.stoppedBy === "quit" && signal === null)
-          this.rows?.forget(id, input.ownerId);
+          this.rows?.keep({
+            id,
+            ownerId: input.ownerId,
+            command: input.command,
+            startedAt,
+            exit: {
+              exitCode: code,
+              durationMs: this.now() - startedAt,
+              tail: renderOutput(job.output),
+            },
+          });
         if (!becameJob) {
           resolve({ kind: "done", exitCode: code, output: renderOutput(job.output) });
           return;
@@ -691,14 +716,20 @@ export class JobManager {
 
   /**
    * App quit: everything dies, and each row is marked once its kill is sent,
-   * so the next boot names the jobs the quit stopped. The mark comes after
-   * the kill: a row a crash leaves unmarked only ever says less.
+   * with the output so far, so the next boot names the jobs the quit stopped
+   * and what they had written. The mark comes after the kill: a row a crash
+   * leaves unmarked only ever says less.
    */
   disposeAll(): void {
     for (const job of this.jobs.values()) {
       job.stoppedBy = "quit";
       killGroup(job, "SIGKILL");
-      this.rows?.markStopped(job.id, job.ownerId, this.now());
+      const at = this.now();
+      this.rows?.markStopped(job.id, job.ownerId, at, {
+        exitCode: null,
+        durationMs: at - job.startedAt,
+        tail: renderOutput(job.output),
+      });
     }
   }
 }
@@ -796,6 +827,10 @@ export function jobExitWake(exit: JobExit, to: WakeLane): TypedWake {
       ...(exit.tail ? { tail: capWithOverflow(exit.tail, "job-exit-tail", { keep: "tail" }) } : {}),
       ...(exit.interrupted ? { interrupted: exit.interrupted } : {}),
       ...(exit.stopped ? { stopped: exit.stopped } : {}),
+      ...(exit.output ? { output: exit.output } : {}),
+      ...(exit.outcome ? { outcome: exit.outcome } : {}),
+      ...(exit.unseen ? { unseen: exit.unseen } : {}),
+      ...(exit.paused ? { paused: exit.paused } : {}),
     },
   };
 }

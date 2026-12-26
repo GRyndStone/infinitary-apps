@@ -341,11 +341,18 @@ export class SessionHost {
       // killed them, for the next start to tell.
       this.jobEnds.clientStopping(held.task);
       if (held.session) sessions.push(held.session);
+      // Its follower is gone: how each task really ended is still heard until the client is.
+      if (this.jobEnds.clientEnding(held.task))
+        held.session?.subscribe((event) => {
+          if (event.type === "background_work_changed")
+            this.jobEnds.clientNamed(held.task, event.tasks);
+        });
       held.session = null;
       this.outbox.writeOut(held);
     }
     for (const session of sessions) session.dispose();
     await Promise.all(sessions.map((session) => session.closed().catch(() => undefined)));
+    this.jobEnds.close();
     // Every event recorded is on disk before the stop ends.
     await this.options.tasks.closeOutboxes();
     this.stopHearingOutboxes();

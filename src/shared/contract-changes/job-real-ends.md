@@ -1,0 +1,3 @@
+A computer that runs work says how a background job really ended there and where its output is.
+`inf:work:job-exit` takes four new optional fields: `output`, the file on that computer the job's output is in, with `transcript` when it is a subagent's transcript; `outcome`, `completed` or `failed`, for a Claude client's background task that ran to its end, whose answer is then the `tail`; `unseen`, for a job whose end nobody saw; and `paused`, for one that computer's pause for an update stopped.
+A computer sends them only to a home that lists this change; an older home hears the same end without them, a task that ran to its end as an exit 0 or 1.

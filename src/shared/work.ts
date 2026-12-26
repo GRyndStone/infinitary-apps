@@ -817,6 +817,14 @@ export const workRequests = {
         interrupted: z.enum(["quit", "crash", "client"]).optional(),
         /** Its crewmate stopped it by its id (`job-stopped-by-owner.md`). */
         stopped: z.literal("owner").optional(),
+        /** The file on that computer its output is in, a subagent's its transcript (`job-real-ends.md`, as the rest). */
+        output: z.object({ path: z.string(), transcript: z.literal(true).optional() }).optional(),
+        /** A Claude client's task that ran to its end, in the client's words; `tail` is what it answered. */
+        outcome: z.enum(["completed", "failed"]).optional(),
+        /** With `interrupted`: nobody saw how it ended, so it may have finished. */
+        unseen: z.literal(true).optional(),
+        /** With `interrupted`: that computer's pause for an update stopped it. */
+        paused: z.literal(true).optional(),
       }),
     }),
     response: doneSchema,
