@@ -362,6 +362,7 @@ export class CheckChangeTool {
             repo.path,
             approval.head,
             conflictRepair.newBase,
+            this.options.repos,
           ),
           ...(tip ? { workBranch: tip } : {}),
         }).catch(() => undefined);
@@ -418,6 +419,7 @@ export class CheckChangeTool {
               dir,
               approvedHead,
               conflictRepair.newBase,
+              this.options.repos,
             )
           : [];
       const workBranch =
