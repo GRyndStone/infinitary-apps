@@ -34,8 +34,9 @@ export function secretsReadError(
   const { there, kind } = options;
   const text = messageOf(caught).trim();
   const loadOrSave = () => (kind === "read" ? m.settingsSaveLoadFailed() : m.settingsSaveFailed());
-  if (isSchemaError(caught, text) || VERSION_REFUSAL.test(text))
+  if (VERSION_REFUSAL.test(text))
     return there !== null ? m.viewPillNewer({ name: there }) : loadOrSave();
+  if (isSchemaError(caught, text)) return loadOrSave();
   if (OUT_OF_REACH.test(text))
     return there !== null ? m.viewOwnListOutOfReach({ mac: there }) : loadOrSave();
   if (CHANNEL_REFUSAL.test(text)) return text;

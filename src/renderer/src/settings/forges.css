@@ -80,7 +80,9 @@
 }
 
 .fm-forges-state[data-tone="warn"] {
-  color: var(--warn);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  color: var(--fg-1);
 }
 
 .fm-forges-action,

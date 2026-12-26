@@ -19,8 +19,32 @@ const GOOGLE_BASE: IntegrationView = {
   ],
 };
 
+const GITHUB_UNAVAILABLE: IntegrationView = {
+  id: "github",
+  kind: "github",
+  name: "GitHub",
+  account: "octo",
+  health: "unavailable",
+  paused: false,
+  actions: [
+    { name: "read_pr", label: "Read pull requests", effect: "reads", enabled: true, rule: "allow" },
+  ],
+};
+
+const MCP_UNAVAILABLE: IntegrationView = {
+  id: "mcp-linear",
+  kind: "mcp",
+  name: "Linear",
+  account: null,
+  health: "unavailable",
+  paused: false,
+  actions: [
+    { name: "list_issues", label: "List issues", effect: "reads", enabled: true, rule: "allow" },
+  ],
+};
+
 describe("Google row states in Settings -> Integrations", () => {
-  it("surfaces unavailable as a warning problem instead of a green signed-in badge while preserving forgeRowView", () => {
+  it("reports Secrets causes or neutral unavailable copy on unavailable Google rows while leaving non-Google and MCP rows unchanged", () => {
     expect(forgeRowView({ name: "GitHub", state: "ok" })).toEqual({
       tone: "ok",
       label: m.settingsForgeSignedIn(),
@@ -31,20 +55,58 @@ describe("Google row states in Settings -> Integrations", () => {
       label: m.settingsForgeSignedInUnreachable({ host: "GitHub" }),
       reauth: false,
     });
-    expect(forgeRowProblem({ name: "Google", state: "unavailable" })).toEqual({
-      tone: "warn",
-      text: m.settingsForgeUnreachable({ host: "Google" }),
-    });
-    expect(forgeRowProblem({ name: "Google", state: "ok" })).toBeNull();
+    expect(forgeRowProblem({ state: "unavailable" })).toBeNull();
+    expect(forgeRowProblem({ state: "ok" })).toBeNull();
 
-    const unavailable = integrationRowView({ ...GOOGLE_BASE, health: "unavailable" });
-    expect(unavailable.tone).toBe("warn");
-    expect(unavailable.unavailable).toBe(true);
-    expect(unavailable.reauth).toBe(false);
-    expect(unavailable.problem).toEqual({
+    // Locked Secrets: never misreport as "Could not reach Google".
+    const locked = integrationRowView(
+      { ...GOOGLE_BASE, health: "unavailable" },
+      undefined,
+      "locked",
+    );
+    expect(locked.tone).toBe("warn");
+    expect(locked.unavailable).toBe(true);
+    expect(locked.reauth).toBe(false);
+    expect(locked.problem).toEqual({ tone: "warn", text: m.integrationsMcpKeyLocked() });
+
+    // Uninitialized / unavailable / unreadable Secrets: point to Secrets instead of network failure.
+    for (const state of [
+      "uninitialized",
+      "unavailable",
+      "lost",
+      "tampered",
+      "not-enabled",
+      "unreadable",
+    ] as const) {
+      const view = integrationRowView({ ...GOOGLE_BASE, health: "unavailable" }, undefined, state);
+      expect(view.problem).toEqual({ tone: "warn", text: m.integrationsMcpKeyUnreadable() });
+    }
+
+    // Secrets is confirmed open: Google itself was unreachable.
+    const unreachable = integrationRowView(
+      { ...GOOGLE_BASE, health: "unavailable" },
+      undefined,
+      "available",
+    );
+    expect(unreachable.problem).toEqual({
       tone: "warn",
       text: m.settingsForgeUnreachable({ host: "Google" }),
     });
+
+    // Secrets state not yet read: neutral unavailable wording, never blames Google network reachability.
+    const neutral = integrationRowView({ ...GOOGLE_BASE, health: "unavailable" });
+    expect(neutral.problem).toEqual({ tone: "warn", text: m.settingsUsageNotAvailable() });
+
+    // Non-Google sign-in and MCP rows preserve pre-existing behavior with no Google inline recovery flag.
+    const github = integrationRowView(GITHUB_UNAVAILABLE);
+    expect(github.tone).toBe("ring");
+    expect(github.unavailable).toBe(false);
+    expect(github.problem).toBeNull();
+
+    const mcp = integrationRowView(MCP_UNAVAILABLE);
+    expect(mcp.tone).toBe("danger");
+    expect(mcp.unavailable).toBe(false);
+    expect(mcp.problem).toEqual({ tone: "danger", text: m.settingsIntegrationsUnreachable() });
 
     const ok = integrationRowView(GOOGLE_BASE);
     expect(ok.tone).toBe("ok");
