@@ -51,7 +51,9 @@ import { keptOutputs, keptTaskFolders, savedOutputs } from "./taskWordFiles";
  * (`OutsideReads`). This pass puts a short note where those words were, in
  * the files that conversation is saved in - the session the app keeps, its
  * copy of a Claude session, and the Claude client's own transcript with the
- * outputs it saved beside it - and in the rules' runs that carried them.
+ * outputs it saved beside it - in the outputs saved apart from it
+ * (`taskWordFiles.ts`, and `OverflowWords` for the first mate's `overflow/`
+ * folder), and in the rules' runs that carried them.
  * The Antigravity program's own store of a conversation goes whole instead,
  * and that conversation starts over at its next turn (`storeDue`).
  * Every other file and every other line stays; the captain's D2 keeps sessions,
