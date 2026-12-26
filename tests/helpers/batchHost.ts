@@ -51,6 +51,8 @@ export class BatchHostForge extends FakeForge {
   batchHead = "";
   /** The default branch's newest commit. */
   mainHead = BATCH_BASE;
+  /** Other tasks' pushed branches, by name, each at its newest commit. */
+  readonly branchTips = new Map<string, string>();
   /** The host's words for failing each merge with a passing error, such as its server error. */
   mergeFails?: string;
   readonly attachments = {
@@ -82,6 +84,8 @@ export class BatchHostForge extends FakeForge {
   async branchHead(branch: string): Promise<string> {
     this.calls.push(`branchHead ${branch}`);
     if (branch === "main") return this.mainHead;
+    const tip = this.branchTips.get(branch);
+    if (tip) return tip;
     if (!this.pushed) throw new ForgeBranchMissing("GitHub");
     return this.pushed;
   }
