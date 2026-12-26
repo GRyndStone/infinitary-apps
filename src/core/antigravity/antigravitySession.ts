@@ -58,7 +58,7 @@ import {
   linkAgyOwnSignIn,
   unlinkAntigravityToken,
 } from "./antigravityFolder";
-import { antigravityCrewHome } from "./antigravityHomes";
+import { antigravityCrewHome, checkpointAntigravityWals } from "./antigravityHomes";
 import { antigravityInstructionsText } from "./antigravityInstructions";
 import { currentModelOf, promptBlocks, updatedModelChoice } from "./antigravityPrompts";
 import { AntigravityRecord } from "./antigravityRecord";
@@ -327,6 +327,8 @@ export class AntigravitySession implements ModelSession {
   private readonly own: ReadonlySet<string>;
   /** The field descriptions the served schemas leave out, carried by the instructions. */
   private readonly fieldGuide: string;
+  /** The task's `crewHome` once an `agy` process started there, so detach/dispose await its WAL checkpoint. */
+  private lastCrewHome: string | undefined;
   private readonly retirement: { promise: Promise<void>; resolve: () => void };
   /** The shell commands the program runs for the agent, for the audit stream alone. */
   private readonly shells: ShellCalls;
@@ -499,6 +501,7 @@ export class AntigravitySession implements ModelSession {
     const live = this.live;
     this.live = undefined;
     await live?.acp.close();
+    if (this.lastCrewHome) await checkpointsByHome.get(this.lastCrewHome);
   }
 
   dispose(): void {
@@ -513,6 +516,7 @@ export class AntigravitySession implements ModelSession {
     void (async () => {
       await this.attaching?.catch(() => undefined);
       await Promise.all([live?.acp.close(), this.live?.acp.close(), this.toolServer.stop()]);
+      if (this.lastCrewHome) await checkpointsByHome.get(this.lastCrewHome);
       this.retirement.resolve();
     })();
   }
@@ -542,9 +546,10 @@ export class AntigravitySession implements ModelSession {
     let launch = found;
     let launchEnv = env;
     let ownSignInLink: string | undefined;
+    let crewHome: string;
     if (accountGeminiDir) {
       if (!hasAntigravityTokenFile(accountGeminiDir)) throw signedOut();
-      const crewHome = await this.crewHome();
+      crewHome = await this.crewHome();
       const built = buildAgyFolderLaunch({
         kind: "crewmate",
         baseArgs: found.args,
@@ -556,7 +561,7 @@ export class AntigravitySession implements ModelSession {
       launch = { command: found.command, args: built.args };
       launchEnv = built.env;
     } else {
-      const crewHome = await this.crewHome();
+      crewHome = await this.crewHome();
       // On agy's own sign-in: a link to an account folder from before, or a
       // token agy's fallback wrote into the task's folder, goes first.
       if (keepsOneAccount(ANTIGRAVITY_PROVIDER_ID)) {
@@ -565,6 +570,10 @@ export class AntigravitySession implements ModelSession {
       } else unlinkAntigravityToken(crewHome);
       launch = { ...found, args: [...found.args, "--gemini-dir", crewHome] };
     }
+    // Wait for any prior exit's WAL checkpoint in this folder before spawning a new `agy`.
+    while (checkpointsByHome.has(crewHome)) await checkpointsByHome.get(crewHome);
+    this.lastCrewHome = crewHome;
+    programsInCrewHome.set(crewHome, (programsInCrewHome.get(crewHome) ?? 0) + 1);
     if (ownSignInLink)
       programsOnLink.set(ownSignInLink, (programsOnLink.get(ownSignInLink) ?? 0) + 1);
     let acp: AcpConnection;
@@ -584,6 +593,7 @@ export class AntigravitySession implements ModelSession {
         (method, params) => this.answerRequest(method, params),
       );
     } catch (caught) {
+      releaseCrewHome(crewHome, false);
       if (ownSignInLink) releaseLink(ownSignInLink);
       throw caught;
     }
@@ -597,6 +607,7 @@ export class AntigravitySession implements ModelSession {
       releaseRoot?.();
       this.onExit(acp);
       if (ownSignInLink) releaseLink(ownSignInLink);
+      releaseCrewHome(crewHome, true);
     });
     this.startup = { acp, models: new Map(), levels: new Map() };
     try {
@@ -1360,6 +1371,37 @@ function releaseLink(folder: string): void {
   }
   programsOnLink.delete(folder);
   dropAgyOwnSignInLink(folder);
+}
+
+/**
+ * Active `agy` processes per task `crewHome`, and any WAL checkpoint running
+ * after the last one exited. Renewal can overlap two processes in the same
+ * folder, so checkpointing runs only when the count hits zero.
+ */
+const programsInCrewHome = new Map<string, number>();
+const checkpointsByHome = new Map<string, Promise<void>>();
+
+function releaseCrewHome(folder: string, checkpoint: boolean): void {
+  const left = (programsInCrewHome.get(folder) ?? 1) - 1;
+  if (left > 0) {
+    programsInCrewHome.set(folder, left);
+    return;
+  }
+  programsInCrewHome.delete(folder);
+  if (!checkpoint) return;
+  const previous = checkpointsByHome.get(folder);
+  const run = (previous ?? Promise.resolve())
+    .then(() => {
+      if ((programsInCrewHome.get(folder) ?? 0) > 0) return;
+      return checkpointAntigravityWals(folder).then(
+        () => undefined,
+        () => undefined,
+      );
+    })
+    .finally(() => {
+      if (checkpointsByHome.get(folder) === run) checkpointsByHome.delete(folder);
+    });
+  checkpointsByHome.set(folder, run);
 }
 
 function signedOut(): AntigravityRefusal {

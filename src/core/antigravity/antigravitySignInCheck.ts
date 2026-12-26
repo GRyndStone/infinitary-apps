@@ -14,6 +14,7 @@ import {
   hasAntigravityTokenFile,
   linkAgyOwnSignIn,
 } from "./antigravityFolder";
+import { checkpointAntigravityWals } from "./antigravityHomes";
 
 /**
  * Whether the installed Antigravity is already signed in, asked of the
@@ -144,7 +145,9 @@ export async function checkSignIn(options: SignInCheckOptions): Promise<SignInCh
     options.signal?.removeEventListener("abort", stop);
     await acp.close(500);
     if (options.agyOwnSignIn && !options.ownFolder) dropAgyOwnSignInLink(folder);
-    if (!options.keepFolder) {
+    if (options.keepFolder) {
+      await checkpointAntigravityWals(folder);
+    } else {
       // Only the program's answer decides. A folder something still holds,
       // such as a helper the stopped program started or, on Windows, a
       // process working in it, stays for the next check to reuse.

@@ -15,6 +15,7 @@ import type { CrewApproval } from "@shared/approvalMode";
 import type { CutOff } from "@shared/authFailure";
 import { PolicyLocked } from "@shared/managedPolicy";
 import { runAntigravityMultiAccount } from "@shared/providers";
+import Database from "better-sqlite3";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgyScenario } from "../../../tests/helpers/agyStandIn";
@@ -1174,6 +1175,47 @@ describe("an Antigravity crewmate", () => {
     await expect(
       run.factory.open({ ...run.spec, binding: { backend: "claude", accountId: "a" } }),
     ).rejects.toThrow("cannot open a claude session");
+  });
+
+  it("checkpoints Antigravity WALs only after the last session sharing a crew home exits", async () => {
+    const run = setUp({ turns: [[{ say: "Done." }, { usage: {} }]] });
+    const first = await run.start();
+    const second = await run.start();
+
+    const convDir = join(run.recordDir, "antigravity", "antigravity-cli", "conversations");
+    mkdirSync(convDir, { recursive: true });
+    const dbPath = join(convDir, "shared.db");
+    const db = new Database(dbPath);
+    db.pragma("journal_mode = WAL");
+    db.pragma("wal_autocheckpoint = 0");
+    db.exec("CREATE TABLE turns (id INTEGER PRIMARY KEY, text TEXT)");
+    db.prepare("INSERT INTO turns (id, text) VALUES (?, ?)").run(1, "hello".repeat(300));
+    const reader = new Database(dbPath, { readonly: true });
+    reader.exec("BEGIN");
+    reader.prepare("SELECT COUNT(*) FROM turns").get();
+    db.close();
+    reader.exec("ROLLBACK");
+    reader.close();
+    expect(statSync(`${dbPath}-wal`).size).toBeGreaterThan(0);
+
+    // While the second session still runs in the same crewHome, closing the first leaves the WAL alone.
+    first.dispose();
+    await first.closed();
+    expect(existsSync(`${dbPath}-wal`)).toBe(true);
+    expect(statSync(`${dbPath}-wal`).size).toBeGreaterThan(0);
+
+    // Once the last session exits, its WAL is folded and truncated before closed() resolves.
+    second.dispose();
+    await second.closed();
+    expect(existsSync(`${dbPath}-wal`) ? statSync(`${dbPath}-wal`).size : 0).toBe(0);
+    const verify = new Database(dbPath, { readonly: true });
+    try {
+      expect(verify.prepare("SELECT id, text FROM turns").all()).toEqual([
+        { id: 1, text: "hello".repeat(300) },
+      ]);
+    } finally {
+      verify.close();
+    }
   });
 });
 
