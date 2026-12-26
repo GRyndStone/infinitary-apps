@@ -116,7 +116,11 @@ test("the first mate's nine calls wait on one card that keeps its reader's place
   test.setTimeout(240_000);
   const desk = clubDesk({ refuses: CLUB_DESK_REFUSES });
   const seen: ClubDeskSeen = { wakes: [] };
-  launched = await launchApp({ withMockProvider: true, scenarios: [clubDeskFirstmate(seen)] });
+  launched = await launchApp({
+    deviceScaleFactor: 2,
+    withMockProvider: true,
+    scenarios: [clubDeskFirstmate(seen)],
+  });
   const { app, page } = launched;
   await resizeWindow(app, page, { width: 1280, height: 860 });
   await addDesk(page, desk.runs);
