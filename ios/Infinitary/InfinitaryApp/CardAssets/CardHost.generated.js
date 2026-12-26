@@ -146508,7 +146508,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       case "cs":
         return `${status} ${age}.`;
       case "de":
-        return `${status} ${age}.`;
+        return `${status} (${age}).`;
       case "es":
         return `${status} ${age}.`;
       case "fr":
@@ -146581,7 +146581,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       case "cs":
         return `${note}, uzavřeno ${age}.`;
       case "de":
-        return `${note}, geschlossen ${age}.`;
+        return `${note}, ${age} geschlossen.`;
       case "es":
         return `${note}; cerrada ${age}.`;
       case "fr":
@@ -146653,7 +146653,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       case "cs":
         return `Sloučeno ${age}.`;
       case "de":
-        return `Zusammengeführt ${age}.`;
+        return `Zusammengeführt (${age}).`;
       case "es":
         return `Fusionada ${age}.`;
       case "fr":
