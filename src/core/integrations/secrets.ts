@@ -46,9 +46,15 @@ export interface IntegrationKeys {
   registerPlace?(place: KeyPlace): void;
   /**
    * One use through a registered broker, awaited to its end, with the
-   * broker's private result, or why it was unavailable.
+   * broker's private result, why it was unavailable, and any vault references
+   * confirmed absent while custody was open.
    */
-  use(input: BrokeredUse): Promise<{ state: UseState; result?: unknown; why?: KeyUnavailable }>;
+  use(input: BrokeredUse): Promise<{
+    state: UseState;
+    result?: unknown;
+    why?: KeyUnavailable;
+    missing?: readonly string[];
+  }>;
 }
 
 /** The words a key is replaced with wherever it might leave. */

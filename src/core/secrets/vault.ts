@@ -101,6 +101,15 @@ export function validRef(ref: unknown): ref is string {
 }
 
 /**
+ * The state of one vault file when inspected on open custody: intact entry,
+ * absent on disk (`ENOENT` only), or unreadable/corrupt (`failed read is not absence`).
+ */
+export type VaultEntryState =
+  | { kind: "entry"; entry: VaultEntry }
+  | { kind: "missing" }
+  | { kind: "unreadable" };
+
+/**
  * Sealed values on disk (docs/secrets.md, "The vault"). Each value is
  * AES-256-GCM under the root's value key, bound to its own metadata, and each
  * record's metadata carries its own check so a relabelled or re-versioned file
@@ -154,6 +163,25 @@ export class SecretVault {
     if (!validRef(ref)) return undefined;
     const stored = await this.read(this.path(ref));
     return stored ? metadata(stored) : undefined;
+  }
+
+  /**
+   * Distinguishes a missing vault entry (`ENOENT`) from a corrupt or unreadable
+   * file so callers never mistake a damaged/unreadable store for absence.
+   */
+  async entryState(ref: string): Promise<VaultEntryState> {
+    if (!validRef(ref)) return { kind: "unreadable" };
+    const path = this.path(ref);
+    let raw: string;
+    try {
+      raw = await readFile(path, "utf8");
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? { kind: "missing" }
+        : { kind: "unreadable" };
+    }
+    const stored = this.parseStored(raw, path);
+    return stored ? { kind: "entry", entry: metadata(stored) } : { kind: "unreadable" };
   }
 
   /** Add or replace a value: trusted secure entry only, never an agent operation. */
@@ -230,9 +258,19 @@ export class SecretVault {
   }
 
   private async read(path: string): Promise<Stored | undefined> {
+    let raw: string;
+    try {
+      raw = await readFile(path, "utf8");
+    } catch {
+      return undefined;
+    }
+    return this.parseStored(raw, path);
+  }
+
+  private parseStored(raw: string, path: string): Stored | undefined {
     let parsed: Stored;
     try {
-      parsed = JSON.parse(await readFile(path, "utf8")) as Stored;
+      parsed = JSON.parse(raw) as Stored;
     } catch {
       return undefined;
     }

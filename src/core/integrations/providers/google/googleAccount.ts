@@ -160,6 +160,8 @@ export type GoogleShared = {
   ) => boolean;
   /** Whether an account other than `except` keeps its client's secret under this Secrets reference. */
   secretKept: (ref: string, except: GoogleAccount) => boolean;
+  /** Removes an orphaned `google-client.json` across every account referencing `own` when its vault secret is missing. */
+  clearMissingClient: (own: GoogleClientRecord) => void;
 };
 
 /** The person's own Desktop app client, as they give it: its id and its secret. */
@@ -316,6 +318,15 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         input: { ref },
       });
       if (used.state === "unavailable") {
+        if (used.missing?.length) {
+          if (renewingAs.own && used.missing.includes(renewingAs.own.secret)) {
+            shared.clearMissingClient(renewingAs.own);
+            setHealth("needs_reauth");
+            throw new Error(m.integrationsGoogleSetUpFirst());
+          }
+          setHealth("needs_reauth");
+          throw new Error(SIGN_IN_AGAIN);
+        }
         setHealth("unavailable");
         throw new Error(options.keys.shown() ? SECRETS_LOCKED : NO_SECRETS);
       }
@@ -570,7 +581,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
   };
   const probe = async (only?: readonly GoogleService[]) => {
     const reached = hasDrive(store.read()) ? GOOGLE_MCP_SERVICES : (["gmail", "calendar"] as const);
-    await Promise.allSettled(
+    return Promise.allSettled(
       reached
         .filter((service) => !only || only.includes(service))
         .map((service) => probes[service]()),
@@ -966,8 +977,8 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       return {
         id: place.id,
         account: record.account,
-        // A sign-in made with Infinitary's retired client has nothing to renew it.
-        health: !record.client && !runClient ? "needs_reauth" : record.health,
+        // A sign-in whose client is gone (retired or removed) cannot renew until set up again.
+        health: !renewingClient(record) ? "needs_reauth" : record.health,
         ...(everyServiceBlocked(record) ? { blocked: true as const } : {}),
         actions: actionsOf(record),
         events: eventsOf(record),
@@ -1007,7 +1018,20 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       agentRefused = undefined;
       stopFollowUps();
       // The health and refusals it finds are kept; the row shows them.
-      await probe();
+      const results = await probe();
+      const rejected = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      const health = store.read()?.health;
+      if (
+        rejected.length > 0 &&
+        rejected.length === results.length &&
+        !clients.read()?.refused &&
+        (refusals.size === 0 || health !== "ok")
+      ) {
+        options.changed();
+        throw rejected[0] instanceof Error ? rejected[0] : new Error(String(rejected[0]));
+      }
       followUp();
     },
     remove: async () => {

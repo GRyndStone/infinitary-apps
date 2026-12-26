@@ -130,7 +130,7 @@ export class SecretAppServices {
    */
   async use(
     input: BrokeredUse,
-  ): Promise<{ state: UseState; result?: unknown; why?: KeyUnavailable }> {
+  ): Promise<{ state: UseState; result?: unknown; why?: KeyUnavailable; missing?: readonly string[] }> {
     let resolve: (receipt: UseReceipt) => void = () => {};
     const ended = new Promise<UseReceipt>((done) => {
       resolve = done;
@@ -164,8 +164,14 @@ export class SecretAppServices {
     }
     // Always allow sets its secrets once the use has begun: the consumer's next use waits for that save.
     await this.host.deciding.get(`use-${final.request}`);
-    if (final.state === "unavailable")
-      return { state: final.state, why: await whyOf(owner, owner.requests.gone(final.request)) };
+    if (final.state === "unavailable") {
+      const missing = owner.requests.missingSecrets(final.request);
+      return {
+        state: final.state,
+        why: await whyOf(owner, owner.requests.gone(final.request)),
+        ...(missing ? { missing } : {}),
+      };
+    }
     if (final.state !== "completed") return { state: final.state };
     return { state: "completed", result: owner.protected.takeBrokerResult(final.request) };
   }

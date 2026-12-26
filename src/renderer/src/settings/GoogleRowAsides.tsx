@@ -23,6 +23,10 @@ export const FIRST_GOOGLE = "google";
 export const needsSetup = (client: IntegrationClientView | undefined) =>
   client !== undefined && ((!client.kept && !client.runClient) || client.refused !== undefined);
 
+/** Whether an existing Google row needs client setup before signing in again. */
+export const googleRowNeedsSetup = (integration: Pick<IntegrationView, "kind" | "client">) =>
+  integration.kind === "google" && needsSetup(integration.client);
+
 /** The confirm a Google row's remove waits for while another Google row stands. */
 export function GoogleRemoveConfirm({
   integration,

@@ -278,7 +278,7 @@ export function googleClientState(
       detail: m.integrationsGoogleStoppedDetail(),
       next: "set-up-again",
     };
-  if (health === "needs_reauth") return undefined;
+  if (health === "needs_reauth" || health === "unavailable") return undefined;
   // Google refused the sign-in's calls though the sign-in stands (docs/integrations.md, "Google").
   if (client.mcp?.refused === "agent")
     return {

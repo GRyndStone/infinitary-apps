@@ -113,19 +113,6 @@ export class BrokeredUses {
     if (!prepared) return undefined;
     const facts = structuredClone(prepared.facts);
     const refs = [...new Set(Object.values(facts.secrets))].sort();
-    // Read before the records, so a write to one of them from here on ends this use; another secret's write leaves it.
-    const written = this.host.writes(refs);
-    const entries: VaultEntry[] = [];
-    for (const ref of refs) {
-      const entry = await ready.vault.entry(ref);
-      // A registered app service may use hidden credentials; registration alone is not approval.
-      // A hand-over copies only a secret the crew's catalog lists.
-      if (!entry || (adapter.handsOver && !entry.discoverable)) {
-        await prepared.dispose?.();
-        return { gone: true };
-      }
-      entries.push(entry);
-    }
     if (
       facts.broker !== adapter.id ||
       refs.length === 0 ||
@@ -133,6 +120,33 @@ export class BrokeredUses {
     ) {
       await prepared.dispose?.();
       return undefined;
+    }
+    // Read before the records, so a write to one of them from here on ends this use; another secret's write leaves it.
+    const written = this.host.writes(refs);
+    const entries: VaultEntry[] = [];
+    const missing: string[] = [];
+    for (const ref of refs) {
+      const state = await ready.vault.entryState(ref);
+      // A registered app service may use hidden credentials; registration alone is not approval.
+      // Any corrupt or unreadable entry stays opaque `unavailable`, never `gone` or `missing`.
+      if (state.kind === "unreadable") {
+        await prepared.dispose?.();
+        return undefined;
+      }
+      if (state.kind === "missing") {
+        missing.push(ref);
+        continue;
+      }
+      // A hand-over copies only a secret the crew's catalog lists.
+      if (adapter.handsOver && !state.entry.discoverable) {
+        await prepared.dispose?.();
+        return { gone: true };
+      }
+      entries.push(state.entry);
+    }
+    if (missing.length > 0) {
+      await prepared.dispose?.();
+      return { gone: true, missing };
     }
     const authority = ready.authority.authority;
     const operation = sha256(canonical({ kind: "broker", facts }));
