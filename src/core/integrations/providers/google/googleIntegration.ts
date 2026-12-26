@@ -366,8 +366,8 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
           },
           { reportMissing: true },
         );
-        if (used.state === "unavailable") {
-          if (used.missing?.includes(own.secret)) {
+        if (used.state === "unavailable" || used.state === "invalidated") {
+          if (used.state === "unavailable" && used.missing?.includes(own.secret)) {
             shared.clearMissingClient(own);
             throw new Error(m.integrationsGoogleSetUpFirst());
           }

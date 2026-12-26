@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as m from "@shared/i18n/messages.generated";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
@@ -13,7 +13,7 @@ import { googleWorld, probeArrived } from "../../../../../tests/helpers/googleWo
 import { allowIntegrationReads } from "../../../../../tests/helpers/integrationApprovals";
 import { sha256 } from "../../../secrets/custody";
 import { GOOGLE_SCOPES } from "./client";
-import { SECRETS_LOCKED, SIGN_IN_AGAIN } from "./googleAccount";
+import { GOOGLE_BROKER, SECRETS_LOCKED, SIGN_IN_AGAIN } from "./googleAccount";
 import { GoogleClientStore, GoogleSignInStore } from "./store";
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -30,7 +30,7 @@ const DESKTOP_FILE = JSON.stringify({
 });
 
 type CustodyMode = "open" | "locked" | "uninitialized" | "unavailable";
-type FileMode = "present" | "missing" | "corrupt";
+type FileMode = "present" | "missing" | "corrupt-json" | "corrupt-sealed";
 
 function vaultValuePath(secretsDir: string, ref: string): string {
   return join(secretsDir, "values", `${sha256(ref).slice(0, 32)}.json`);
@@ -38,20 +38,40 @@ function vaultValuePath(secretsDir: string, ref: string): string {
 
 function mutateVaultEntry(secretsDir: string, ref: string, mode: FileMode): void {
   const path = vaultValuePath(secretsDir, ref);
-  if (mode === "missing") rmSync(path, { force: true });
-  else if (mode === "corrupt") writeFileSync(path, "{corrupt-vault-entry", { mode: 0o600 });
+  if (mode === "missing") {
+    rmSync(path, { force: true });
+    return;
+  }
+  if (mode === "corrupt-json") {
+    writeFileSync(path, "{corrupt-vault-entry", { mode: 0o600 });
+    return;
+  }
+  if (mode === "corrupt-sealed") {
+    // Keep entry metadata and metadata MAC intact while tampering with the AES-256-GCM sealed payload.
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as {
+      entry: unknown;
+      mac: string;
+      sealed: string;
+    };
+    const raw = Buffer.from(parsed.sealed, "base64");
+    raw[raw.length - 1] = (raw[raw.length - 1] ?? 0) ^ 0xff;
+    parsed.sealed = raw.toString("base64");
+    writeFileSync(path, JSON.stringify(parsed), { mode: 0o600 });
+  }
 }
 
-describe("Google missing hidden vault entries vs locked/uninitialized Secrets (bounded check)", () => {
+describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Secrets (bounded check)", () => {
   // Formal rule: For every combination of Secrets custody state (open, locked, uninitialized,
-  // unavailable), google-client vault state (present, missing, corrupt), and google-sign-in
-  // vault state (present, missing, corrupt), renew() clears orphaned google-client.json and
-  // transitions to needs_reauth if and only if custody is open and the referenced vault entry
-  // is truly absent (ENOENT) with no referenced entry corrupt; locked/uninitialized/unavailable
-  // custody or any corrupt entry preserves google-client.json and reports SECRETS_LOCKED.
-  it("bounded check: renew() across all 36 (4 custody x 3 client x 3 sign-in) states", async () => {
+  // unavailable), google-client vault state (present, missing, corrupt-json, corrupt-sealed), and
+  // google-sign-in vault state (present, missing, corrupt-json, corrupt-sealed), renew() clears
+  // orphaned google-client.json and transitions to needs_reauth if and only if custody is open and
+  // the referenced vault entry is truly absent (ENOENT) while every other required entry passes
+  // both metadata MAC and AES-256-GCM sealed decryption; locked/uninitialized/unavailable custody
+  // or any corrupt entry (JSON or sealed ciphertext, in either direction) preserves
+  // google-client.json and reports SECRETS_LOCKED. Missing references never leak into SecretsView.
+  it("bounded check: renew() across all 64 (4 custody x 4 client x 4 sign-in) states", async () => {
     const custodyModes: readonly CustodyMode[] = ["open", "locked", "uninitialized", "unavailable"];
-    const fileModes: readonly FileMode[] = ["present", "missing", "corrupt"];
+    const fileModes: readonly FileMode[] = ["present", "missing", "corrupt-json", "corrupt-sealed"];
     const failures: string[] = [];
 
     for (const custodyMode of custodyModes) {
@@ -80,6 +100,8 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
             false,
           );
           try {
+            let clientRef = "google-client";
+            let signInRef = "google-sign-in";
             if (uninitialized) {
               allowIntegrationReads(world.integrations);
             } else {
@@ -96,8 +118,10 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
                 );
                 continue;
               }
-              mutateVaultEntry(world.keys.dir, clientRecord.secret, clientMode);
-              mutateVaultEntry(world.keys.dir, signInRecord.key, signInMode);
+              clientRef = clientRecord.secret;
+              signInRef = signInRecord.key;
+              mutateVaultEntry(world.keys.dir, clientRef, clientMode);
+              mutateVaultEntry(world.keys.dir, signInRef, signInMode);
 
               if (custodyMode === "locked") world.keys.custody.state = "locked";
               else if (custodyMode === "unavailable") world.keys.custody.state = "unavailable";
@@ -113,16 +137,32 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
             const remainingClient = new GoogleClientStore(world.dir).read();
             const health = world.integrations.view().integrations[0]?.health;
             const label = `${custodyMode}/${clientMode}/${signInMode}`;
-            // CWE-200 & strict schema regression: missing refs must never leak onto SecretsView.uses.
-            const parsedView = secretsViewSchema.safeParse(await world.keys.keys.view());
+            // CWE-200 & strict schema regression: missing refs must never leak onto SecretsView.
+            const rawView = await world.keys.keys.view();
+            const parsedView = secretsViewSchema.safeParse(rawView);
             if (!parsedView.success) {
               failures.push(
                 `${label}: SecretsView failed strict parse: ${parsedView.error.message}`,
               );
+            } else {
+              const serializedView = JSON.stringify(parsedView.data);
+              if (serializedView.includes('"missing"')) {
+                failures.push(`${label}: SecretsView leaked a missing field: ${serializedView}`);
+              }
+              if (clientMode === "missing" && serializedView.includes(clientRef)) {
+                failures.push(`${label}: SecretsView leaked missing client ref ${clientRef}`);
+              }
+              if (signInMode === "missing" && serializedView.includes(signInRef)) {
+                failures.push(`${label}: SecretsView leaked missing sign-in ref ${signInRef}`);
+              }
             }
 
             const custodyOpen = custodyMode === "open";
-            const anyCorrupt = clientMode === "corrupt" || signInMode === "corrupt";
+            const anyCorrupt =
+              clientMode === "corrupt-json" ||
+              clientMode === "corrupt-sealed" ||
+              signInMode === "corrupt-json" ||
+              signInMode === "corrupt-sealed";
             const clientMissing = custodyOpen && !anyCorrupt && clientMode === "missing";
             const signInOnlyMissing =
               custodyOpen && !anyCorrupt && clientMode === "present" && signInMode === "missing";
@@ -157,7 +197,8 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
                 );
               }
             } else {
-              // Locked, uninitialized, unavailable, or corrupt vault entry: never delete google-client.json!
+              // Locked, uninitialized, unavailable, or ANY corrupt vault entry (JSON or sealed):
+              // never delete google-client.json and report SECRETS_LOCKED.
               if (
                 call.refused !== "refused" ||
                 !call.text.includes(SECRETS_LOCKED) ||
@@ -177,12 +218,12 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
     }
 
     expect(failures).toEqual([]);
-  }, 60_000);
+  }, 90_000);
 
-  // Bounded check over all 12 (4 custody x 3 client file) states on exchangeAs() during sign-in.
-  it("bounded check: exchangeAs() across all 12 (4 custody x 3 client) states", async () => {
+  // Bounded check over all 16 (4 custody x 4 client file) states on exchangeAs() during sign-in.
+  it("bounded check: exchangeAs() across all 16 (4 custody x 4 client) states", async () => {
     const custodyModes: readonly CustodyMode[] = ["open", "locked", "uninitialized", "unavailable"];
-    const fileModes: readonly FileMode[] = ["present", "missing", "corrupt"];
+    const fileModes: readonly FileMode[] = ["present", "missing", "corrupt-json", "corrupt-sealed"];
     const failures: string[] = [];
 
     for (const custodyMode of custodyModes) {
@@ -201,6 +242,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
           false,
         );
         try {
+          let clientRef = "google-client";
           if (!uninitialized) {
             await world.integrations.keepClient("google", DESKTOP_FILE);
             const clientRecord = new GoogleClientStore(world.dir).read();
@@ -208,7 +250,8 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
               failures.push(`setup missing client for ${custodyMode}/${clientMode}`);
               continue;
             }
-            mutateVaultEntry(world.keys.dir, clientRecord.secret, clientMode);
+            clientRef = clientRecord.secret;
+            mutateVaultEntry(world.keys.dir, clientRef, clientMode);
             if (custodyMode === "locked") world.keys.custody.state = "locked";
             else if (custodyMode === "unavailable") world.keys.custody.state = "unavailable";
           }
@@ -225,6 +268,14 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
           const parsedView = secretsViewSchema.safeParse(await world.keys.keys.view());
           if (!parsedView.success) {
             failures.push(`${label}: SecretsView failed strict parse: ${parsedView.error.message}`);
+          } else {
+            const serializedView = JSON.stringify(parsedView.data);
+            if (serializedView.includes('"missing"')) {
+              failures.push(`${label}: SecretsView leaked a missing field`);
+            }
+            if (clientMode === "missing" && serializedView.includes(clientRef)) {
+              failures.push(`${label}: SecretsView leaked missing client ref ${clientRef}`);
+            }
           }
 
           if (custodyMode === "open" && clientMode === "present") {
@@ -252,6 +303,62 @@ describe("Google missing hidden vault entries vs locked/uninitialized Secrets (b
 
     expect(failures).toEqual([]);
   }, 60_000);
+
+  it("never exposes missing references on UseReceipt, default use() results, or SecretsView", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    await world.integrations.signIn("google", NOTICE_ACCEPTED);
+    await probeArrived(world);
+
+    const clientRecord = new GoogleClientStore(world.dir).read();
+    const signInRecord = new GoogleSignInStore(world.dir).read();
+    expect(clientRecord).toBeDefined();
+    expect(signInRecord?.key).toBeDefined();
+    const clientRef = clientRecord!.secret;
+    const signInRef = signInRecord!.key!;
+    mutateVaultEntry(world.keys.dir, clientRef, "missing");
+
+    // 1. Direct broker() receipt boundary: never exposes missing refs or a missing field.
+    const receipt = await world.keys.keys.broker({
+      id: "receipt-privacy-check",
+      reason: "Check receipt boundary",
+      broker: GOOGLE_BROKER,
+      input: { ref: signInRef },
+    });
+    expect(receipt.state).toBe("unavailable");
+    expect("missing" in receipt).toBe(false);
+    expect(JSON.stringify(receipt)).not.toContain(clientRef);
+    expect(JSON.stringify(receipt)).not.toContain(signInRef);
+
+    // 2. Default use() without reportMissing: never exposes missing refs.
+    const defaultUse = await world.keys.keys.use({
+      id: "default-use-privacy-check",
+      reason: "Check default use boundary",
+      broker: GOOGLE_BROKER,
+      input: { ref: signInRef },
+    });
+    expect(defaultUse).toEqual({ state: "unavailable", why: "gone" });
+    expect("missing" in defaultUse).toBe(false);
+
+    // 3. Opt-in use({ reportMissing: true }): returns the missing ref only to the caller,
+    //    and never leaks it into SecretsView (entries, uses, message, or history).
+    const optInUse = await world.keys.keys.use(
+      {
+        id: "opt-in-use-check",
+        reason: "Check opt-in missing reporting",
+        broker: GOOGLE_BROKER,
+        input: { ref: signInRef },
+      },
+      { reportMissing: true },
+    );
+    expect(optInUse).toEqual({ state: "unavailable", why: "gone", missing: [clientRef] });
+
+    const view = secretsViewSchema.parse(await world.keys.keys.view());
+    const serializedView = JSON.stringify(view);
+    expect(serializedView).not.toContain('"missing"');
+    expect(serializedView).not.toContain(clientRef);
+    expect(view.uses.every((u) => !("missing" in u))).toBe(true);
+  });
 
   it("reports needs_reauth in connection() when google-client.json is missing beside google.json", async () => {
     const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
