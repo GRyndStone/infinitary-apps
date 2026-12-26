@@ -7,6 +7,7 @@ import {
   INTEGRATIONS_SIGN_IN_HOST,
   type IntegrationView,
 } from "@shared/integrations";
+import type { SecretsView } from "@shared/secrets";
 import { useRef } from "react";
 import { menuItemForUseOn, type UseOnProject, UseOnTag } from "../accounts/UseOnPanel";
 import { Badge, Button, RowMenu, StatusDot, type StatusDotTone } from "../design";
@@ -78,10 +79,21 @@ export function integrationRowTitle(
   return `${name} · ${integration.account}`;
 }
 
+/** Secrets availability read by Settings -> Integrations for an unavailable Google row. */
+export type GoogleSecretsAvailability = SecretsView["availability"] | "unreadable";
+
+function googleUnavailableWords(name: string, secrets?: GoogleSecretsAvailability): string {
+  if (secrets === "locked") return m.integrationsMcpKeyLocked();
+  if (secrets === "available") return m.settingsForgeUnreachable({ host: name });
+  if (secrets !== undefined) return m.integrationsMcpKeyUnreadable();
+  return m.settingsUsageNotAvailable();
+}
+
 /** A row's dot and its words: a sign-in's for a kind that signs in, a connection's for an MCP server. */
 export function integrationRowView(
   integration: IntegrationView,
   way?: "cli",
+  googleSecrets?: GoogleSecretsAvailability,
 ): {
   tone: StatusDotTone;
   label: string;
@@ -102,17 +114,25 @@ export function integrationRowView(
       problem: { tone: "danger", text: held },
     };
   }
+  if (integration.kind === "google" && integration.health === "unavailable") {
+    const text = googleUnavailableWords(integration.name, googleSecrets);
+    return {
+      tone: "warn",
+      label: text,
+      reauth: false,
+      unavailable: true,
+      badge: m.settingsIntegrationsSignedIn(),
+      problem: { tone: "warn", text },
+    };
+  }
   if (integration.kind !== "mcp") {
     const row = forgeRowView({ name: integration.name, state: integration.health });
-    const problem = forgeRowProblem({ name: integration.name, state: integration.health }, way);
-    const unavailable = integration.health === "unavailable";
+    const problemText = forgeRowProblem({ state: integration.health }, way);
     return {
       ...row,
-      tone: unavailable ? "warn" : row.tone,
-      label: problem ? problem.text : row.label,
-      unavailable,
+      unavailable: false,
       badge: m.settingsIntegrationsSignedIn(),
-      problem,
+      problem: problemText ? { tone: "danger", text: problemText } : null,
     };
   }
   // A server whose sign-in ended, or that asked for its first, signs in from its row.
@@ -129,23 +149,23 @@ export function integrationRowView(
       problem: { tone: "danger", text: signedOut },
     };
   }
-  const unavailable = integration.health === "unavailable";
-  const problem = unavailable
-    ? { tone: "danger" as const, text: m.settingsIntegrationsUnreachable() }
-    : null;
+  const problemText =
+    integration.health === "unavailable" ? m.settingsIntegrationsUnreachable() : null;
   return {
-    tone: integration.health === "ok" ? "ok" : unavailable ? "danger" : "ring",
-    label: problem?.text ?? INTEGRATIONS_MCP_WORDS.connected,
+    tone:
+      integration.health === "ok" ? "ok" : integration.health === "unavailable" ? "danger" : "ring",
+    label: problemText ?? INTEGRATIONS_MCP_WORDS.connected,
     reauth: false,
-    unavailable,
+    unavailable: false,
     badge: INTEGRATIONS_MCP_WORDS.connected,
-    problem,
+    problem: problemText ? { tone: "danger", text: problemText } : null,
   };
 }
 
 export function IntegrationRow({
   integration,
   client,
+  googleSecrets,
   onClient,
   clientChecking = false,
   way,
@@ -166,6 +186,8 @@ export function IntegrationRow({
   place?: IntegrationRowPlace;
   /** Google's client state, which outranks the row's health, and its one next step. */
   client?: GoogleClientState | undefined;
+  /** Home Secrets availability when a Google row is unavailable, so locked Secrets is not reported as a network failure. */
+  googleSecrets?: GoogleSecretsAvailability | undefined;
   onClient?: () => void;
   /** The row's return check asks Google again after its Google Cloud step. */
   clientChecking?: boolean;
@@ -187,7 +209,7 @@ export function IntegrationRow({
    */
   useOn?: { projects: readonly UseOnProject[]; onOpen: () => void } | undefined;
 }) {
-  const row = integrationRowView(integration, way);
+  const row = integrationRowView(integration, way, googleSecrets);
   const signInWords = integration.firstSignIn
     ? m.settingsIntegrationsSignIn()
     : m.settingsIntegrationsSignInAgain();
@@ -288,7 +310,7 @@ export function IntegrationRow({
             {signInWords}
           </Button>
         )}
-        {!client && !row.reauth && row.unavailable && (
+        {integration.kind === "google" && !client && !row.reauth && row.unavailable && (
           <Button
             variant="secondary"
             size="sm"

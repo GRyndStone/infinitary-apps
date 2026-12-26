@@ -241,7 +241,10 @@ function SecretsPage() {
         // Move from another tool reads the store's, so it starts as soon as this page offers it.
         useShellStore.setState({ secretsCrewOff: secretsCrewOff(next) });
       } catch (caught) {
-        if (live.current) setReadError(secretsReadError(caught, { there, kind: "read" }));
+        if (live.current) {
+          setActError(null);
+          setReadError(secretsReadError(caught, { there, kind: "read" }));
+        }
       }
     },
     [there],
@@ -406,8 +409,10 @@ function SecretsPage() {
     .sort((a, b) => a.label.localeCompare(b.label) || a.ref.localeCompare(b.ref));
   // A store with no keyring, or no store, keeps nothing yet: Add waits for its setup.
   const setup = view?.setup;
-  // Setting storage up is the first mate's computer's own, so a window there adds nothing before it.
-  const setUpThere = there !== null && view?.availability === "uninitialized";
+  // Setting storage up is the first mate's computer's own, unless the home
+  // declares `remoteInitHere` (confirmed headless, open store, can allow).
+  const setUpThere =
+    there !== null && view?.availability === "uninitialized" && !view.remoteInitHere;
   const canWrite =
     (view?.availability === "available" ||
       (view?.availability === "uninitialized" && !setUpThere)) &&
@@ -780,7 +785,7 @@ function SecretsPage() {
         </>
       )}
       <SettingError error={actError ?? readError} surface="secrets" />
-      {!notEnabled && !view && readError && (
+      {!notEnabled && readError && (
         <div className="fm-secrets-actions">
           <Button variant="secondary" onClick={() => void refresh()}>
             {m.settingsSecretsRefresh()}

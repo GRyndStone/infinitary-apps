@@ -1,5 +1,6 @@
 import type { IntegrationView } from "@shared/integrations";
 import type { InvokeResponse } from "@shared/ipc";
+import type { SecretsView } from "@shared/secrets";
 import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import * as m from "../../src/shared/i18n/messages.generated";
@@ -20,20 +21,61 @@ const GOOGLE_UNAVAILABLE: IntegrationView = {
   ],
 };
 
-test("an unavailable Google row shows a warning state with Check now, surfaces Check now errors, and offers Sign in again / Set up again in its menu", async () => {
+const GITHUB_UNAVAILABLE: IntegrationView = {
+  id: "github",
+  kind: "github",
+  name: "GitHub",
+  account: "octo",
+  health: "unavailable",
+  paused: false,
+  actions: [
+    { name: "read_pr", label: "Read pull requests", effect: "reads", enabled: true, rule: "allow" },
+  ],
+};
+
+const MCP_UNAVAILABLE: IntegrationView = {
+  id: "mcp-linear",
+  kind: "mcp",
+  name: "Linear",
+  account: null,
+  health: "unavailable",
+  paused: false,
+  actions: [
+    { name: "list_issues", label: "List issues", effect: "reads", enabled: true, rule: "allow" },
+  ],
+};
+
+test("an unavailable Google row surfaces locked Secrets vs Google unreachable truthfully, offers recovery actions, and leaves non-Google and MCP rows unchanged", async () => {
   await openSize();
   const home = freshHome();
   const list = home["inf:integrations:list"] as InvokeResponse<"inf:integrations:list">;
+  const freshSecrets = home["inf:secrets:view"] as SecretsView;
   const secretsLocked =
     "Google waits for Secrets, which is locked, not set up or cannot open now. Unlock or set it up in Settings -> Secrets.";
+  let secretsAvailability: SecretsView["availability"] = "locked";
+  let googleHealth: IntegrationView["health"] = "unavailable";
+
+  const currentList = () => ({
+    ...list,
+    integrations: [
+      { ...GOOGLE_UNAVAILABLE, health: googleHealth },
+      GITHUB_UNAVAILABLE,
+      MCP_UNAVAILABLE,
+    ],
+  });
+
   const bridge = fakeBridge({
     ...home,
-    "inf:integrations:list": {
-      ...list,
-      integrations: [GOOGLE_UNAVAILABLE],
-    },
+    "inf:secrets:shown": { shown: true },
+    "inf:secrets:view": () => ({
+      ...freshSecrets,
+      availability: secretsAvailability,
+    }),
+    "inf:integrations:list": currentList,
     "inf:integrations:check": () => {
-      throw new Error(secretsLocked);
+      if (secretsAvailability !== "available") throw new Error(secretsLocked);
+      googleHealth = "ok";
+      return currentList();
     },
   });
 
@@ -43,17 +85,25 @@ test("an unavailable Google row shows a warning state with Check now, surfaces C
     page.getByRole("tab", { name: m.panelSettingsIntegrations(), exact: true }),
   );
 
-  const row = () => document.querySelector<HTMLElement>('[data-integration-row="google"]');
-  await expect.poll(row).not.toBeNull();
+  const googleRow = () => document.querySelector<HTMLElement>('[data-integration-row="google"]');
+  await expect.poll(googleRow).not.toBeNull();
 
-  // No green Signed in badge; warning problem text and inline Check now button are visible.
-  expect(row()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent).toBe(
-    m.settingsForgeUnreachable({ host: "Google" }),
-  );
-  expect(row()?.textContent).not.toContain(m.settingsIntegrationsSignedIn());
+  // 1. When Secrets is locked, Google row names locked Secrets (never "Could not reach Google").
+  await expect
+    .poll(() => googleRow()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent)
+    .toBe(m.integrationsMcpKeyLocked());
+  expect(googleRow()?.textContent).not.toContain(m.settingsIntegrationsSignedIn());
+  expect(googleRow()?.textContent).not.toContain(m.settingsForgeUnreachable({ host: "Google" }));
 
+  // Non-Google sign-in and MCP unavailable rows keep pre-existing behavior (no inline Check now button).
+  const githubRow = document.querySelector<HTMLElement>('[data-integration-row="github"]');
+  expect(githubRow?.querySelector(".fm-forges-action button")).toBeNull();
+  const mcpRow = document.querySelector<HTMLElement>('[data-integration-row="mcp-linear"]');
+  expect(mcpRow?.querySelector(".fm-forges-action button")).toBeNull();
+
+  // 2. Pressing Check now while Secrets is locked surfaces the actual check error in the alert.
   const checkNow = page
-    .elementLocator(row() as HTMLElement)
+    .elementLocator(googleRow() as HTMLElement)
     .getByRole("button", { name: m.settingsIntegrationsCheckNow(), exact: true });
   await expect.element(checkNow).toBeVisible();
   await userEvent.click(checkNow);
@@ -62,8 +112,8 @@ test("an unavailable Google row shows a warning state with Check now, surfaces C
     .poll(() => document.querySelector('[role="alert"]')?.textContent)
     .toContain(secretsLocked);
 
-  // Row menu exposes Sign in again and Set up again; Set up again opens the Google client setup form.
-  const menuButton = row()?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+  // 3. Row menu exposes Sign in again and Set up again; Set up again opens the Google client setup form.
+  const menuButton = googleRow()?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
   if (!menuButton) throw new Error("expected Google row menu trigger");
   await userEvent.click(page.elementLocator(menuButton));
 
@@ -80,4 +130,23 @@ test("an unavailable Google row shows a warning state with Check now, surfaces C
   await expect
     .poll(() => document.querySelector('[data-integration-setup="google"]'))
     .not.toBeNull();
+
+  // Cancel setup to return to the closed row.
+  await userEvent.click(
+    page
+      .elementLocator(document.querySelector('[data-integration-setup="google"]') as HTMLElement)
+      .getByRole("button", { name: m.integrationsSignInCancel(), exact: true }),
+  );
+
+  // 4. Once Secrets is unlocked/available, an unavailable Google row reports Google unreachable,
+  //    and pressing Check now recovers the row to ok (Signed in).
+  secretsAvailability = "available";
+  bridge.push("inf:secrets:changed", {});
+  await expect
+    .poll(() => googleRow()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent)
+    .toBe(m.settingsForgeUnreachable({ host: "Google" }));
+
+  await userEvent.click(checkNow);
+  await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
+  expect(googleRow()?.textContent).toContain(m.settingsIntegrationsSignedIn());
 });

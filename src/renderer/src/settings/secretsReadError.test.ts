@@ -5,7 +5,7 @@ import { z } from "zod";
 import { secretsReadError } from "./secretsReadError";
 
 describe("secretsReadError", () => {
-  it("names a newer home on paired schema mismatches instead of claiming storage failed", () => {
+  it("reports schema mismatches as load/save failures without claiming storage failed or blaming a newer home", () => {
     const parsed = z.strictObject({ availability: z.literal("available") }).safeParse({
       availability: "available",
       alwaysAllowed: [],
@@ -13,7 +13,10 @@ describe("secretsReadError", () => {
     if (parsed.success) throw new Error("expected strict schema failure");
 
     expect(secretsReadError(parsed.error, { there: "Linux PC", kind: "read" })).toBe(
-      m.viewPillNewer({ name: "Linux PC" }),
+      m.settingsSaveLoadFailed(),
+    );
+    expect(secretsReadError(parsed.error, { there: "Linux PC", kind: "action" })).toBe(
+      m.settingsSaveFailed(),
     );
     expect(secretsReadError(parsed.error, { there: null, kind: "read" })).toBe(
       m.settingsSaveLoadFailed(),
@@ -21,21 +24,27 @@ describe("secretsReadError", () => {
     expect(secretsReadError(parsed.error, { there: null, kind: "action" })).toBe(
       m.settingsSaveFailed(),
     );
-  });
 
-  it("classifies Electron IPC-serialized ZodError and read-only version refusals honestly", () => {
     const ipcZod = new Error(
       `Error invoking remote method 'inf:secrets:view': ZodError: [{"code":"unrecognized_keys","keys":["alwaysAllowed"]}]`,
     );
     expect(secretsReadError(ipcZod, { there: "Linux PC", kind: "read" })).toBe(
-      m.viewPillNewer({ name: "Linux PC" }),
+      m.settingsSaveLoadFailed(),
     );
+    expect(secretsReadError(ipcZod, { there: "Linux PC", kind: "read" })).not.toBe(
+      SECRETS_WORDS.unavailable,
+    );
+  });
 
+  it("reserves newer-version update wording for negotiated version refusals", () => {
     const readOnly = new Error(
       "Error invoking remote method 'inf:secrets:action': inf:secrets:action changes something, and a device on contract 10.1.0 only reads from a home on 11.0.0 until it is updated.",
     );
     expect(secretsReadError(readOnly, { there: "Linux PC", kind: "action" })).toBe(
       m.viewPillNewer({ name: "Linux PC" }),
+    );
+    expect(secretsReadError(readOnly, { there: null, kind: "action" })).toBe(
+      m.settingsSaveFailed(),
     );
   });
 
