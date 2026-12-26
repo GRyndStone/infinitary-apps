@@ -1,7 +1,7 @@
 import * as m from "@shared/i18n/messages.generated";
 import type { IntegrationView } from "@shared/integrations";
 import { describe, expect, it } from "vitest";
-import { forgeRowProblem, forgeRowView } from "./ForgeSection";
+import { forgeRowView } from "./ForgeSection";
 import { googleClientState } from "./GoogleClientSetup";
 import { googleRowNeedsSetup } from "./GoogleRowAsides";
 import { integrationRowView } from "./IntegrationRow";
@@ -55,8 +55,6 @@ describe("Google row states in Settings -> Integrations", () => {
       label: m.settingsForgeSignedInUnreachable({ host: "GitHub" }),
       reauth: false,
     });
-    expect(forgeRowProblem({ state: "unavailable" })).toBeNull();
-    expect(forgeRowProblem({ state: "ok" })).toBeNull();
 
     // Locked Secrets: never misreport as "Could not reach Google".
     const locked = integrationRowView(

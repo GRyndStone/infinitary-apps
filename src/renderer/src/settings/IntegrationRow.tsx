@@ -1,5 +1,5 @@
 import { changeRequestHostAt } from "@shared/forgeKinds";
-import { FORGE_CLI_WORDS } from "@shared/forges";
+import { FORGE_CLI_WORDS, FORGE_SECTION_WORDS } from "@shared/forges";
 import * as m from "@shared/i18n/messages.generated";
 import {
   INTEGRATION_KIND_NAMES,
@@ -11,7 +11,7 @@ import type { SecretsView } from "@shared/secrets";
 import { useRef } from "react";
 import { menuItemForUseOn, type UseOnProject, UseOnTag } from "../accounts/UseOnPanel";
 import { Badge, Button, RowMenu, StatusDot, type StatusDotTone } from "../design";
-import { forgeRowProblem, forgeRowView } from "./ForgeSection";
+import { forgeRowView } from "./ForgeSection";
 import { type GoogleClientState, googleNextWords } from "./GoogleClientSetup";
 import { googleRowNeedsSetup } from "./GoogleRowAsides";
 
@@ -127,7 +127,11 @@ export function integrationRowView(
   }
   if (integration.kind !== "mcp") {
     const row = forgeRowView({ name: integration.name, state: integration.health });
-    const problemText = forgeRowProblem({ state: integration.health }, way);
+    const problemText = row.reauth
+      ? way === "cli"
+        ? FORGE_CLI_WORDS.reauth
+        : FORGE_SECTION_WORDS.reauth
+      : null;
     return {
       ...row,
       unavailable: false,

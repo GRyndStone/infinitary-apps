@@ -146,7 +146,10 @@ test("an unavailable Google row surfaces locked Secrets vs Google unreachable tr
     .poll(() => googleRow()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent)
     .toBe(m.settingsForgeUnreachable({ host: "Google" }));
 
-  await userEvent.click(checkNow);
+  const checkNowAfterUnlock = page
+    .elementLocator(googleRow() as HTMLElement)
+    .getByRole("button", { name: m.settingsIntegrationsCheckNow(), exact: true });
+  await userEvent.click(checkNowAfterUnlock);
   await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
   expect(googleRow()?.textContent).toContain(m.settingsIntegrationsSignedIn());
 });

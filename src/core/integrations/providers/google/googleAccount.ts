@@ -1021,6 +1021,17 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       // The captain may have marked the client since: a refused key is renewed once more.
       agentRefused = undefined;
       stopFollowUps();
+      // Renew before opening cold MCP transports so locked Secrets or missing credentials
+      // surface their own message instead of an MCP version-negotiation transport wrapper.
+      if (!access || access.expiresAt - options.now() < GOOGLE_REQUEST_TIMEOUT_MS) {
+        try {
+          await renew();
+        } catch (error) {
+          options.changed();
+          if (clients.read()?.refused) return;
+          throw error instanceof Error ? error : new Error(String(error));
+        }
+      }
       // The health and refusals it finds are kept; the row shows them.
       const results = await probe();
       const rejected = results.flatMap((result) =>
