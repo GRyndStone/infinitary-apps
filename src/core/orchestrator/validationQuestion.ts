@@ -236,7 +236,7 @@ function checkListStrip(
     ].join(""),
   );
   return [
-    '<section class="inf-panel inf-check-list">',
+    '<section class="inf-check-list">',
     `<fieldset data-inf-options-only><legend>${text(m.cardCheckListLead({ button: approvalLabel }))}</legend>`,
     `<ol class="inf-asks">${rows.join("")}<li class="inf-asks-tally" data-of="${text(m.secretsRowsOf())}" data-ticked="${text(m.secretsRowsTicked())}"></li></ol>`,
     "</fieldset>",

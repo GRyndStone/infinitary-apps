@@ -379938,6 +379938,7 @@ a:hover {
   .inf-ask-input dt { color: var(--fg-3); }
   /* A check's uses and cost are sentences, not a call's input (INF-18616). */
   .inf-check-list .inf-ask-input { font-family: var(--font-ui); }
+  .inf-check-list .inf-asks { max-width: none; }
   .inf-ask-input dd { margin: 0; overflow-wrap: anywhere; }
   /* A consent card's rows (ConsentDialog.prompt.md, "On a card"): what is added, a label beside
      each value; a panel's permission lines under its name; one quiet line under the rows and
