@@ -379873,7 +379873,7 @@ ${FRAME_KEYBOARD_SCRIPT}
   window.addEventListener("keydown", framePressed, true);
   post({ type: "ready", reuseReads: true });
 })();`;
-  const FRAME_BRIDGE_SHA256 = "sha256-62qjjG0YRJx3n79PnOqkW+vtwWdu0QREqdAD3C0+XE0=";
+  const FRAME_BRIDGE_SHA256 = "sha256-A+TP2IFkXJzNM7ZGA0VlxErZ+ZVwadlRre5km8FfKqI=";
   const VOTE_QUESTIONS_MAX = 200;
   const VOTE_OPTIONS_MAX = 64;
   const VOTE_WORD_MAX = 200;
@@ -380238,21 +380238,6 @@ ${FRAME_KEYBOARD_SCRIPT}
       line: `Open Settings in the captain's window on a section when they ask to see it: section is one of ${Object.keys(SETTINGS_SECTION_NAMES).join(", ")} (subscriptions is Intelligence; observe only on a build that has it). A window that does not offer that section opens nothing. item opens one thing there: a project's or repository's id in projects, a computer's id in devices, a page in secrets (decisions, phone, history, copy), an automation's id, or kept:<id> for a kept job, in automation, or reader:<account id> in subscriptions for that account's allowance reader sheet, or a row an open effect's item names, such as inbox in integrations, with its control ringed. It changes nothing; every control there stays the captain's.`
     }
   });
-  const CARD_DATA_HOST = "data";
-  const DATA_FILE_NAME = /^([A-Za-z0-9_-]{1,64})-([0-9a-f]{32})\.json$/;
-  function parseCardDataFileName(name) {
-    const match = DATA_FILE_NAME.exec(name);
-    if (!match) return void 0;
-    const [, taskId2, hex2] = match;
-    if (!taskId2 || !hex2) return void 0;
-    return { taskId: taskId2, id: `${taskId2}-${hex2}`, fileName: name };
-  }
-  function cardDataName(src) {
-    const prefix = `${APP_FRAME_SCHEME}://${CARD_DATA_HOST}/`;
-    if (!src.startsWith(prefix)) return void 0;
-    const name = src.slice(prefix.length);
-    return parseCardDataFileName(name) ? name : void 0;
-  }
   const boxOf = (message) => message.top !== void 0 && message.height !== void 0 ? { top: message.top, height: message.height } : void 0;
   class FrameFind {
     constructor(port, document2, answerMs) {
