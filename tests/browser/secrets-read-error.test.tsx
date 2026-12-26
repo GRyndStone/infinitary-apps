@@ -29,51 +29,14 @@ const VERSION_REFUSAL_IPC_ERROR = new Error(
   "Error invoking remote method 'inf:secrets:view': inf:secrets:view only reads from a home on 11.0.0 until it is updated.",
 );
 
-test("Settings -> Secrets replaces Reading Secrets with an honest error and Refresh button on schema failure, and recovers on Refresh", async () => {
+// openWindow defines non-configurable window.infinitary once per browser file,
+// so all paired SecretsTab transitions run sequentially in one live window.
+test("Settings -> Secrets handles initial schema failure, post-load read retry over action error, and headless remoteInitHere first save", async () => {
   await openSize();
   const home = freshHome();
   const freshView = home["inf:secrets:view"] as SecretsView;
-  let fail: Error | null = STRICT_SCHEMA_IPC_ERROR;
-
-  const bridge = fakeBridge({
-    ...home,
-    "inf:devices:this-mac": VIEW_HOME,
-    "inf:secrets:shown": { shown: true },
-    "inf:secrets:view": () => {
-      if (fail) throw fail;
-      return { ...freshView, availability: "available", home: "home-1" };
-    },
-  });
-
-  await openWindow(bridge);
-  await userEvent.click(page.getByRole("button", { name: m.shellTopBarSettings(), exact: true }));
-  await userEvent.click(page.getByRole("tab", { name: m.panelSettingsSecrets(), exact: true }));
-
-  const alertText = () => document.querySelector(".fm-secrets [role='alert']")?.textContent ?? "";
-  await expect.poll(alertText).toBe(m.settingsSaveLoadFailed());
-  expect(alertText()).not.toBe(SECRETS_WORDS.unavailable);
-  expect(alertText()).not.toBe(m.viewPillNewer({ name: "Linux PC" }));
-  expect(document.querySelector(".fm-secrets")?.textContent).not.toContain(
-    m.settingsSecretsReading(),
-  );
-
-  // Pressing Refresh retries and renders the Secrets view once the home answers cleanly.
-  fail = null;
-  await userEvent.click(
-    page
-      .elementLocator(document.querySelector(".fm-secrets") as HTMLElement)
-      .getByRole("button", { name: m.settingsSecretsRefresh(), exact: true }),
-  );
-  await expect.poll(() => document.querySelector("[data-secrets-keys]")).not.toBeNull();
-  expect(alertText()).toBe("");
-});
-
-test("Settings -> Secrets shows Refresh and supersedes a prior action error when a read fails after initial load", async () => {
-  await openSize();
-  const home = freshHome();
-  const freshView = home["inf:secrets:view"] as SecretsView;
-  let readFailure: Error | null = null;
-  let viewState: SecretsView = {
+  let readFailure: Error | null = STRICT_SCHEMA_IPC_ERROR;
+  let currentView: SecretsView = {
     ...freshView,
     availability: "available",
     home: "home-1",
@@ -90,6 +53,7 @@ test("Settings -> Secrets shows Refresh and supersedes a prior action error when
       },
     ],
   };
+  let savedLabel: string | null = null;
 
   const bridge = fakeBridge({
     ...home,
@@ -97,66 +61,11 @@ test("Settings -> Secrets shows Refresh and supersedes a prior action error when
     "inf:secrets:shown": { shown: true },
     "inf:secrets:view": () => {
       if (readFailure) throw readFailure;
-      return viewState;
+      return currentView;
     },
     "inf:secrets:action": () => {
       throw new Error("storage action failed");
     },
-  });
-
-  await openWindow(bridge);
-  await userEvent.click(page.getByRole("button", { name: m.shellTopBarSettings(), exact: true }));
-  await userEvent.click(page.getByRole("tab", { name: m.panelSettingsSecrets(), exact: true }));
-
-  const alertText = () => document.querySelector(".fm-secrets [role='alert']")?.textContent ?? "";
-
-  // 1. Initial load succeeds and renders the Secrets view with a waiting use.
-  await expect.poll(() => document.querySelector("[data-secrets-keys]")).not.toBeNull();
-  const cancelRequest = page
-    .elementLocator(document.querySelector(".fm-secrets") as HTMLElement)
-    .getByRole("button", { name: m.settingsSecretsCancelRequest(), exact: true });
-  await expect.element(cancelRequest).toBeVisible();
-
-  // 2. Trigger an action error and confirm actError is shown.
-  await userEvent.click(cancelRequest);
-  await expect.poll(alertText).toBe(SECRETS_WORDS.unavailable);
-
-  // 3. Subsequent read fails with a negotiated version refusal: supersedes the prior actError
-  //    AND displays Refresh even though prior view data is still rendered.
-  readFailure = VERSION_REFUSAL_IPC_ERROR;
-  bridge.push("inf:secrets:changed", {});
-
-  await expect.poll(alertText).toBe(m.viewPillNewer({ name: "Linux PC" }));
-  const refreshButton = page
-    .elementLocator(document.querySelector(".fm-secrets") as HTMLElement)
-    .getByRole("button", { name: m.settingsSecretsRefresh(), exact: true });
-  await expect.element(refreshButton).toBeVisible();
-
-  // 4. Retrying via Refresh without leaving Settings recovers and clears the alert.
-  readFailure = null;
-  viewState = { ...freshView, availability: "available", home: "home-1" };
-  await userEvent.click(refreshButton);
-  await expect.poll(alertText).toBe("");
-});
-
-test("Settings -> Secrets enables Add secret on an eligible uninitialized headless home and keeps headed/crew-off homes disabled", async () => {
-  await openSize();
-  const home = freshHome();
-  const freshView = home["inf:secrets:view"] as SecretsView;
-  let currentView: SecretsView = {
-    ...freshView,
-    availability: "uninitialized",
-    home: null,
-    allows: "here",
-    remoteInitHere: true,
-  };
-  let savedLabel: string | null = null;
-
-  const bridge = fakeBridge({
-    ...home,
-    "inf:devices:this-mac": VIEW_HOME,
-    "inf:secrets:shown": { shown: true },
-    "inf:secrets:view": () => currentView,
     "inf:secrets:entry": (input: { label: string; environment: string }) => {
       savedLabel = input.label;
       currentView = {
@@ -176,7 +85,11 @@ test("Settings -> Secrets enables Add secret on an eligible uninitialized headle
           },
         ],
       };
-      return { ...currentView, saved: { ref: "staging-deploy-token", version: 1 } };
+      return {
+        ...currentView,
+        message: SECRETS_WORDS.saved,
+        saved: { ref: "staging-deploy-token", version: 1 },
+      };
     },
   });
 
@@ -184,12 +97,62 @@ test("Settings -> Secrets enables Add secret on an eligible uninitialized headle
   await userEvent.click(page.getByRole("button", { name: m.shellTopBarSettings(), exact: true }));
   await userEvent.click(page.getByRole("tab", { name: m.panelSettingsSecrets(), exact: true }));
 
+  const secretsSection = () => document.querySelector(".fm-secrets") as HTMLElement;
+  const alertText = () => document.querySelector(".fm-secrets [role='alert']")?.textContent ?? "";
+
+  // 1. Initial read fails with schema mismatch: load-failed copy (neither storage unavailable nor newer-version),
+  //    never stuck on Reading Secrets, and offers Refresh to recover.
+  await expect.poll(alertText).toBe(m.settingsSaveLoadFailed());
+  expect(alertText()).not.toBe(SECRETS_WORDS.unavailable);
+  expect(alertText()).not.toBe(m.viewPillNewer({ name: "Linux PC" }));
+  expect(secretsSection().textContent).not.toContain(m.settingsSecretsReading());
+
+  readFailure = null;
+  await userEvent.click(
+    page
+      .elementLocator(secretsSection())
+      .getByRole("button", { name: m.settingsSecretsRefresh(), exact: true }),
+  );
+  await expect.poll(() => document.querySelector("[data-secrets-keys]")).not.toBeNull();
+  expect(alertText()).toBe("");
+
+  // 2. After initial load: trigger an action error, then fail a subsequent read with a negotiated
+  //    version refusal. The read error must supersede the prior action error AND show Refresh even
+  //    though prior view data is loaded, then recover on Refresh without leaving Settings.
+  const cancelRequest = page
+    .elementLocator(secretsSection())
+    .getByRole("button", { name: m.settingsSecretsCancelRequest(), exact: true });
+  await expect.element(cancelRequest).toBeVisible();
+  await userEvent.click(cancelRequest);
+  await expect.poll(alertText).toBe(SECRETS_WORDS.unavailable);
+
+  readFailure = VERSION_REFUSAL_IPC_ERROR;
+  bridge.push("inf:secrets:changed", {});
+  await expect.poll(alertText).toBe(m.viewPillNewer({ name: "Linux PC" }));
+  const refreshAfterLoad = page
+    .elementLocator(secretsSection())
+    .getByRole("button", { name: m.settingsSecretsRefresh(), exact: true });
+  await expect.element(refreshAfterLoad).toBeVisible();
+
+  readFailure = null;
+  currentView = {
+    ...freshView,
+    availability: "uninitialized",
+    home: null,
+    allows: "here",
+    remoteInitHere: true,
+  };
+  await userEvent.click(refreshAfterLoad);
+  await expect.poll(alertText).toBe("");
+
+  // 3. On an eligible uninitialized headless home (remoteInitHere: true), Add secret is enabled
+  //    and saves the first secret through the UI; headed (no remoteInitHere) and crew-off
+  //    (allows: "nowhere") views keep Add secret disabled.
   const addButton = () => document.querySelector<HTMLButtonElement>("[data-secret-add]");
   await expect.poll(() => addButton()).not.toBeNull();
   expect(addButton()?.disabled).toBe(false);
   expect(addButton()?.getAttribute("aria-disabled")).not.toBe("true");
 
-  // Performing the first save through the UI initializes and persists the entry.
   await userEvent.click(page.elementLocator(addButton() as HTMLElement));
   await userEvent.fill(page.getByLabelText(SECRETS_WORDS.name), "Staging deploy token");
   await userEvent.fill(page.getByLabelText(SECRETS_WORDS.value), "invented-secret-value");
@@ -200,25 +163,13 @@ test("Settings -> Secrets enables Add secret on an eligible uninitialized headle
     .poll(() => document.querySelector('[data-secret-row="staging-deploy-token"]')?.textContent)
     .toContain("Staging deploy token");
 
-  // Switching to an uninitialized headed view (no remoteInitHere) disables Add secret again.
-  currentView = {
-    ...freshView,
-    availability: "uninitialized",
-    home: null,
-    allows: "here",
-  };
+  currentView = { ...freshView, availability: "uninitialized", home: null, allows: "here" };
   bridge.push("inf:secrets:changed", {});
   await expect
     .poll(() => addButton()?.getAttribute("aria-disabled") === "true" || addButton()?.disabled)
     .toBe(true);
 
-  // Switching to an uninitialized headless crew-off view (allows: "nowhere") also keeps Add secret disabled.
-  currentView = {
-    ...freshView,
-    availability: "uninitialized",
-    home: null,
-    allows: "nowhere",
-  };
+  currentView = { ...freshView, availability: "uninitialized", home: null, allows: "nowhere" };
   bridge.push("inf:secrets:changed", {});
   await expect
     .poll(() => addButton()?.getAttribute("aria-disabled") === "true" || addButton()?.disabled)

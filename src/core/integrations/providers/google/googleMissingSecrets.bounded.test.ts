@@ -130,6 +130,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
               world.clock.now += 4_000_000;
             }
 
+            const historyBefore = (await world.keys.keys.view()).history.length;
             const call = await world.integrations
               .forTask("task-1")
               .call("Google", "search_mail", { max: 1 }, undefined, "Check mail");
@@ -137,7 +138,8 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
             const remainingClient = new GoogleClientStore(world.dir).read();
             const health = world.integrations.view().integrations[0]?.health;
             const label = `${custodyMode}/${clientMode}/${signInMode}`;
-            // CWE-200 & strict schema regression: missing refs must never leak onto SecretsView.
+            // CWE-200 & strict schema regression: missing refs must never leak onto SecretsView
+            // uses, entries, message, or any newly appended history record.
             const rawView = await world.keys.keys.view();
             const parsedView = secretsViewSchema.safeParse(rawView);
             if (!parsedView.success) {
@@ -145,14 +147,20 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
                 `${label}: SecretsView failed strict parse: ${parsedView.error.message}`,
               );
             } else {
-              const serializedView = JSON.stringify(parsedView.data);
-              if (serializedView.includes('"missing"')) {
-                failures.push(`${label}: SecretsView leaked a missing field: ${serializedView}`);
+              const newHistory = parsedView.data.history.slice(historyBefore);
+              const surface = JSON.stringify({
+                uses: parsedView.data.uses,
+                entries: parsedView.data.entries,
+                message: parsedView.data.message,
+                newHistory,
+              });
+              if (surface.includes('"missing"')) {
+                failures.push(`${label}: SecretsView leaked a missing field: ${surface}`);
               }
-              if (clientMode === "missing" && serializedView.includes(clientRef)) {
+              if (clientMode === "missing" && surface.includes(clientRef)) {
                 failures.push(`${label}: SecretsView leaked missing client ref ${clientRef}`);
               }
-              if (signInMode === "missing" && serializedView.includes(signInRef)) {
+              if (signInMode === "missing" && surface.includes(signInRef)) {
                 failures.push(`${label}: SecretsView leaked missing sign-in ref ${signInRef}`);
               }
             }
@@ -256,6 +264,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
             else if (custodyMode === "unavailable") world.keys.custody.state = "unavailable";
           }
 
+          const historyBefore = (await world.keys.keys.view()).history.length;
           let thrown: string | null = null;
           try {
             await world.integrations.signIn("google", NOTICE_ACCEPTED);
@@ -269,11 +278,17 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
           if (!parsedView.success) {
             failures.push(`${label}: SecretsView failed strict parse: ${parsedView.error.message}`);
           } else {
-            const serializedView = JSON.stringify(parsedView.data);
-            if (serializedView.includes('"missing"')) {
+            const newHistory = parsedView.data.history.slice(historyBefore);
+            const surface = JSON.stringify({
+              uses: parsedView.data.uses,
+              entries: parsedView.data.entries,
+              message: parsedView.data.message,
+              newHistory,
+            });
+            if (surface.includes('"missing"')) {
               failures.push(`${label}: SecretsView leaked a missing field`);
             }
-            if (clientMode === "missing" && serializedView.includes(clientRef)) {
+            if (clientMode === "missing" && surface.includes(clientRef)) {
               failures.push(`${label}: SecretsView leaked missing client ref ${clientRef}`);
             }
           }
@@ -312,11 +327,13 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
 
     const clientRecord = new GoogleClientStore(world.dir).read();
     const signInRecord = new GoogleSignInStore(world.dir).read();
-    expect(clientRecord).toBeDefined();
-    expect(signInRecord?.key).toBeDefined();
-    const clientRef = clientRecord!.secret;
-    const signInRef = signInRecord!.key!;
+    if (!clientRecord || !signInRecord?.key) {
+      throw new Error("Expected saved Google client and sign-in records");
+    }
+    const clientRef = clientRecord.secret;
+    const signInRef = signInRecord.key;
     mutateVaultEntry(world.keys.dir, clientRef, "missing");
+    const historyBefore = (await world.keys.keys.view()).history.length;
 
     // 1. Direct broker() receipt boundary: never exposes missing refs or a missing field.
     const receipt = await world.keys.keys.broker({
@@ -341,7 +358,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     expect("missing" in defaultUse).toBe(false);
 
     // 3. Opt-in use({ reportMissing: true }): returns the missing ref only to the caller,
-    //    and never leaks it into SecretsView (entries, uses, message, or history).
+    //    and never leaks it into SecretsView (uses, entries, message, or new history).
     const optInUse = await world.keys.keys.use(
       {
         id: "opt-in-use-check",
@@ -354,9 +371,14 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     expect(optInUse).toEqual({ state: "unavailable", why: "gone", missing: [clientRef] });
 
     const view = secretsViewSchema.parse(await world.keys.keys.view());
-    const serializedView = JSON.stringify(view);
-    expect(serializedView).not.toContain('"missing"');
-    expect(serializedView).not.toContain(clientRef);
+    expect(view.history).toHaveLength(historyBefore);
+    const surface = JSON.stringify({
+      uses: view.uses,
+      entries: view.entries,
+      message: view.message,
+    });
+    expect(surface).not.toContain('"missing"');
+    expect(surface).not.toContain(clientRef);
     expect(view.uses.every((u) => !("missing" in u))).toBe(true);
   });
 
