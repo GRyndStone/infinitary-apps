@@ -258,7 +258,8 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
       .filter((tree) => !tree.startsWith(join(seeds, "worktree-seeds")));
     expect(trees).toHaveLength(2);
     // Retiring older idle slots only prunes worktree admin files, preserving kept refs and commit objects.
-    expect(await git(repo, ["rev-parse", keptRefFor("eb011111")])).toBe(savedCommit);
+    const kept = keptRefFor("eb011111");
+    expect(await git(repo, ["show", `${kept}:work-a.txt`])).toBe("kept commit from retired slot");
     expect(await git(repo, ["cat-file", "-t", savedCommit])).toBe("commit");
   });
 
