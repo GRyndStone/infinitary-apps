@@ -52,7 +52,7 @@ export function sharedAnswers<T extends { sent: WriteAskSent }>(
   return outcomes.map((one) => {
     const { answer, dated } = one.sent;
     if (answer === undefined) return one;
-    const most = asker === "crewmate" && !dated ? MESSAGE_EXCERPT_LIMIT : UNFILED_ANSWERS_MAX;
+    const most = MESSAGE_EXCERPT_LIMIT;
     if (held + answer.length <= most) {
       held += answer.length;
       return one;
