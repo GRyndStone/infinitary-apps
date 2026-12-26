@@ -8,6 +8,8 @@
  * (tests/helpers/crewHarness.ts) and reads the record, its moves, the cards
  * and the first mate's wakes.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { forgeSignInCardId } from "@shared/forges";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -178,6 +180,31 @@ describe("a start that began no crewmate", () => {
     ).rejects.toThrow(BRANCH_TAKEN);
     expect(tasks.get("review")).toBeUndefined();
     expect(supervisor.facts.crewCounts()).toMatchObject({ working: 0, idle: 0 });
+  });
+
+  it("removes a provisioned task folder when a fresh spawn fails during session open", async () => {
+    const ctx = setup(fakeCrewmate());
+    const { supervisor, tasks, sessions, paths } = ctx;
+    tasks.create({
+      id: "failed-open",
+      title: "Failed open",
+      prompt: "read it",
+      repoId: null,
+      status: "active",
+    });
+    vi.mocked(sessions.open).mockRejectedValueOnce(new Error("session open refused"));
+    await expect(
+      supervisor.starts.startTask({
+        taskId: "failed-open",
+        title: "Failed open",
+        brief: "read it",
+        repoId: null,
+        routed: undefined,
+        fresh: true,
+      }),
+    ).rejects.toThrow("session open refused");
+    expect(tasks.get("failed-open")).toBeUndefined();
+    expect(existsSync(join(paths.crewmatesDir, "failed-open"))).toBe(false);
   });
 
   // INF-3060: a start the first mate asked for that failed stays open for its go.
