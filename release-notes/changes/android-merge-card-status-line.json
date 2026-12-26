@@ -9,7 +9,7 @@
       "picture": {
         "dark": "android-merge-card-status-line-dark.webp",
         "light": "android-merge-card-status-line-light.webp",
-        "alt": "An Android merge card for a contributor's pull request, with its status line reading Checks passed, Review passed and Careful rigor above the Review carefully and Merge buttons."
+        "alt": "An Android merge card for a contributor's pull request, with its status line reading Review passed, the pull request number, Careful rigor and Merging closes this task above the reply field and the Review carefully and Merge buttons."
       },
       "noDocsSite": "The docs site describes a merge card's Review line without naming a device, so no page needs to change now that Android shows it too.",
       "provenance": {
