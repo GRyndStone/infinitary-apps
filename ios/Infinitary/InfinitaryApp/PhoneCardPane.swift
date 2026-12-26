@@ -2,8 +2,8 @@ import InfinitaryKit
 import SwiftUI
 
 /// What a call's voice reaches on the shown card's own pane: its scroller, its sections and its minus
-/// (`PhoneCards.voiceMove`). Only
-/// the shown pane fills it, naming its card, so a move never reaches a card beside the shown one.
+/// (`PhoneCards.voiceMove`). Only the shown pane fills it, naming its card, so a move never reaches a card beside the
+/// shown one.
 @MainActor final class PhoneVoiceHooks {
     var card: String?
     var scroll: ((Int) -> Bool)?
