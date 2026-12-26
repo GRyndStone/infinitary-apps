@@ -207,7 +207,9 @@ function linkedFiles(urls, repo) {
  */
 function holdsFile({ path, ref, cwd }) {
   try {
-    return /^\d+ blob /.test(execFileSync("git", ["ls-tree", "--full-tree", ref, "--", path], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+    const [entry] = execFileSync("git", ["ls-tree", "-z", "--full-tree", ref, "--", path], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\0");
+    // A path that ends with a slash lists the folder's files, so the entry must be the path itself.
+    return /^\d+ blob /.test(entry) && entry.endsWith(`\t${path}`);
   } catch {
     return false;
   }

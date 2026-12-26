@@ -48,6 +48,7 @@ export const STEP_MODULES: Record<IntakeStep, { modules: readonly string[]; case
       "lab-proposer-reproduced-on-github",
       "ideas-proposer-start-welcome-reject",
       "ideas-proposer-answered-rejections",
+      "draft-proposer-from-github",
     ],
   },
   picks: {
