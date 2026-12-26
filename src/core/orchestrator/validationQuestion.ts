@@ -1,10 +1,8 @@
 import { type Card, mergeEffectOf, requestWriteEffectOf, settleEffectOf } from "@shared/cards";
 import * as m from "@shared/i18n/messages.generated";
 import {
-  CHECK_ROW_FIELD,
-  CHECK_ROW_VALUE,
-  checkRowField,
   standingGap,
+  VALIDATION_CHECKS_FIELD,
   VALIDATION_GAPS_FIELD,
   type ValidationPermission,
   type ValidationScenario,
@@ -119,7 +117,7 @@ export function refuseValidationBinding(
     );
   if (
     /<script\b/i.test(card.body) ||
-    [VALIDATION_GAPS_FIELD, CHECK_ROW_FIELD].some((field) => card.body.includes(field))
+    [VALIDATION_GAPS_FIELD, VALIDATION_CHECKS_FIELD].some((field) => card.body.includes(field))
   )
     throw new Error(
       // i18n-exempt: served only to the agent whose card is refused
@@ -215,8 +213,8 @@ export function validationRequestStrip(
 /**
  * INF-18616, the captain's picks: one row per check the card asks about, as
  * the record holds it. Rows arrive ticked, so one click approves them all;
- * the click approves exactly the ticked rows and declines the rest, and the
- * core refuses it with none ticked (`checklistApprovesNothing`).
+ * the click approves exactly the ticked rows and declines the rest. They are
+ * one required question, so the card holds its main button once none is ticked.
  */
 function checkListStrip(
   permissions: readonly ValidationPermission[],
@@ -226,17 +224,15 @@ function checkListStrip(
   const text = escapeCardText;
   const rows = permissions.map(({ request, scenario }, index) =>
     [
-      // A step between questions shows the nearest group round the box it lands
-      // on, so without its own each step would show the whole list.
-      `<li class="inf-ask"><div role="group" aria-label="${text(scenario.action)}"><div class="inf-ask-head">`,
+      '<li class="inf-ask"><div class="inf-ask-head">',
       `<span class="inf-ask-n">${index + 1}</span>`,
       `<span class="inf-ask-name inf-ask-call">${text(scenario.action)}</span>`,
-      `<label class="inf-ask-out"><input type="checkbox" name="${text(checkRowField(request.id))}" value="${CHECK_ROW_VALUE}" aria-label="${text(`${m.secretsRowsAllow()}: ${scenario.action}`)}" checked> ${text(m.secretsRowsAllow())}</label>`,
+      `<label class="inf-ask-out"><input type="checkbox" name="${VALIDATION_CHECKS_FIELD}" value="${text(request.id)}" aria-label="${text(`${m.secretsRowsAllow()}: ${scenario.action}`)}" required checked> ${text(m.secretsRowsAllow())}</label>`,
       "</div>",
       '<dl class="inf-ask-input">',
       `<dt>${text(m.cardCheckListUses())}</dt><dd>${text(scenario.resources ?? "")}</dd>`,
       `<dt>${text(m.cardCheckListCost())}</dt><dd>${text(scenario.cost ?? "")}</dd>`,
-      "</dl></div></li>",
+      "</dl></li>",
     ].join(""),
   );
   return [
