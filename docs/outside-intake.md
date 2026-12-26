@@ -561,6 +561,10 @@ The proposer takes these steps:
 
 1. **Check the draft against the task record**, as for any listed issue ("The proposals"): the same work under way, a duplicate of an issue the crew works on, a plan, or a fix.
    When the record says otherwise, the record wins: the proposer files the reply or the silence the record calls for, naming the task by key.
+   GitHub never saw the record,
+   so an issue that a waiting task already carries never gets GitHub's words,
+   even where they still read true:
+   a first reply it lacks is written from what that task and the tasks it waits on have done so far ("The proposals").
    Two reasons ask only for a check the round makes itself, so neither makes a draft odd once that check is made:
    - `an open pull request names it` goes by today's `openPulls`,
      never by the numbers in the reason,
