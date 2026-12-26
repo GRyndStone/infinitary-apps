@@ -86,10 +86,20 @@ export type KeptFilesThere = z.infer<typeof keptFilesThereSchema>;
  * working files (`kept-files-there.md`): delete each task's kept files there
  * whose close is at or before `closedBy` (the home's clock less the chosen
  * time; null deletes none), and every one kept at or before `keptBy` (the
- * person's last Remove or purge), then answer what stays and what went. The
- * computer deletes kept files only on this order, never on its own clock.
+ * person's last Remove or purge), then answer what stays and what went, and
+ * in `refused` why something in it could not be deleted
+ * (`kept-files-refused.md`). The computer deletes kept files only on this
+ * order, never on its own clock.
  */
 export const KEPT_FILES_ORDER = "inf:computer:kept-files";
+/** The most of a refusal's words an answer carries; the home reads twice as many. */
+export const KEPT_FILES_REFUSAL_CHARS = 2000;
+export const keptFilesPassedSchema = z.object({
+  tasks: z.array(keptFilesThereSchema),
+  removed: z.array(keptFilesThereSchema),
+  refused: z.string().max(4000).optional(),
+});
+export type KeptFilesPassed = z.infer<typeof keptFilesPassedSchema>;
 export const keptFilesOrders = {
   [KEPT_FILES_ORDER]: {
     effect: "change",
@@ -99,10 +109,7 @@ export const keptFilesOrders = {
         keptBy: z.number().optional(),
       }),
     ]),
-    response: z.object({
-      tasks: z.array(keptFilesThereSchema),
-      removed: z.array(keptFilesThereSchema),
-    }),
+    response: keptFilesPassedSchema,
   },
 } as const;
 

@@ -1608,7 +1608,7 @@ export class CrewSupervisor {
             branch: record.branch,
             repoDir: record.repoDir,
           })
-          .catch(() => {});
+          .catch((refused: unknown) => refusals.push(refused));
       }
       this.cards.purgeTask(record.id);
       this.options.inbox.purgeTask(record.id);

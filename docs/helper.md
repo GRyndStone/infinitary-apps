@@ -2559,7 +2559,14 @@ While the home keeps a closed task's working files longer than a week (`docs/tas
 The folder and each task's folder in it are owner-only, and each task's folder holds the note the home writes, `ABOUT THESE FILES.txt`, in the language this computer's app speaks.
 Before a move it deletes the hand-over files the `keep` names, the long tool answers in `temp/answers/`, and what the app derives in the task's folder, `jobs.json` and `secret-receipts.json` included; the task folder's own parts never move.
 It keeps `index.json`, each kept task's close, bytes and when the home's clock first kept them, beside each task's `.kept.json`; both writers in its process read and write the index from disk in one step, holding nothing between calls.
-It deletes kept files only on the home's `inf:computer:kept-files` order, never on its own clock: each task's whose close is at or before the order's `closedBy`, and each one kept at or before its `keptBy`, the person's last Remove; a `keep` that names a later Remove than the files kept for that task first takes those away.
+It deletes kept files only on the home's `inf:computer:kept-files` order,
+never on its own clock:
+each task's whose close is at or before the order's `closedBy`,
+and each one kept at or before its `keptBy`,
+the person's last Remove;
+a `keep` that names a later Remove than the files kept for that task first takes those away;
+it answers once those deletes end,
+and why the first that refused stayed (`src/shared/contract-changes/kept-files-refused.md`).
 A computer that does not list `kept-files-there` gets no `keep` and keeps nothing apart.
 A removal, or leaving a home that is gone, deletes `kept-files/` with the rest (above, "Removed"), since no home sends its order after that.
 

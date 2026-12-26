@@ -232963,6 +232963,43 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
     return `Open folder`;
   }
+  function settingsGeneralKeptFilesRefusedOn(input2) {
+    const computer = input2.computer;
+    const reason = input2.reason;
+    switch (currentLanguage()) {
+      case "ar":
+        return `تعذّر على ${computer} حذف بعض الملفات: ${reason}`;
+      case "cs":
+        return `Na počítači ${computer} se některé soubory nepodařilo smazat: ${reason}`;
+      case "de":
+        return `Auf ${computer} konnten einige Dateien nicht gelöscht werden: ${reason}`;
+      case "es":
+        return `En ${computer} no se pudieron eliminar algunos archivos: ${reason}`;
+      case "fr":
+        return `Sur ${computer}, certains fichiers n’ont pas pu être supprimés : ${reason}`;
+      case "ja":
+        return `${computer}で一部のファイルを削除できませんでした：${reason}`;
+      case "ko":
+        return `${computer}에서 일부 파일을 삭제하지 못했습니다: ${reason}`;
+      case "pl":
+        return `Na komputerze ${computer} nie udało się usunąć niektórych plików: ${reason}`;
+      case "pt-BR":
+        return `Em ${computer}, não foi possível excluir alguns arquivos: ${reason}`;
+      case "ru":
+        return `На компьютере ${computer} не удалось удалить некоторые файлы: ${reason}`;
+      case "vi":
+        return `Không thể xóa một số tệp trên ${computer}: ${reason}`;
+      case "zh-Hans":
+        return `${computer} 上有些文件无法删除：${reason}`;
+      case "zh-Hant":
+        return `${computer} 上有些檔案無法刪除：${reason}`;
+      case "en-XA":
+        return `[${computer} çöûļð ñöţ ðéļéţé šöɱé öƒ ţĥé ƒîļéš: ${reason} ~~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `${computer}‮ could not delete some of the files: ‬${reason}`;
+    }
+    return `${computer} could not delete some of the files: ${reason}`;
+  }
   function settingsGeneralKeptFilesRemove() {
     switch (currentLanguage()) {
       case "ar":
@@ -356704,6 +356741,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     settingsGeneralKeptFilesKeep,
     settingsGeneralKeptFilesLength,
     settingsGeneralKeptFilesOpen,
+    settingsGeneralKeptFilesRefusedOn,
     settingsGeneralKeptFilesRemove,
     settingsGeneralKeptFilesRemoveConfirm,
     settingsGeneralKeptFilesRemoveQuestion,
@@ -365642,6 +365680,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     "settingsGeneralKeptFilesKeep": [],
     "settingsGeneralKeptFilesLength": [],
     "settingsGeneralKeptFilesOpen": [],
+    "settingsGeneralKeptFilesRefusedOn": ["computer", "reason"],
     "settingsGeneralKeptFilesRemove": [],
     "settingsGeneralKeptFilesRemoveConfirm": [],
     "settingsGeneralKeptFilesRemoveQuestion": [],
@@ -387761,6 +387800,11 @@ ${startersHtml()}`;
     bytes: number().nonnegative()
   });
   const KEPT_FILES_ORDER = "inf:computer:kept-files";
+  object({
+    tasks: array(keptFilesThereSchema),
+    removed: array(keptFilesThereSchema),
+    refused: string().max(4e3).optional()
+  });
   ({
     [KEPT_FILES_ORDER]: {
       request: tuple([
@@ -387768,11 +387812,7 @@ ${startersHtml()}`;
           closedBy: number().nullable(),
           keptBy: number().optional()
         })
-      ]),
-      response: object({
-        tasks: array(keptFilesThereSchema),
-        removed: array(keptFilesThereSchema)
-      })
+      ])
     }
   });
   array(

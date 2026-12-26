@@ -8,18 +8,23 @@ import { join } from "node:path";
  */
 export function removeAll(path: string): boolean {
   try {
-    rmSync(path, { recursive: true, force: true });
-    return true;
-  } catch {
-    // Tried once more below.
-  }
-  try {
-    writable(path);
-    rmSync(path, { recursive: true, force: true });
+    removeWhole(path);
     return true;
   } catch {
     return false;
   }
+}
+
+/** `removeAll`, throwing what still refuses. */
+export function removeWhole(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+    return;
+  } catch {
+    // Tried once more below.
+  }
+  writable(path);
+  rmSync(path, { recursive: true, force: true });
 }
 
 function writable(path: string): void {

@@ -35,6 +35,8 @@ import { openFound, plainFiles } from "../files/noFollow";
 import { writePiece } from "../files/pieces";
 import { KeyedTurns } from "../keyedTurns";
 import { rm } from "../plainFs";
+import { removeUnlocking } from "../removePastRefusals";
+import { removeWhole } from "../removeWhole";
 import type { JobRowStore } from "../session/conversationRules";
 import { isStaging, removeStaging } from "../session/stagingFolders";
 import { AppendLog } from "../storage/appendLog";
@@ -158,6 +160,12 @@ const PLACED_KEPT_PARTS: ReadonlySet<string> = new Set([
 /** One Secrets receipt as a task here keeps it: the route's closed receipt shape, so no value fits. */
 export type KeptSecretReceipt = z.infer<typeof placedSecretReceiptSchema>;
 
+/** Waits for a step's deletes, and fails as the first that refused, which the home reads. */
+async function deleted(deletes: Promise<unknown[]>[]): Promise<void> {
+  const refusals = (await Promise.all(deletes)).flat();
+  if (refusals.length > 0) throw refusals[0];
+}
+
 export class PlacedTasks {
   readonly tasksDir: string;
   private readonly trashDir: string;
@@ -217,9 +225,9 @@ export class PlacedTasks {
     );
     this.tasksDir = join(dataDir, "tasks");
     this.trashDir = join(dataDir, "worktree-trash");
-    this.kept = new KeptFilesStore(join(dataDir, "kept-files"), this.trashDir, (dir) => {
-      void rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    });
+    this.kept = new KeptFilesStore(join(dataDir, "kept-files"), this.trashDir, (dir) =>
+      removeUnlocking(dir),
+    );
     migrateConversations(dataDir);
   }
 
@@ -332,7 +340,7 @@ export class PlacedTasks {
    * (`SessionHost`, `inf:session:remove`).
    */
   remove(task: string): void {
-    rmSync(this.folders(task).root, { recursive: true, force: true });
+    removeWhole(this.folders(task).root);
     this.unsaved.delete(task);
     this.outboxFiles.delete(task);
     this.known?.open.delete(task);
@@ -347,15 +355,15 @@ export class PlacedTasks {
     task: string,
     keep?: KeptFilesKeep,
   ): Promise<WorkOrderResponse<"inf:session:clean-temp">> {
-    const deletes: Promise<void>[] = [];
+    const deletes: Promise<unknown[]>[] = [];
     const result = await removeOwnedTempFolder(
       this.folders(task).root,
       this.trashDir,
       task,
-      (dir) => deletes.push(rm(dir, { recursive: true, force: true })),
+      (dir) => deletes.push(removeUnlocking(dir)),
       keep ? (temp) => this.kept.keepTemp(task, temp, keep) : undefined,
     );
-    await Promise.all(deletes);
+    await deleted(deletes);
     if (result.status === "kept") return { status: "removed", bytes: result.bytes, kept: true };
     return result;
   }
@@ -380,11 +388,11 @@ export class PlacedTasks {
       if (names.length === 0) return { removedFiles: [], bytes: 0, keptFiles: [], keptBytes: 0 };
       return this.kept.keepLeftovers(task, root, names, keep);
     }
-    const deletes: Promise<void>[] = [];
+    const deletes: Promise<unknown[]>[] = [];
     const result = await removeTaskLeftovers(root, this.trashDir, task, PLACED_KEPT_PARTS, (dir) =>
-      deletes.push(rm(dir, { recursive: true, force: true })),
+      deletes.push(removeUnlocking(dir)),
     );
-    await Promise.all(deletes);
+    await deleted(deletes);
     return result;
   }
 

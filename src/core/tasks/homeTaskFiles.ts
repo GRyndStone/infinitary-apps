@@ -1,5 +1,6 @@
 import { dirname, join } from "node:path";
 import { type DeviceView, deviceRunsWork } from "@shared/devices";
+import * as m from "@shared/i18n/messages.generated";
 import {
   KEPT_FILES_LENGTHS,
   type KeptFilesComputers,
@@ -15,7 +16,7 @@ import type { WorkDevices } from "../placed/workDevices";
 import type { SettingsStore } from "../storage/settingsStore";
 import type { WorkspaceService } from "../workspace/workspaceService";
 import { ClosedTaskFiles, type ClosedTaskFilesOptions } from "./closedTaskFiles";
-import { KeptFilesElsewhere } from "./keptFilesElsewhere";
+import { KeptFilesElsewhere, type KeptFilesRefusal } from "./keptFilesElsewhere";
 import { keptGoes } from "./keptFilesStore";
 import { KeptWorkingFiles, type KeptWorkingFilesOptions } from "./keptWorkingFiles";
 import type { LeftoverPrograms } from "./leftoverPrograms";
@@ -31,9 +32,16 @@ import {
 /** Settings → General's Keep a closed task's working files, over its passes. */
 export type KeptFilesControl = {
   view(): KeptFilesView;
-  /** Saves the length, then runs every pass, so a shorter time deletes what it ends at once. */
+  /**
+   * Saves the length, then runs every pass, so a shorter time deletes what it
+   * ends at once; throws what refused once the rest is gone, the length saved.
+   */
   setLength(length: KeptFilesLength): Promise<KeptFilesView>;
-  /** Deletes every kept file for good, here now and on each computer that runs work at its next pass (Remove, and a purge). */
+  /**
+   * Deletes every kept file for good, here and on each computer in reach that
+   * runs work now, and on the others at their next pass (Remove, and a purge);
+   * throws what refused once the rest is gone.
+   */
   removeAll(): Promise<KeptFilesView>;
   /** The Kept working files folder on this computer. */
   folder(): string;
@@ -234,25 +242,35 @@ export function startHomeTaskFiles(
     for (const length of KEPT_FILES_LENGTHS) goes[length] += here.goes[length];
     return { ...here, goes };
   };
+  // This computer's refusal leads; another's says which computer it is on.
+  const sayRefused = (here: readonly unknown[], there: readonly KeptFilesRefusal[]): void => {
+    if (here.length > 0) throw here[0];
+    const [refused] = there;
+    if (!refused) return;
+    const computer =
+      devices.list().find((device) => device.id === refused.deviceId)?.name ?? refused.deviceId;
+    throw new Error(m.settingsGeneralKeptFilesRefusedOn({ computer, reason: refused.reason }));
+  };
   return {
     view,
     setLength: async (length) => {
       settings.setKeptFilesLength(length);
-      await Promise.all([
+      const [here, there] = await Promise.all([
         kept.sweep(),
         elsewhere.sweep(),
         closedTaskFiles.sweep(),
         taskTempFiles.sweep(),
       ]);
+      sayRefused(here, there);
       return view();
     },
     removeAll: async () => {
-      try {
-        await kept.removeAll();
-      } finally {
-        // Whatever refused here, each other computer hears the Remove now.
-        await elsewhere.sweep();
-      }
+      const here = await kept.removeAll().then(
+        () => [],
+        (refused: unknown) => [refused],
+      );
+      // Whatever refused here, each other computer hears the Remove now.
+      sayRefused(here, await elsewhere.sweep());
       return view();
     },
     folder: () => kept.folder(),
