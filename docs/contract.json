@@ -181781,6 +181781,9 @@
                   },
                   "reason": {
                     "type": "string"
+                  },
+                  "replaces": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -183614,6 +183617,9 @@
                   },
                   "input": {},
                   "reason": {
+                    "type": "string"
+                  },
+                  "replaces": {
                     "type": "string"
                   }
                 },
