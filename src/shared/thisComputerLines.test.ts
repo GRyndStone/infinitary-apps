@@ -87,7 +87,7 @@ function windowLines(): string[] {
     m.accountsClaudeLoginUnreadable({ here: computer }),
     m.accountsClaudeLoginUnreadableReopen({ here: computer }),
     m.settingsIntegrationsCommandIntro({ computer }),
-    m.settingsOutsideDataDescription({ what: "web pages", computer, days: 30 }),
+    m.settingsOutsideDataDescription({ what: "web pages", computer, days: "30" }),
     m.settingsWebsiteSignInsRemoveAllHint({ computer }),
     m.settingsWebsiteSignInsOnHere(),
     m.placeOnThisComputer(),
@@ -112,7 +112,10 @@ describe("lines that name this computer", () => {
         ...facts().map((fact) => wordSaid(fact)),
         ...windowLines(),
       ]);
-      expect(lines.filter((line) => MISREAD[language].test(line))).toEqual([]);
+      expect(lines).not.toContain(undefined);
+      expect(lines.filter((line) => line !== undefined && MISREAD[language].test(line))).toEqual(
+        [],
+      );
     });
 
   it("words the joined computer's line in each language", () => {
