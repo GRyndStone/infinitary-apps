@@ -761,11 +761,22 @@ export class SecretsSettings {
     const value = Buffer.from(input.value);
     let saved: SecretsView["saved"];
     try {
-      // Setting storage up asks this computer's own system, so only its own window starts it.
+      // Setting storage up asks this computer's own system, so only its own window starts it,
+      // except on a headless computer whose unlocked keyring has no local window to initialize it.
       const elsewhere = fromAnotherWindow();
-      const owner = await this.ready(!elsewhere);
       const replacing = input.expectedVersion !== 0 || input.expectedRevision !== null;
-      if (elsewhere && owner?.protected.availability === "uninitialized")
+      const headless =
+        elsewhere && this.options.screen !== undefined && !(await this.options.screen());
+      const current = headless ? await this.ready() : undefined;
+      const initialize =
+        !elsewhere ||
+        (headless &&
+          !replacing &&
+          current?.protected.availability === "uninitialized" &&
+          !(await current.protected.setup()) &&
+          (await secretAllowsWhere(current.protected)) !== "nowhere");
+      const owner = await this.ready(initialize);
+      if (elsewhere && !headless && owner?.protected.availability === "uninitialized")
         this.message = this.onlyThere();
       else if (!owner) this.message = SECRETS_WORDS.disabled;
       // A new secret the crew could never use is not kept (docs/secrets.md,
@@ -938,7 +949,12 @@ export class SecretsSettings {
           sealReading(this.options) === "recover"
         )
           await this.recovery.recoverSeal(owner, action.password.value, there);
-        else
+        else {
+          const headless = this.options.screen !== undefined && !(await this.options.screen());
+          const neededOpen =
+            owner.protected.availability === "locked" ||
+            owner.protected.availability === "unavailable" ||
+            (await owner.protected.setup()) === "no-keyring";
           this.message = await unlockStorage(
             this.options,
             owner.protected,
@@ -946,6 +962,15 @@ export class SecretsSettings {
             { remote, there },
             () => this.onlyThere(),
           );
+          if (action.password && this.message === null && (!remote || headless) && neededOpen) {
+            const reopened = await this.ready();
+            if (
+              reopened?.protected.availability === "uninitialized" &&
+              !(await reopened.protected.setup())
+            )
+              await this.ready(true);
+          }
+        }
         break;
       }
       case "review-use":
@@ -1046,6 +1071,12 @@ export class SecretsSettings {
         break;
       }
       case "ask-phone":
+        if (
+          setUp &&
+          owner.protected.availability === "uninitialized" &&
+          !(await owner.protected.setup())
+        )
+          await this.ready(true);
         this.enrollments.ask(action.paired, askingViewLists(SIGNED_SECRET_UPKEEP));
         break;
       case "cancel-phone":
