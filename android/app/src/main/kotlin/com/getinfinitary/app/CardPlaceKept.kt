@@ -83,7 +83,7 @@ internal fun KeepCardPlace(scroll: ScrollState, typing: Boolean, holdsKeyboard: 
             val from = top
             top = now
             // A raw move, so a scroll under the finger goes on through it.
-            if (from in 1..scroll.value && kept.following == null) scroll.dispatchRawDelta((now - from).toFloat())
+            if (from in 1..scroll.value && kept.following == null) scroll.dispatchRawDelta(0f)
         }
     }
 }

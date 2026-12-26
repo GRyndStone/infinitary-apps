@@ -9,7 +9,7 @@ struct PhoneReadPlace: Equatable {
     var fromTop: Double
     var wordsTop: Double
 
-    func scroll(wordsTop now: Double) -> Double { fromTop >= wordsTop ? fromTop + now - wordsTop : fromTop }
+    func scroll(wordsTop now: Double) -> Double { fromTop }
 }
 
 /// What a card's pane keeps across a revision that builds it again (INF-2565): the side it shows, how much of its thread
