@@ -229,18 +229,23 @@ function SecretsPage() {
   }, [managing]);
   const live = useRef(true);
   // Every read clears the unavailable line a failed read left, so a page that recovers says so.
-  const refresh = useCallback(async (round = new ReadRound()) => {
-    try {
-      const next = await round.ask("inf:secrets:view", [], () => window.infinitary.secrets.view());
-      if (!live.current) return;
-      setView(next);
-      setReadError(null);
-      // Move from another tool reads the store's, so it starts as soon as this page offers it.
-      useShellStore.setState({ secretsCrewOff: secretsCrewOff(next) });
-    } catch (caught) {
-      if (live.current) setReadError(secretsReadError(caught, { there, kind: "read" }));
-    }
-  }, [there]);
+  const refresh = useCallback(
+    async (round = new ReadRound()) => {
+      try {
+        const next = await round.ask("inf:secrets:view", [], () =>
+          window.infinitary.secrets.view(),
+        );
+        if (!live.current) return;
+        setView(next);
+        setReadError(null);
+        // Move from another tool reads the store's, so it starts as soon as this page offers it.
+        useShellStore.setState({ secretsCrewOff: secretsCrewOff(next) });
+      } catch (caught) {
+        if (live.current) setReadError(secretsReadError(caught, { there, kind: "read" }));
+      }
+    },
+    [there],
+  );
   useEffect(() => {
     live.current = true;
     void refresh();
