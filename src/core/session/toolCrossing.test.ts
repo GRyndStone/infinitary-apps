@@ -14,6 +14,7 @@ const EVERY_CHANGE = [
   "tasks-tag",
   "tasks-side-effect",
   "task-markers",
+  "check-list-card",
 ];
 
 /**

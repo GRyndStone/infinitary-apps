@@ -98,14 +98,18 @@ async function stored(page: Page, marker: string) {
   return id ? readSavedData(userDataDir, (db) => new TaskStore(db).get(id)?.delivery) : undefined;
 }
 
-/** The task's timeline row holding what the crewmate reported the app answered. */
+/** What the crewmate reported the app answered; the timeline's other row for that report cuts its words. */
 const answers = (page: Page, marker: string) =>
   page.evaluate(
     async ([mark, lead]) => {
       const { tasks } = await window.infinitary.tasks.board();
       const task = tasks.find((item: TaskView) => item.title.includes(mark as string));
       const detail = task ? await window.infinitary.tasks.detail(task.id) : undefined;
-      return detail?.events.find((event) => event.text.includes(lead as string))?.text ?? "";
+      return (
+        detail?.events.find(
+          (event) => event.kind === "report" && event.text.startsWith(lead as string),
+        )?.text ?? ""
+      );
     },
     [marker, CHECK_ANSWERS_LEAD],
   );

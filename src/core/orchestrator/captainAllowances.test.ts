@@ -522,6 +522,7 @@ describe("a yes the captain gave on a crewmate's card", () => {
     });
     await live.check("own-account-twice", OWN_ACCOUNT.id);
     await show("own-account-twice", card.id);
+    await endTurn(h.crewmate, h.taskId, "Both checks wait on your approval again.");
     expect(h.supervisor.cards.shown(card.id)?.body).toContain(cost);
     h.supervisor.cardActions.act(card.id, "approve", "chrome", {
       answers: [

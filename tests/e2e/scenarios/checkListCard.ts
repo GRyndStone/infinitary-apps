@@ -106,6 +106,7 @@ function steps(
   asked: { planned: PlannedCheck[]; checks: PlannedCheck[]; title: string; body: string },
 ): ScriptedCall[] {
   const [first, ...rest] = asked.checks.map((check) => `ask-${check.id}`);
+  if (!first) throw new Error("The scripted card asks about at least one check.");
   return [
     record("These checks run against the real services.", {
       kind: "plan",
