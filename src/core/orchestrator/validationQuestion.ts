@@ -226,7 +226,9 @@ function checkListStrip(
   const text = escapeCardText;
   const rows = permissions.map(({ request, scenario }, index) =>
     [
-      '<li class="inf-ask"><div class="inf-ask-head">',
+      // A step between questions shows the nearest group round the box it lands
+      // on, so without its own each step would show the whole list.
+      `<li class="inf-ask"><div role="group" aria-label="${text(scenario.action)}"><div class="inf-ask-head">`,
       `<span class="inf-ask-n">${index + 1}</span>`,
       `<span class="inf-ask-name inf-ask-call">${text(scenario.action)}</span>`,
       `<label class="inf-ask-out"><input type="checkbox" name="${text(checkRowField(request.id))}" value="${CHECK_ROW_VALUE}" aria-label="${text(`${m.secretsRowsAllow()}: ${scenario.action}`)}" checked> ${text(m.secretsRowsAllow())}</label>`,
@@ -234,7 +236,7 @@ function checkListStrip(
       '<dl class="inf-ask-input">',
       `<dt>${text(m.cardCheckListUses())}</dt><dd>${text(scenario.resources ?? "")}</dd>`,
       `<dt>${text(m.cardCheckListCost())}</dt><dd>${text(scenario.cost ?? "")}</dd>`,
-      "</dl></li>",
+      "</dl></div></li>",
     ].join(""),
   );
   return [

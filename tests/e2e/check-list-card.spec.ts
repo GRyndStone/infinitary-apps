@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { CardChoiceUnavailableError } from "../../src/core/orchestrator/cardActions";
 import { openDatabase } from "../../src/core/storage/db";
 import { TaskStore } from "../../src/core/storage/taskRecords";
 import type { TaskView } from "../../src/shared/tasks";
@@ -121,7 +122,7 @@ const answers = (page: Page, marker: string) =>
 test("the keys untick one check of three, and the yes covers the other two alone", async () => {
   const { page, app } = launched;
   const frame = await askedOn(page, CHECK_LIST_MARKER, CHECK_LIST_TITLE);
-  const row = (check: { action: string }) => frame.getByLabel(check.action);
+  const row = (check: { action: string }) => frame.getByRole("checkbox", { name: check.action });
   const approve = page.getByRole("button", { name: CHECK_APPROVE.label, exact: true });
 
   await expect(frame.getByRole("checkbox")).toHaveCount(LISTED_CHECKS.length);
@@ -140,15 +141,21 @@ test("the keys untick one check of three, and the yes covers the other two alone
   await untilFocused(row(CLAUDE_CHECK));
   await row(CLAUDE_CHECK).press("Tab");
   await untilFocused(row(CODEX_CHECK));
-  await row(CODEX_CHECK).press("Tab");
+  // A step shows the row it lands on, never the whole list.
+  await pressWindowKey(app, "J", ["meta"]);
   await untilFocused(row(TARIFF_CHECK));
+  await expect(frame.locator("[data-inf-revision-highlight]")).toHaveAccessibleName(
+    TARIFF_CHECK.action,
+  );
 
   // With no row ticked there is nothing to approve, so the click is refused and the card stays.
   for (const check of LISTED_CHECKS) await pressKey(row(check), "Space");
   for (const check of LISTED_CHECKS) await expect(row(check)).not.toBeChecked();
   await focusOn(approve);
   await approve.press("Enter");
-  await expect(shownEntry(page).getByRole("alert")).toContainText("Tick at least one check");
+  await expect(shownEntry(page).getByRole("alert")).toHaveText(
+    new CardChoiceUnavailableError("nothing-ticked").message,
+  );
   await expect(shownCard(page, CHECK_LIST_TITLE)).toBeVisible();
 
   await focusOn(row(CLAUDE_CHECK));
@@ -205,7 +212,7 @@ test("the keys untick one check of three, and the yes covers the other two alone
 test("a list asked again ticks its changed and added checks, and keeps the captain's own untick", async () => {
   const { page } = launched;
   const frame = await askedOn(page, LIST_AGAIN_MARKER, LIST_AGAIN_TITLE);
-  const row = (check: { action: string }) => frame.getByLabel(check.action);
+  const row = (check: { action: string }) => frame.getByRole("checkbox", { name: check.action });
   await focusOn(row(CODEX_CHECK));
   await pressKey(row(CODEX_CHECK), "Space");
   await expect(row(CODEX_CHECK)).not.toBeChecked();
