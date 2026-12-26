@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { readMethodTemplates } from "../scripts/intake/draft-check.mjs";
 import { owedItems } from "../scripts/intake/owed-items.mjs";
 import { windowOf } from "../scripts/intake/sending.mjs";
-import { fetchItems } from "../scripts/intake/shadow/fetch-items.mjs";
+import { fetchItems, REQUIRED_STATUSES } from "../scripts/intake/shadow/fetch-items.mjs";
 import { gitHubReader } from "../scripts/intake/shadow/github.mjs";
 import { handoffFiles, readDigests } from "../scripts/intake/shadow/handoff.mjs";
 import { ideaOf } from "../scripts/intake/shadow/idea.mjs";
@@ -48,21 +48,25 @@ import {
  * exactly one side's list, GitHub's or the local rounds'. An open issue is owed a reply when the crew
  * never answered it or someone outside wrote after the crew's newest reply. Every filing age below,
  * every history of up to three comments, every label that names a side, and issues, closed issues
- * and pull requests run through both real lists, once with every comment read and once with the
- * window an hour-old round leaves. The side expected is worked out here from the page's words ("What
- * a round lists"), never by the lists' code.
+ * and pull requests run through both real lists, each side reading every comment or only those of the
+ * window an hour-old round leaves, in all four pairs. The side expected is worked out here from the
+ * page's words ("What a round lists"), never by the lists' code. The page's one exception, an issue
+ * whose oldest unanswered words come before a side's window, is counted, and may be nothing else.
  */
 describe("Rule: every owed issue is on exactly one side's list", () => {
   const NOW = Date.parse("2026-12-27T18:00:00Z");
-  // Newest first, close to both moments the two sides change over at.
+  // Newest first, close to both moments the two sides change over at, and two before the window.
   const AGES = [
     HOUR,
     5 * HOUR + 44 * MINUTE,
     5 * HOUR + 46 * MINUTE,
     6 * HOUR - MINUTE,
     6 * HOUR,
+    20 * HOUR,
     30 * HOUR,
   ];
+  /** How far back a side reads comments whose last round started an hour ago: that hour and 6 more. */
+  const WINDOW = 7 * HOUR;
   const WRITERS = ["author", "maintainer", "GitHub's reply"] as const;
   const SIDE_LABELS = [
     null,
@@ -92,8 +96,16 @@ describe("Rule: every owed issue is on exactly one side's list", () => {
     if (lastCrew < 0) return filed;
     return said[lastCrew + 1]?.age ?? null;
   };
+  /** The same as one side can tell it from the comments it read. */
+  const owedAsRead = (filed: number, said: Said[], wide: boolean) => {
+    const read = wide ? said : said.filter(({ age }) => age <= WINDOW);
+    // An older report's first words may have been answered before the window, so only new ones count.
+    const mayBeAnswered = !wide && filed > WINDOW && said.length > 0;
+    if (mayBeAnswered && read.every(({ by }) => by === "author")) return read[0]?.age ?? null;
+    return owedFor(filed, read);
+  };
 
-  function sides(filed: number, said: Said[], label: string | null, kind: string, wide: boolean) {
+  function listed(filed: number, said: Said[], label: string | null, kind: string, wide: boolean) {
     const url = "https://api.github.com/issues/77";
     const thing = {
       number: 77,
@@ -125,47 +137,63 @@ describe("Rule: every owed issue is on exactly one side's list", () => {
       since,
     };
     const taken = githubTakes(owedItems(saved), { open: saved.open, now: NOW });
-    const onGitHub = [...taken.batches.flat(), ...taken.handOver.map((each) => each.number)];
     const onLocal = owedItems({ ...saved, local: { now: NOW, sends: true } }).batches.flat();
-    return { github: onGitHub.length, local: onLocal.length };
+    return { github: taken.batches.flat().length + taken.handOver.length, local: onLocal.length };
   }
 
-  it("holds for every filing age, history, label and kind, with every comment read and in a round's window", () => {
-    const seen = { cases: 0, github: 0, local: 0, neither: 0, beyond: 0 };
+  /** What each side's list should hold of the item, from the comments that side read. */
+  function expected(
+    filed: number,
+    said: Said[],
+    label: string | null,
+    kind: string,
+    wide: boolean,
+  ) {
+    const owed = owedAsRead(filed, said, wide);
+    if (label === WAITING) return { github: 0, local: 0 };
+    if (kind === "closed issue") {
+      const last = said.at(-1);
+      return { github: 0, local: Number(last?.by === "author" && (wide || last.age <= WINDOW)) };
+    }
+    // Its step or its offer is still owed, whatever the comments say.
+    if (kind === "issue" && (label === NEEDS_REPRODUCE || label === NEEDS_MAINTAINER))
+      return { github: 0, local: 1 };
+    if (owed === null) return { github: 0, local: 0 };
+    const githubs = kind === "issue" && label !== "pr-welcome" && owed < 6 * HOUR;
+    return { github: Number(githubs), local: Number(!githubs) };
+  }
+
+  it("holds for every filing age, history, label, kind and pair of windows, but for words older than a window", () => {
+    const seen = { cases: 0, one: 0, none: 0, both: 0, neither: 0 };
     for (const filed of AGES)
       for (const said of histories(filed, 3))
         for (const label of SIDE_LABELS)
-          for (const kind of KINDS_LISTED)
-            for (const wide of [true, false]) {
-              const owed = owedFor(filed, said);
-              // A window sees no unanswered report older than itself once someone wrote on it: the
-              // day's first round, which reads every comment, lists that one.
-              const crewWrote = said.some(({ by }) => by !== "author");
-              if (!wide && filed === 30 * HOUR && said.length && !crewWrote) {
-                seen.beyond++;
-                continue;
+          for (const kind of KINDS_LISTED) {
+            const at = JSON.stringify({ filed: filed / HOUR, said, label, kind });
+            const [full, windowed] = [true, false].map((wide) => {
+              const lists = listed(filed, said, label, kind, wide);
+              expect(lists, `${at}, ${wide ? "every comment" : "a window"}`).toEqual(
+                expected(filed, said, label, kind, wide),
+              );
+              return lists;
+            }) as [ReturnType<typeof listed>, ReturnType<typeof listed>];
+            const owed = kind === "closed issue" || label === WAITING ? null : owedFor(filed, said);
+            for (const { github } of [full, windowed])
+              for (const { local } of [full, windowed]) {
+                seen.cases++;
+                if (github + local === 1) seen.one++;
+                else if (owed === null) seen.none++;
+                else {
+                  // Each window reaches past the 6 hours GitHub answers in, so no such issue is here.
+                  expect(owed, at).toBeGreaterThan(WINDOW);
+                  seen[github ? "both" : "neither"]++;
+                }
               }
-              const handedOver = label === NEEDS_REPRODUCE || label === NEEDS_MAINTAINER;
-              let expected = { github: 0, local: 0 };
-              if (label === WAITING) expected = { github: 0, local: 0 };
-              else if (kind === "closed issue")
-                expected = { github: 0, local: Number(said.at(-1)?.by === "author") };
-              // Its step or its offer is still owed, whatever the comments say.
-              else if (kind === "issue" && handedOver) expected = { github: 0, local: 1 };
-              else if (owed === null) expected = { github: 0, local: 0 };
-              else if (kind === "issue" && label !== "pr-welcome" && owed < 6 * HOUR)
-                expected = { github: 1, local: 0 };
-              else expected = { github: 0, local: 1 };
-              const at = JSON.stringify({ filed: filed / HOUR, said, label, kind, wide });
-              expect(sides(filed, said, label, kind, wide), at).toEqual(expected);
-              seen.cases++;
-              seen.github += expected.github;
-              seen.local += expected.local;
-              seen.neither += Number(!expected.github && !expected.local);
-            }
-    // 636 histories over the six ages, 6 labels, 3 kinds, 2 windows.
-    expect(seen.cases + seen.beyond).toBe(636 * 6 * 3 * 2);
-    expect(Math.min(seen.github, seen.local, seen.neither)).toBeGreaterThan(500);
+          }
+    // 1,330 histories over the seven ages, 6 labels, 3 kinds, 4 pairs of windows.
+    expect(seen.cases).toBe(1330 * 6 * 3 * 4);
+    expect(seen.one).toBeGreaterThan(10_000);
+    expect(Math.min(seen.both, seen.neither)).toBeGreaterThan(0);
   });
 });
 
@@ -332,6 +360,58 @@ describe("GitHub's draft in the hand-off", () => {
 });
 
 describe("a pull request's conflict with main", () => {
+  /** GitHub's answers for pull request 398, whose state it gives as `states`, one a look. */
+  function pullReader(states: readonly string[], statuses: object[] = []) {
+    const left: string[] = [...states];
+    const read: string[] = [];
+    const fetchImpl = async (url: string) => {
+      const { pathname } = new URL(url);
+      read.push(pathname);
+      const pull = {
+        number: 398,
+        state: "open",
+        created_at: "2026-12-18T16:02:00Z",
+        user: { login: "octo-author", type: "User" },
+        maintainer_can_modify: true,
+        head: { sha: "0f3c9f1b2d4e5a6978c0d1e2f3a4b5c6d7e8f901" },
+      };
+      const answers: [string, unknown][] = [
+        ["/comments", []],
+        ["/files", []],
+        ["/permission", { permission: "read" }],
+        ["/status", { statuses }],
+        ["/check-runs", { check_runs: [] }],
+        ["/actions/runs", { workflow_runs: [] }],
+      ];
+      const known = answers.find(([end]) => pathname.endsWith(end));
+      const body = known
+        ? known[1]
+        : pathname.endsWith("/pulls/398")
+          ? { ...pull, mergeable_state: left.shift() }
+          : { ...pull, pull_request: {} };
+      return new Response(JSON.stringify(body), { status: 200 });
+    };
+    const gh = gitHubReader({
+      repository: "infinitary-labs/infinitary-apps",
+      token: "",
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    return { gh, left, read };
+  }
+  const PASSED = REQUIRED_STATUSES.map((context) => ({ context, state: "success" }));
+  // GitHub works a conflict out only once asked, so the second look comes last, whether or not the
+  // pull request's words are read.
+  it.each([
+    ["one whose statuses pass", PASSED],
+    ["one a status is missing on", []],
+  ])("looks again after every other read, on %s", async (_, statuses) => {
+    const { gh, read } = pullReader(["unknown", "dirty"], statuses);
+    const { items } = await fetchItems(gh, [398]);
+    expect(items[0]!.pull).toMatchObject({ conflicts: true, read: statuses.length > 0 });
+    expect(read.at(-1)).toMatch(/\/pulls\/398$/);
+    expect(read.some((path) => path.endsWith("/files"))).toBe(statuses.length > 0);
+  });
+
   // INF-18185's ask of the local reader, which INF-18783 brings to GitHub's: GitHub says it, never the
   // reader's own judgment, and a state GitHub has not worked out is unknown, not clean.
   it.each([
@@ -342,33 +422,7 @@ describe("a pull request's conflict with main", () => {
     [["unknown", "unknown"], null],
     [["draft"], null],
   ] as const)("reads %j from GitHub as %s", async (states, conflicts) => {
-    const left: string[] = [...states];
-    const fetchImpl = async (url: string) => {
-      const { pathname } = new URL(url);
-      const pull = {
-        number: 398,
-        state: "open",
-        created_at: "2026-12-18T16:02:00Z",
-        user: { login: "octo-author", type: "User" },
-        maintainer_can_modify: true,
-        head: { sha: "0f3c9f1b2d4e5a6978c0d1e2f3a4b5c6d7e8f901" },
-      };
-      const body = pathname.endsWith("/comments")
-        ? []
-        : pathname.endsWith("/permission")
-          ? { permission: "read" }
-          : pathname.endsWith("/status")
-            ? { statuses: [] }
-            : pathname.endsWith("/pulls/398")
-              ? { ...pull, mergeable_state: left.shift() }
-              : { ...pull, pull_request: {} };
-      return new Response(JSON.stringify(body), { status: 200 });
-    };
-    const gh = gitHubReader({
-      repository: "infinitary-labs/infinitary-apps",
-      token: "",
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+    const { gh, left } = pullReader(states);
     const { items } = await fetchItems(gh, [398]);
     expect(items[0]!.pull).toMatchObject({ conflicts });
     expect(left).toEqual([]);

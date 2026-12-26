@@ -1,7 +1,7 @@
 /**
  * What GitHub's side of intake does, and the clock that keeps it and the local rounds apart
- * (docs/outside-intake.md, "On GitHub"). Both sides read this one file, so they always agree on who
- * has an issue owed a reply: GitHub until it was owed one for `LOCAL_AFTER`, the local rounds from
+ * (docs/outside-intake.md, "On GitHub"). Both sides read this one file, so they change over at the
+ * same moment: GitHub has an issue until it was owed a reply for `LOCAL_AFTER`, the local rounds from
  * then on, and an issue with a hand-off label the local rounds at once.
  */
 
@@ -41,7 +41,10 @@ export const localFrom = (iso) => Date.parse(iso) + LOCAL_AFTER;
 
 /**
  * Whether an unlabeled issue owed an answer since `iso` is on GitHub's list, and so not on a local
- * round's. Each list asks this one question, so no such issue is on both or on neither.
+ * round's. Each list asks this one question, so an issue both date alike is on exactly one. One
+ * whose oldest unanswered words come before the comments a side read is dated there by its newer
+ * words, or not at all: until that side's next full sweep it can be on both lists or on neither.
+ * GitHub posts nothing there, since `postsUntil` counts from its filing.
  */
 export const onGitHubsList = (iso, now) => now < localFrom(iso);
 

@@ -496,7 +496,7 @@ From the digest, the task record and the project's files, the proposer:
 - applies the bug `reproduce` standing answer ("Standing answers"),
   judging each bug by "Which bugs the crew takes" and filing a plain follow-up for every high priority one it drafts a first reply for and every bug labeled `needs reproduce` that no waiting task carries;
 - puts every remaining offer and every non-plain reply ("What is odd") in at most one follow-up titled "Outside intake asks", in the lanes' order ("What a round lists"), and drafts no run approval ("Check starts");
-- scores each idea with no draft from GitHub and gives its `plan` offer one recommendation,
+- scores each idea with no draft from GitHub, or whose draft came with no sound recommendation, and gives its `plan` offer one recommendation,
   `start`,
   `welcome` or `consider rejecting`,
   with its two readings and its reason,
@@ -528,7 +528,7 @@ The proposer reports to the first mate what it filed and closes; it waits on no 
 ### A draft from GitHub
 
 GitHub's side read the issue, drafted its reply and checked that draft before it handed the issue over ("On GitHub").
-So for an issue whose entry holds `github`, the proposer reads nothing and drafts nothing again.
+So for an issue whose entry holds `github`, the proposer reads nothing of the issue and drafts nothing again.
 It adds the one thing GitHub lacks, the task record.
 
 `github` holds:
@@ -553,8 +553,17 @@ The proposer takes these steps:
 
 1. **Check the draft against the task record**, as for any listed issue ("The proposals"): the same work under way, a duplicate of an issue the crew works on, a plan, or a fix.
    When the record says otherwise, the record wins: the proposer files the reply or the silence the record calls for, naming the task by key.
+   Two reasons ask only for a check the round makes itself, so neither makes a draft odd once that check is made:
+   - `an open pull request names it` goes by today's `openPulls`,
+     never by the numbers in the reason,
+     and by the rule for them ("The proposals"),
+     its one-item read included:
+     the issue gets no reply,
+     offer or step while a pull request that says it closes the issue is open,
+     and its reply as usual otherwise;
+   - `released rests on the crew's record` goes by this step.
 2. **File a plain draft in the drafts follow-up**, word for word, with its claims.
-   It is plain when `reasons` is empty and nothing in "What is odd" holds it.
+   It is plain when `reasons` holds nothing but those two and nothing in "What is odd" holds it.
 3. **File every other draft in the asks follow-up**, word for word, with `reasons` as what is odd.
    An idea's ask copies GitHub's recommendation, readings and reason into its `Recommendation:` line, and the replies under each choice.
    Of an idea to start or to welcome, the `accepted` reply still goes in the drafts follow-up when it is plain.
@@ -565,6 +574,11 @@ The proposer writes words of its own only where GitHub's cannot stand, and its e
 - `reply` is null, such as one GitHub left to the task record;
 - the task record calls for another reply;
 - `draft-check.mjs` refuses the draft, or `problems` names one of an idea's replies, and then only that reply;
+- `problems` names an idea's recommendation,
+  its scores or its reason:
+  the proposer then scores the idea from the digest ("Which ideas to start,
+  welcome or reject") and writes the `Recommendation:` line itself,
+  keeping each of GitHub's replies that still stands under a choice it offers;
 - a bug labeled `needs reproduce` has a draft that is not a high priority bug's first reply, since its readers differed and it counts as high ("Which bugs the crew takes").
 
 ## The picks
@@ -650,7 +664,12 @@ a round lists the issue only once it was owed a reply for 6 hours,
 whether since it was filed or since someone wrote on it,
 so an issue GitHub could not answer never waits on it longer.
 Until then the issue is on GitHub's list and on no round's, and from then on the reverse (`onGitHubsList` in `scripts/intake/sending.mjs`).
-GitHub stops posting 15 minutes before that, so the two never answer one issue.
+One case differs, since each side reads comments from a moment of its own:
+an issue whose oldest unanswered words are older than the comments one side read.
+That side counts from any newer words,
+and lists the issue nowhere when there are none,
+so until its next full sweep the issue can be on both lists or on neither.
+GitHub never posts there: it stops posting 5 hours and 45 minutes after an issue was filed, so the two never answer one issue.
 Pull requests, closed items, handed-over issues, issues labeled `pr-welcome` and issues with news never wait for it.
 
 A round other than the day's first sees comments and pushes since the previous round started,
