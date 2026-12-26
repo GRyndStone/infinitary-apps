@@ -61,6 +61,7 @@ class CardsRevisedScrollJourney : CardLayoutJourney() {
         val row = By.text(fixture.getString("reading"))
         cardTitle(title)
         CardNodes.awaitSettled()
+        Thread.sleep(6_000)
         picture("approval-card-top")
         if (title.isNotEmpty()) return
         val card = listed(title)
