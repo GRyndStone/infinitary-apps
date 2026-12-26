@@ -716,7 +716,8 @@ export class MacApprover {
   ) {
     const enrolled = signed && (await this.canRecover(view, paired));
     const ready =
-      view.availability === "available" || (view.availability === "uninitialized" && !view.setup);
+      view.availability === "available" ||
+      (signed && view.availability === "uninitialized" && !view.setup);
     const canSetUp =
       firstSetup &&
       ready &&

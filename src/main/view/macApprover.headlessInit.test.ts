@@ -31,7 +31,7 @@ function makeApprover(canConfirm = true) {
 }
 
 describe("MacApprover.upkeepHere on uninitialized headless homes", () => {
-  it("sets setUpHere when an uninitialized headless home has an open keyring (signed and older homes)", async () => {
+  it("sets setUpHere when a signed uninitialized headless home has an open keyring", async () => {
     const approver = makeApprover(true);
 
     // Signed home advertising local first-approver setup on an uninitialized headless home.
@@ -44,15 +44,15 @@ describe("MacApprover.upkeepHere on uninitialized headless homes", () => {
         true,
       ),
     ).toEqual({ setUpHere: true });
-
-    // Older home (without signed-secret-upkeep) advertising allows: "nowhere" and no setup blocker.
-    expect(
-      await approver.upkeepHere({ ...BASE_VIEW, allows: "nowhere" }, "air", true, false, false),
-    ).toEqual({ setUpHere: true });
   });
 
-  it("omits setUpHere when the store still needs setup or the home is headed", async () => {
+  it("omits setUpHere for older unsigned homes, missing keyrings, or headed homes", async () => {
     const approver = makeApprover(true);
+
+    // Older home without signed-secret-upkeep: cannot advertise remote init on uninitialized storage.
+    expect(
+      await approver.upkeepHere({ ...BASE_VIEW, allows: "nowhere" }, "air", true, false, false),
+    ).toEqual({});
 
     // Keyring missing: cannot set up approver before keyring exists.
     expect(

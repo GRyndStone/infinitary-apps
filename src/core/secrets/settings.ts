@@ -1086,15 +1086,18 @@ export class SecretsSettings {
         );
         break;
       }
-      case "ask-phone":
+      case "ask-phone": {
         if (
           owner.protected.availability === "uninitialized" &&
           !(await owner.protected.setup()) &&
           (!remote || canInitHeadless)
-        )
-          await this.ready(true);
+        ) {
+          const initialized = await this.ready(true);
+          if (initialized?.protected.availability !== "available") break;
+        }
         this.enrollments.ask(action.paired, askingViewLists(SIGNED_SECRET_UPKEEP));
         break;
+      }
       case "cancel-phone":
         this.enrollments.cancel(action.paired);
         break;
