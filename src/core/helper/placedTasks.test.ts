@@ -1,7 +1,8 @@
-import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { removeAll } from "../removeWhole";
 import { PlacedTasks } from "./placedTasks";
 
 // The resource sample reads the open tasks from memory, not from every
@@ -204,4 +205,54 @@ describe("PlacedTasks staged skills", () => {
       expect(readdirSync(skill)).toEqual(["SKILL.md"]);
     },
   );
+});
+
+// INF-18986: a folder a build left read-only, as Go leaves its module cache, stayed on a computer
+// that runs work for good, or kept the task's temporary folder there at every try.
+describe.each([
+  { left: "in them", readOnly: ["go", "rivet@v1.2.0"] },
+  { left: "at their top", readOnly: [] },
+])("PlacedTasks with folders read-only $left", ({ readOnly }) => {
+  const TASK = "a1b2c3d4";
+  const KEEP = { key: "HUL-1", title: "Rivet the hull", closedAt: 1, until: null, at: 1 };
+
+  function worked() {
+    const dataDir = scratchDir("placed-read-only-");
+    onTestFinished(() => void removeAll(dataDir));
+    const tasks = new PlacedTasks(dataDir);
+    const { root, temp, evidence } = tasks.ensure(TASK);
+    for (const folder of [temp, evidence]) {
+      mkdirSync(join(folder, "go", "rivet@v1.2.0"), { recursive: true });
+      writeFileSync(join(folder, "go", "rivet@v1.2.0", "rivet.go"), "package rivet\n");
+      chmodSync(join(folder, ...readOnly), 0o555);
+    }
+    tasks.writeState(TASK, { turn: 1, seq: 1, kept: 1, closed: true });
+    const trash = () => readdirSync(join(dataDir, "worktree-trash"));
+    return { tasks, root, temp, evidence, trash };
+  }
+
+  it("deletes the temporary folder at the close and the leftovers after it", async () => {
+    const { tasks, temp, evidence, trash } = worked();
+    expect((await tasks.removeOwnedTemp(TASK)).status).toBe("removed");
+    expect((await tasks.removeLeftovers(TASK)).removedFiles).toContain("evidence");
+    expect([temp, evidence].filter((folder) => existsSync(folder))).toEqual([]);
+    expect(trash()).toEqual([]);
+  });
+
+  it("moves them apart to keep, and deletes them at the Remove", async () => {
+    const { tasks, temp, evidence, trash } = worked();
+    expect(await tasks.removeOwnedTemp(TASK, KEEP)).toMatchObject({ kept: true });
+    expect((await tasks.removeLeftovers(TASK, KEEP)).keptFiles).toContain("evidence");
+    expect([temp, evidence].filter((folder) => existsSync(folder))).toEqual([]);
+    const answer = await tasks.kept.answer([{ closedBy: null, keptBy: 2 }]);
+    expect(answer).toMatchObject({ tasks: [], removed: [{ task: TASK, key: "HUL-1" }] });
+    expect(answer.refused).toBeUndefined();
+    expect(trash()).toEqual([]);
+  });
+
+  it("deletes the task's folder whole once its home no longer records it", () => {
+    const { tasks, root } = worked();
+    tasks.remove(TASK);
+    expect(existsSync(root)).toBe(false);
+  });
 });
