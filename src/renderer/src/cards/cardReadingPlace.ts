@@ -77,7 +77,6 @@ export function useCardReadingPlace(id: string, shown = true) {
         if (shown && restored && !rewrapped && body.scrollTop > 0) body.scrollTop += grown;
       };
       const resize = new ResizeObserver(() => {
-        follow();
         restore();
       });
       resize.observe(body);
