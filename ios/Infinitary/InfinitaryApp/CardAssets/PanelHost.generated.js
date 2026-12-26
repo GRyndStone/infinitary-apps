@@ -380238,6 +380238,144 @@ ${FRAME_KEYBOARD_SCRIPT}
       line: `Open Settings in the captain's window on a section when they ask to see it: section is one of ${Object.keys(SETTINGS_SECTION_NAMES).join(", ")} (subscriptions is Intelligence; observe only on a build that has it). A window that does not offer that section opens nothing. item opens one thing there: a project's or repository's id in projects, a computer's id in devices, a page in secrets (decisions, phone, history, copy), an automation's id, or kept:<id> for a kept job, in automation, or reader:<account id> in subscriptions for that account's allowance reader sheet, or a row an open effect's item names, such as inbox in integrations, with its control ringed. It changes nothing; every control there stays the captain's.`
     }
   });
+  const CARD_DATA_HOST = "data";
+  const DATA_FILE_NAME = /^([A-Za-z0-9_-]{1,64})-([0-9a-f]{32})\.json$/;
+  function parseCardDataFileName(name) {
+    const match = DATA_FILE_NAME.exec(name);
+    if (!match) return void 0;
+    const [, taskId2, hex2] = match;
+    if (!taskId2 || !hex2) return void 0;
+    return { taskId: taskId2, id: `${taskId2}-${hex2}`, fileName: name };
+  }
+  function cardDataName(src) {
+    const prefix = `${APP_FRAME_SCHEME}://${CARD_DATA_HOST}/`;
+    if (!src.startsWith(prefix)) return void 0;
+    const name = src.slice(prefix.length);
+    return parseCardDataFileName(name) ? name : void 0;
+  }
+  const boxOf = (message) => message.top !== void 0 && message.height !== void 0 ? { top: message.top, height: message.height } : void 0;
+  class FrameFind {
+    constructor(port, document2, answerMs) {
+      this.port = port;
+      this.document = document2;
+      this.answerMs = answerMs;
+    }
+    port;
+    document;
+    answerMs;
+    seq = 0;
+    marks = 0;
+    finding;
+    sectionSeq = 0;
+    sectioning;
+    /**
+     * The words the document shows, in reading order, for finding in the
+     * shown card (docs/keyboard.md, "Finding in the shown card"); undefined
+     * when the document is not born or does not answer. Each read starts a new
+     * finding: the marks that follow name the words of this read.
+     */
+    read() {
+      const document2 = this.document();
+      if (!document2) return Promise.resolve(void 0);
+      this.finding?.read?.(void 0);
+      this.finding?.mark?.(void 0);
+      const seq = ++this.seq;
+      return new Promise((resolve) => {
+        const timer = globalThis.setTimeout(() => finish(void 0), this.answerMs);
+        const finish = (text) => {
+          globalThis.clearTimeout(timer);
+          if (this.finding?.seq === seq) this.finding = { seq };
+          resolve(text === void 0 ? void 0 : { seq, text });
+        };
+        this.finding = { seq, read: finish };
+        this.port.post({ fm: FRAME_BRIDGE_VERSION, type: "find-read", document: document2, seq });
+      });
+    }
+    /**
+     * Opens a section of the page with every fold holding it, and says where it
+     * sits (docs/live-voice/sections.md); undefined when the page draws no such
+     * section or does not answer. `read` is the read its words are counted in,
+     * 0 for none.
+     */
+    section(section, read) {
+      const document2 = this.document();
+      if (!document2) return Promise.resolve(void 0);
+      this.sectioning?.resolve(void 0);
+      const seq = ++this.sectionSeq;
+      return new Promise((resolve) => {
+        const finish = (where) => {
+          globalThis.clearTimeout(timer);
+          if (this.sectioning?.seq === seq) this.sectioning = void 0;
+          resolve(where);
+        };
+        const timer = globalThis.setTimeout(() => finish(void 0), this.answerMs);
+        this.sectioning = { seq, resolve: finish };
+        this.port.post({
+          fm: FRAME_BRIDGE_VERSION,
+          type: "find-section",
+          document: document2,
+          seq,
+          read,
+          kind: section.kind,
+          key: sectionKey(section.name),
+          nth: section.nth,
+          of: section.of
+        });
+      });
+    }
+    /**
+     * Draws the matches of the read numbered `seq` - offsets into its words -
+     * with `current` lit and its folded section open, and answers with the
+     * current match's box in the document. No spans clears every match, and
+     * `once` has the next key pressed in the page clear them.
+     */
+    mark(seq, spans, current, once) {
+      const document2 = this.document();
+      if (!document2) return Promise.resolve(void 0);
+      if (spans.length > 0 && this.finding?.seq !== seq) return Promise.resolve(void 0);
+      this.finding?.mark?.(void 0);
+      const mark = spans.length > 0 ? seq : ++this.seq;
+      return new Promise((resolve) => {
+        const timer = globalThis.setTimeout(() => finish(void 0), this.answerMs);
+        const finish = (box) => {
+          globalThis.clearTimeout(timer);
+          if (this.finding?.seq === mark && this.finding.mark === finish)
+            this.finding = { seq: mark };
+          resolve(box);
+        };
+        const markId = ++this.marks;
+        this.finding = { seq: mark, mark: finish, markId };
+        this.port.post({
+          fm: FRAME_BRIDGE_VERSION,
+          type: "find-mark",
+          document: document2,
+          seq: mark,
+          mark: markId,
+          spans,
+          current,
+          ...once ? { once } : {}
+        });
+      });
+    }
+    heardText(message) {
+      if (this.finding?.seq === message.seq) this.finding.read?.(message.text);
+    }
+    heardMark(message) {
+      if (this.finding?.seq === message.seq && this.finding.markId === message.mark)
+        this.finding.mark?.(boxOf(message));
+    }
+    heardSection(message) {
+      if (message.document !== this.document() || this.sectioning?.seq !== message.seq) return;
+      const box = boxOf(message);
+      this.sectioning.resolve(
+        box && message.start !== void 0 && message.end !== void 0 ? { ...box, words: { start: message.start, end: message.end } } : box
+      );
+    }
+    /** The frame is gone, so a section still asked for will not be answered. */
+    stop() {
+      this.sectioning?.resolve(void 0);
+    }
+  }
   function noteFrameLink(href, what) {
     console.info(`[infinitary] link ${href}: ${what}`);
   }
@@ -392714,6 +392852,11 @@ ${FRAME_KEYBOARD_SCRIPT}
         () => this.reuseReads,
         () => this.hostUpdated()
       );
+      this.find = new FrameFind(
+        port,
+        () => this.disposed || !this.ready ? void 0 : this.documentId,
+        FRAME_COLLECT_TIMEOUT_MS
+      );
     }
     deps;
     port;
@@ -392762,11 +392905,7 @@ ${FRAME_KEYBOARD_SCRIPT}
     activated = false;
     revealSeq = 0;
     revealing;
-    findSeq = 0;
-    findMarks = 0;
-    finding;
-    sectionSeq = 0;
-    sectioning;
+    find;
     collectSeq = 0;
     questionSeq = 0;
     questioning;
@@ -393004,28 +393143,15 @@ ${FRAME_KEYBOARD_SCRIPT}
           );
           return;
         }
-        case "find-text": {
-          if (this.finding?.seq === message.seq) this.finding.read?.(message.text);
+        case "find-text":
+          this.find.heardText(message);
           return;
-        }
-        case "found": {
-          if (this.finding?.seq === message.seq && this.finding.markId === message.mark)
-            this.finding.mark?.(
-              message.top !== void 0 && message.height !== void 0 ? { top: message.top, height: message.height } : void 0
-            );
+        case "found":
+          this.find.heardMark(message);
           return;
-        }
-        case "section-found": {
-          if (message.document !== this.documentId || this.sectioning?.seq !== message.seq) return;
-          this.sectioning.resolve(
-            message.top !== void 0 && message.height !== void 0 ? {
-              top: message.top,
-              height: message.height,
-              ...message.start !== void 0 && message.end !== void 0 ? { words: { start: message.start, end: message.end } } : {}
-            } : void 0
-          );
+        case "section-found":
+          this.find.heardSection(message);
           return;
-        }
         case "questioned": {
           if (message.document !== this.documentId) return;
           const where = message.end === true ? { end: true } : message.top !== void 0 && message.height !== void 0 ? { top: message.top, height: message.height } : {};
@@ -393222,91 +393348,17 @@ ${FRAME_KEYBOARD_SCRIPT}
         });
       });
     }
-    /**
-     * The words the document shows, in reading order, for finding in the
-     * shown card (docs/keyboard.md, "Finding in the shown card"); undefined
-     * when the document is not born or does not answer. Each read starts a new
-     * finding: the marks that follow name the words of this read.
-     */
+    /** The words the page shows ({@link FrameFind.read}). */
     findRead() {
-      if (this.disposed || !this.ready || !this.documentId) return Promise.resolve(void 0);
-      this.finding?.read?.(void 0);
-      this.finding?.mark?.(void 0);
-      const seq = ++this.findSeq;
-      return new Promise((resolve) => {
-        const timer = globalThis.setTimeout(() => finish(void 0), FRAME_COLLECT_TIMEOUT_MS);
-        const finish = (text) => {
-          globalThis.clearTimeout(timer);
-          if (this.finding?.seq === seq) this.finding = { seq };
-          resolve(text === void 0 ? void 0 : { seq, text });
-        };
-        this.finding = { seq, read: finish };
-        this.port.post({ fm: V, type: "find-read", document: this.documentId, seq });
-      });
+      return this.find.read();
     }
-    /**
-     * Opens a section of the page with every fold holding it, and says where it
-     * sits (docs/live-voice/sections.md); undefined when the page draws no such
-     * section or does not answer. `read` is the `findRead` its words are
-     * counted in, 0 for none.
-     */
+    /** Opens a section of the page and says where it sits ({@link FrameFind.section}). */
     findSection(section, read) {
-      if (this.disposed || !this.ready || !this.documentId) return Promise.resolve(void 0);
-      this.sectioning?.resolve(void 0);
-      const seq = ++this.sectionSeq;
-      return new Promise((resolve) => {
-        const finish = (where) => {
-          globalThis.clearTimeout(timer);
-          if (this.sectioning?.seq === seq) this.sectioning = void 0;
-          resolve(where);
-        };
-        const timer = globalThis.setTimeout(() => finish(void 0), FRAME_COLLECT_TIMEOUT_MS);
-        this.sectioning = { seq, resolve: finish };
-        this.port.post({
-          fm: V,
-          type: "find-section",
-          document: this.documentId,
-          seq,
-          read,
-          kind: section.kind,
-          key: sectionKey(section.name),
-          nth: section.nth,
-          of: section.of
-        });
-      });
+      return this.find.section(section, read);
     }
-    /**
-     * Draws the matches of the read numbered `seq` - offsets into its words -
-     * with `current` lit and its folded section open, and answers with the
-     * current match's box in the document. No spans clears every match, and
-     * `once` has the next key pressed in the page clear them.
-     */
+    /** Lights matches of a read, or clears them ({@link FrameFind.mark}). */
     findMark(seq, spans, current, once = false) {
-      if (this.disposed || !this.ready || !this.documentId) return Promise.resolve(void 0);
-      if (spans.length > 0 && this.finding?.seq !== seq) return Promise.resolve(void 0);
-      this.finding?.mark?.(void 0);
-      const mark = spans.length > 0 ? seq : ++this.findSeq;
-      return new Promise((resolve) => {
-        const timer = globalThis.setTimeout(() => finish(void 0), FRAME_COLLECT_TIMEOUT_MS);
-        const finish = (box) => {
-          globalThis.clearTimeout(timer);
-          if (this.finding?.seq === mark && this.finding.mark === finish)
-            this.finding = { seq: mark };
-          resolve(box);
-        };
-        const markId = ++this.findMarks;
-        this.finding = { seq: mark, mark: finish, markId };
-        this.port.post({
-          fm: V,
-          type: "find-mark",
-          document: this.documentId,
-          seq: mark,
-          mark: markId,
-          spans,
-          current,
-          ...once ? { once } : {}
-        });
-      });
+      return this.find.mark(seq, spans, current, once);
     }
     /**
      * A step through a card body's questions (docs/keyboard.md, "Moving
@@ -393454,7 +393506,7 @@ ${FRAME_KEYBOARD_SCRIPT}
       }
       this.revealing?.resolve(void 0);
       this.questioning?.resolve(void 0);
-      this.sectioning?.resolve(void 0);
+      this.find.stop();
       for (const resolve of this.collecting.values()) resolve(void 0);
       this.collecting.clear();
       for (const heard of this.hearing.values()) heard();
