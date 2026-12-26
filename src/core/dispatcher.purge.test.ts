@@ -308,7 +308,9 @@ describe("a purge past every read-only folder a task left", () => {
       paths.keptFilesDir,
       paths.worktreeTrashDir,
     ].flatMap((dir) =>
-      existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]).map(basename) : [],
+      existsSync(dir)
+        ? (readdirSync(dir, { recursive: true }) as string[]).map((path) => basename(path))
+        : [],
     );
     return LEFT.filter((place) => there.includes(FILES[place]));
   };
