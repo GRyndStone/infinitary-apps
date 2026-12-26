@@ -14,12 +14,15 @@ import { runsOnSaid } from "./repos";
  * of it, the nominative, misreads after a preposition or a noun that asks for
  * another case (docs/i18n.md, "This computer by its name"). Each pattern is
  * the form right after such a word, as in "na počítači tento počítač".
+ * "Na" itself stays out: before a move's goal it takes the accusative, which
+ * the form already is, as in "Na tento počítač se dostal". Letters are
+ * matched as Unicode, since `\w` stops at the first Cyrillic one.
  */
 const MISREAD: Record<"cs" | "pl" | "ru" | "pt-BR", RegExp> = {
-  cs: /(^|[\s(„])(na|z|ze|k|ke|v|ve|u|od|do|o|po|při|počítač\w*|zařízení)\s+tento počítač/i,
-  pl: /(^|[\s(„])(z|ze|w|we|do|od|przy|dla|u|o|komputer\w*|urządzeni\w*)\s+ten komputer/i,
-  ru: /(^|[\s(«])(с|со|в|во|о|об|от|для|у|к|при|из|компьютер\w*|устройств\w*)\s+этот компьютер/i,
-  "pt-BR": /(^|[\s(“])(de|em|computador)\s+este computador/i,
+  cs: /(^|[\s(„])(z|ze|k|ke|v|ve|u|od|do|o|po|při|počítač\p{L}*|zařízení)\s+tento počítač/iu,
+  pl: /(^|[\s(„])(z|ze|w|we|do|od|przy|dla|u|o|komputer\p{L}*|urządzeni\p{L}*)\s+ten komputer/iu,
+  ru: /(^|[\s(«])(с|со|в|во|о|об|от|для|у|к|при|из|компьютер\p{L}*|устройств\p{L}*)\s+этот компьютер/iu,
+  "pt-BR": /(^|[\s(“])(de|em|computador)\s+este computador/iu,
 };
 const LANGUAGES = Object.keys(MISREAD) as (keyof typeof MISREAD)[];
 const here = PLACE_SAID.this;
@@ -55,7 +58,11 @@ function facts(): Said[] {
     ...abilityFormOffer(null, "control").said.paragraphs,
     runsOnSaid("ledger", null, false),
     remoteLoginSaid.updatedByHand(device),
-    said("feedRunTaskHereInstead", { task: '"Fix the ledger"', computer: here, here: PLACE_SAID.here }),
+    said("feedRunTaskHereInstead", {
+      task: '"Fix the ledger"',
+      computer: here,
+      here: PLACE_SAID.here,
+    }),
     said("feedRunProjectHereInstead", { project: "ledger", computer: here, here: PLACE_SAID.here }),
     said("devicesCarriedOn", { to: here }),
     said("recordNoteCrewPersonalRead", { version: "0123456789ab", computer: here }),
@@ -87,7 +94,11 @@ function windowLines(): string[] {
     m.settingsDevicesRunOffAsk({ device: "Kun's Mac mini", home: computer }),
     m.settingsDevicesWorkOffAsk({ device: computer }),
     m.settingsDevicesWorkOffProjects({ projects: "ledger", home: computer }),
-    m.settingsDevicesTailscaleOtherTailnet({ tailnet: "kun.ts.net", device: computer, home: "Kun's Mac mini" }),
+    m.settingsDevicesTailscaleOtherTailnet({
+      tailnet: "kun.ts.net",
+      device: computer,
+      home: "Kun's Mac mini",
+    }),
     m.settingsDevicesTailscaleGap({ device: computer, home: "Kun's Mac mini" }),
     m.settingsDevicesTailscaleGapHome({ home: computer }),
     m.settingsDevicesTailscalePhoneTurnOn({ device: "Kun's iPhone", home: computer }),
@@ -97,7 +108,10 @@ function windowLines(): string[] {
 describe("lines that name this computer", () => {
   for (const language of LANGUAGES)
     it(`read in ${language} with this computer in the case its sentence needs`, () => {
-      const lines = inLanguage(language, () => [...facts().map((fact) => wordSaid(fact)), ...windowLines()]);
+      const lines = inLanguage(language, () => [
+        ...facts().map((fact) => wordSaid(fact)),
+        ...windowLines(),
+      ]);
       expect(lines.filter((line) => MISREAD[language].test(line))).toEqual([]);
     });
 
@@ -118,6 +132,8 @@ describe("lines that name this computer", () => {
       ru: "Задачи продолжаются на компьютере этот компьютер.",
       "pt-BR": "Passou de este computador para Kun's Mac mini.",
     };
-    expect(LANGUAGES.filter((language) => MISREAD[language].test(old[language]))).toEqual(LANGUAGES);
+    expect(LANGUAGES.filter((language) => MISREAD[language].test(old[language]))).toEqual(
+      LANGUAGES,
+    );
   });
 });
