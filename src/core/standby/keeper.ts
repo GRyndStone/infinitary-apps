@@ -79,7 +79,8 @@ export function readStandbyState(workDir: string): {
   at: number | null;
 } {
   const dir = join(workDir, STANDBY_DIR);
-  if (existsSync(join(dir, REDO_FILE))) return { stream: null, seq: 0, at: null };
+  if (existsSync(join(dir, REDO_FILE)) || existsSync(join(dir, FULL_FILE)))
+    return { stream: null, seq: 0, at: null };
   const file = join(dir, STATE_FILE);
   try {
     const state = stateSchema.parse(JSON.parse(readFileSync(file, "utf8")));
@@ -340,7 +341,7 @@ export class StandbyKeeper {
   }
 
   private state(): State {
-    if (existsSync(this.at(REDO_FILE))) return NO_COPY;
+    if (existsSync(this.at(REDO_FILE)) || existsSync(this.at(FULL_FILE))) return NO_COPY;
     return this.rawState();
   }
 

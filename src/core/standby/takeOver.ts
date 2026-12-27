@@ -24,6 +24,7 @@ import { handedOver, readNames } from "../devices/pairingNames";
 import { type FolderWatcher, watchFolder } from "../folderWatch";
 import { hashFile } from "../homeMove/record";
 import { privateCopyApart } from "../storage/privateCopyApart";
+import { CopyAccess } from "./copyAccess";
 import { readStandbyHome, readStandbyState, STANDBY_COPY, STANDBY_DIR } from "./keeper";
 import { TAKE_OVER_WORDS } from "./words";
 
@@ -231,6 +232,8 @@ export type TakeOverHereOptions = {
   watch?: FolderWatch;
   /** How often the ask is read again beside the watch (`TAKE_OVER_LOOK_MS`). */
   lookMs?: number;
+  /** Shared read/write lock coordinating local copy reads with `StandbyKeeper` writes. */
+  access?: CopyAccess;
 };
 
 /**
@@ -249,8 +252,11 @@ export class TakeOverHere {
   private timer: NodeJS.Timeout | null = null;
   private disposed = false;
   private readonly lifetime = new AbortController();
+  private readonly access: CopyAccess;
 
-  constructor(private readonly options: TakeOverHereOptions) {}
+  constructor(private readonly options: TakeOverHereOptions) {
+    this.access = options.access ?? new CopyAccess();
+  }
 
   start(): void {
     try {
@@ -338,11 +344,30 @@ export class TakeOverHere {
       // copy here stays as it is: its files are cloned where the disk can,
       // copied where not.
       signal.throwIfAborted();
-      const newer = await this.newest(copy as Where, homeNumber);
+      const verifiedCopy = await this.access.read(async () => readStandbyState(workDir));
+      signal.throwIfAborted();
+      const newer = await this.newest(verifiedCopy as Where, homeNumber);
       signal.throwIfAborted();
       const brought = newer ? await this.bringIn(newer, ownCopy, files) : null;
       signal.throwIfAborted();
-      const paths = brought ? brought.paths : await layCopy(ownCopy, files);
+      // Validate and lay out the local copy inside one CopyAccess.read boundary
+      // shared with StandbyKeeper so a queued or concurrent apply cannot leave
+      // takeover importing a partially mutated or invalidated generation.
+      const laid = brought
+        ? null
+        : await this.access.read(async () => {
+            const liveCopy = readStandbyState(workDir);
+            if (!liveCopy.stream || liveCopy.at === null || !existsSync(ownCopy))
+              throw new Refused(words.noCopy);
+            return {
+              copy: { stream: liveCopy.stream, seq: liveCopy.seq },
+              paths: await layCopy(ownCopy, files),
+            };
+          });
+      const paths = brought ? brought.paths : (laid?.paths ?? []);
+      const chosen = brought
+        ? { stream: brought.stream ?? copy.stream, seq: brought.seq }
+        : (laid?.copy ?? { stream: copy.stream, seq: copy.seq });
       const at = (path: string) => join(files, ...path.split("/"));
       // The new home keeps no copy of itself, and names the old one's way back a copy to keep.
       keepCopiesBut(at(STANDBYS_RECORD), own.deviceId, at(RETURNING_RECORD));
@@ -354,8 +379,8 @@ export class TakeOverHere {
         homeNumber,
         deviceId: own.deviceId,
         name: own.name.slice(0, 64) || "Computer",
-        stream: brought?.stream ?? copy.stream,
-        seq: brought?.seq ?? copy.seq,
+        stream: chosen.stream,
+        seq: chosen.seq,
       };
       mkdirSync(dirname(at(TAKE_OVER_RECORD)), { recursive: true, mode: 0o700 });
       writePrivate(at(TAKE_OVER_RECORD), `${JSON.stringify(takeOver)}\n`);
@@ -488,13 +513,18 @@ export class TakeOverHere {
       const dest = join(to, ...file.path.split("/"));
       await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
       const here = join(ownCopy, ...file.path.split("/"));
-      if (
-        existsSync(here) &&
-        statSync(here).size === file.size &&
-        (await hashFile(here)) === file.sha256
-      )
-        await privateCopyApart(here, dest);
-      else await this.fetch(from.deviceId, file, dest);
+      const clonedLocal = await this.access.read(async () => {
+        if (
+          existsSync(here) &&
+          statSync(here).size === file.size &&
+          (await hashFile(here)) === file.sha256
+        ) {
+          await privateCopyApart(here, dest);
+          return true;
+        }
+        return false;
+      });
+      if (!clonedLocal) await this.fetch(from.deviceId, file, dest);
       if ((await hashFile(dest)) !== file.sha256) throw moved();
       paths.push(file.path);
     }

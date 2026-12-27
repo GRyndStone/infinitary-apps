@@ -1232,6 +1232,7 @@ export function startHelper(options: StartHelperOptions): StartHelperOutcome {
   takeOver = new TakeOverHere({
     remoteAccessSignal: () => remoteSignal,
     workDir: dataDir,
+    access: copyAccess,
     own: async () => {
       const kept = joinedHome.read();
       return kept

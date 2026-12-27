@@ -135,6 +135,8 @@ export type StandbyStreamHost = {
   dbMaxWaitMs?: number;
   /** Snapshots a non-pages SQLite database into a staging file; defaults to `backupDatabaseTo`. */
   backupDatabase?: (abs: string, dest: string) => Promise<BackedUpDb>;
+  /** Local staging byte budget per incremental batch; defaults to `BATCH_STAGING_MAX_BYTES`. */
+  maxStagingBytes?: number;
 };
 
 /**
@@ -1218,8 +1220,10 @@ export class StandbyStream {
           this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
           this.setPhase(follower, follower.ack === null ? "hello" : "sending");
         } else {
+          const lostReach =
+            error instanceof DeviceOutOfReachError || !this.host.inReach(follower.deviceId);
           follower.ack = null;
-          follower.resyncing = false;
+          if (lostReach) follower.resyncing = false;
           follower.lastRefusedPath = null;
           this.told.delete(follower.deviceId);
           this.checkSettled();
@@ -1299,6 +1303,9 @@ export class StandbyStream {
       ack,
       initialAt: follower.ackAt ?? this.now(),
       pieceBytes: PIECE,
+      ...(this.host.maxStagingBytes !== undefined
+        ? { maxStagingBytes: this.host.maxStagingBytes }
+        : {}),
       preferFirstPath: follower.lastRefusedPath,
       readPages: (entry) => readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`)),
       fileChange: (entry, batchSent, onRelease) =>
@@ -1441,8 +1448,12 @@ export class StandbyStream {
       if (stopped()) throw new CopyStopped();
     };
     const dir = join(this.host.stagingDir, "full", follower.deviceId);
-    rmSync(dir, { recursive: true, force: true });
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch (error) {
+      throw new SnapshotRefused(".", error instanceof Error ? error.message : String(error));
+    }
     try {
       // One turn: nothing writes between the logs' end and each database's read pinned.
       this.flush();
@@ -1455,12 +1466,27 @@ export class StandbyStream {
         for (const db of this.host.pagesDatabases()) {
           const abs = this.abs(db.path);
           if (!existsSync(abs)) continue;
-          pinned.push({ path: db.path, reader: pinRead(abs) });
+          try {
+            pinned.push({ path: db.path, reader: pinRead(abs) });
+          } catch (error) {
+            throw new SnapshotRefused(
+              db.path,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
         }
         for (const each of pinned) {
           going();
           const to = join(dir, `${taken.length}.db`);
-          await copyPinned(each.reader, to);
+          try {
+            await copyPinned(each.reader, to);
+          } catch (error) {
+            if (error instanceof CopyStopped) throw error;
+            throw new SnapshotRefused(
+              each.path,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
           taken.push({ path: each.path, abs: to });
         }
       } finally {
@@ -1480,20 +1506,29 @@ export class StandbyStream {
         (entry) => !pages.has(entry.path) && !MOVE_ONLY_ROOTS.includes(entry.path),
       );
       going();
-      this.recordBytes =
-        listed.reduce((sum, entry) => sum + entry.size, 0) +
-        taken.reduce((sum, each) => sum + statSync(each.abs).size, 0);
       const files: CopyFile[] = [];
+      let takenBytes = 0;
       for (const each of taken) {
         going();
-        files.push({
-          path: each.path,
-          abs: each.abs,
-          size: statSync(each.abs).size,
-          sha256: await hashFile(each.abs),
-          database: true,
-        });
+        try {
+          const size = statSync(each.abs).size;
+          takenBytes += size;
+          files.push({
+            path: each.path,
+            abs: each.abs,
+            size,
+            sha256: await hashFile(each.abs),
+            database: true,
+          });
+        } catch (error) {
+          if (error instanceof CopyStopped) throw error;
+          throw new SnapshotRefused(
+            each.path,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
       }
+      this.recordBytes = listed.reduce((sum, entry) => sum + entry.size, 0) + takenBytes;
       const sent = new Map<string, Known>();
       const backupDb = this.host.backupDatabase ?? backupDatabaseTo;
       for (const entry of listed) {
@@ -1618,7 +1653,11 @@ export class StandbyStream {
     } finally {
       follower.done = undefined;
       follower.total = undefined;
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup so a scratch failure never masks SnapshotRefused.
+      }
     }
   }
 
