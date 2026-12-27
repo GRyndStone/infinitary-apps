@@ -317,10 +317,13 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     );
 
   const expectedFor = (entry: StagedSecretEntry) =>
-    entry.version !== undefined || entry.revision !== undefined
+    entry.version !== undefined ||
+    entry.revision !== undefined ||
+    entry.corruptDigest !== undefined
       ? {
           ...(entry.version !== undefined ? { version: entry.version } : {}),
           ...(entry.revision !== undefined ? { revision: entry.revision } : {}),
+          ...(entry.corruptDigest !== undefined ? { corruptDigest: entry.corruptDigest } : {}),
         }
       : undefined;
   const secretOwned = (ref: string): boolean =>
@@ -733,7 +736,10 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     was.stop();
     const { other } = was;
     if (!shared.grantKept(other.account, other.own?.id)) await revoke(other.issued.accessToken);
-    await options.keys.forgetHidden(other.key);
+    // Route held refresh-credential disposal through `discardStagedSecret` with its exact
+    // `{ ref, version, revision }` identity so custody relock during stale-Add refusal or
+    // dismissal never orphans the refresh credential after unlock.
+    await shared.discardStagedSecret(other.keyIdentity ?? { ref: other.key });
     if (hasStagedCleanup !== false) {
       stagedCleanupVersion += 1;
       if (!drainingStaged && !(other.own?.secret && deletingRefs.has(other.own.secret))) {

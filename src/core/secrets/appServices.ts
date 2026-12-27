@@ -211,7 +211,9 @@ export class SecretAppServices {
    * When `inspectRef` is supplied, also captures that hidden entry's identity while
    * custody is open during the write so lock -> open -> relock never misses it.
    */
-  async keepHiddenEntry(input: HiddenEntryInput & { inspectRef?: string }): Promise<
+  async keepHiddenEntry(
+    input: HiddenEntryInput & { inspectRef?: string; avoidRef?: string },
+  ): Promise<
     | {
         ref: string;
         version: number;
@@ -247,7 +249,11 @@ export class SecretAppServices {
           : undefined;
       }
       for (;;) {
-        const ref = await this.freshReference(owner, input.label);
+        const ref = await this.freshReference(
+          owner,
+          input.label,
+          input.avoidRef ?? input.inspectRef,
+        );
         const inspected = await inspect();
         const written = await owner.protected
           .putSecret(ref, input.label, input.value, {
@@ -344,11 +350,14 @@ export class SecretAppServices {
    */
   async forgetHidden(
     ref: string,
-    expected?: { version?: number; revision?: string },
+    expected?: { version?: number; revision?: string; corruptDigest?: string },
   ): Promise<boolean> {
     try {
       const owner = await this.host.ready();
       if (!owner || (await owner.protected.status()) !== "available") return false;
+      if (expected?.corruptDigest !== undefined) {
+        return await owner.protected.forgetCorruptSecret(ref, expected.corruptDigest);
+      }
       const current = (await owner.protected.metadata()).find((entry) => entry.ref === ref);
       if (!current) return true;
       if (
@@ -380,13 +389,14 @@ export class SecretAppServices {
     }
   }
 
-  private async freshReference(owner: Owner, label: string): Promise<string> {
+  private async freshReference(owner: Owner, label: string, exclude?: string): Promise<string> {
     const entries = await owner.protected.metadata();
     const ref = newReference(label, [
       ...entries.map((entry) => entry.ref),
       ...namedSecrets(owner.protected.authority()),
       ...owner.protected.history().flatMap((item) => item.secrets),
       ...this.unwritten,
+      ...(exclude ? [exclude] : []),
     ]);
     // Taken in the same step it is picked, with no await between, so an overlapping pick passes it.
     this.unwritten.add(ref);

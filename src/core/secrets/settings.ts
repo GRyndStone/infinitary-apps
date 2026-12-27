@@ -1537,7 +1537,7 @@ export class SecretsSettings {
     return this.appServices.keepHidden(input);
   }
 
-  keepHiddenEntry(input: HiddenEntryInput & { inspectRef?: string }): Promise<
+  keepHiddenEntry(input: HiddenEntryInput & { inspectRef?: string; avoidRef?: string }): Promise<
     | {
         ref: string;
         version: number;
@@ -1590,7 +1590,10 @@ export class SecretsSettings {
     };
   }
 
-  forgetHidden(ref: string, expected?: { version?: number; revision?: string }): Promise<boolean> {
+  forgetHidden(
+    ref: string,
+    expected?: { version?: number; revision?: string; corruptDigest?: string },
+  ): Promise<boolean> {
     return this.appServices.forgetHidden(ref, expected);
   }
 }

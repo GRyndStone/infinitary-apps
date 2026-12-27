@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as m from "@shared/i18n/messages.generated";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
@@ -15,6 +15,8 @@ import { googleWorld, probeArrived } from "../../../../../tests/helpers/googleWo
 import { asAView } from "../../../askedFromAView";
 import { sha256 } from "../../../secrets/custody";
 import { lateSecretKeys } from "../../../secrets/lateSecretKeys";
+import { ProtectedSecrets } from "../../../secrets/protected";
+import { openRecovery, type RecoveryFiles } from "../../../secrets/recoveryArchive";
 import { IntegrationSettingsStore, IntegrationsService } from "../..";
 import { googleIntegration } from "./googleIntegration";
 import {
@@ -1329,5 +1331,373 @@ describe("Google staged secret cleanup reopen order and ref-reuse safety", () =>
     await runRace("drain-inflight");
     // Case 3: Add clicked AFTER `forgetHidden` already deleted the old client secret.
     await runRace("already-deleted");
+  }, 30_000);
+
+  it("corrupt JSON or invalid metadata MAC on an unshared signed-in Google client is retired cleanly on same-ID repair so both Google renewal and Secrets recovery export succeed, while OS read errors stay unavailable", async () => {
+    const verifyRecoveryExport = async (
+      world: Awaited<ReturnType<typeof googleWorld>>,
+      expectedRefs: readonly string[],
+    ) => {
+      const sealed = await world.keys.keys.sealForStandbys((files) => files);
+      expect(sealed).not.toBe("unavailable");
+      const owner = await ProtectedSecrets.open({
+        dir: world.keys.dir,
+        custody: world.keys.custody,
+        environment: () => ({}),
+        authentication: { available: async () => true, confirm: async () => true },
+      });
+      let exported: RecoveryFiles | undefined;
+      expect(
+        await owner.backupRecovery(async (files) => {
+          exported = {
+            archive: Buffer.from(files.archive),
+            key: Buffer.from(files.key),
+          };
+          return "saved";
+        }),
+      ).toBe("saved");
+      if (!exported) throw new Error("expected recovery export files");
+      const opened = openRecovery(exported.archive, exported.key);
+      expect(opened).toBeDefined();
+      const recoveredRefs = (opened?.values ?? []).map((entry) => entry.ref);
+      for (const ref of expectedRefs) {
+        expect(recoveredRefs).toContain(ref);
+      }
+    };
+
+    // 1. Malformed JSON on unshared signed-in client under open custody.
+    {
+      const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+      const unrelatedRef = await world.keys.keys.keepHidden({
+        label: "Other service token",
+        value: Buffer.from("unrelated-corrupt-json", "utf8"),
+      });
+      if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
+      const addedCaptain = await world.keys.keys.put({
+        label: "Captain API Key",
+        value: "captain-corrupt-json-value",
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: 0,
+        expectedRevision: null,
+      });
+      const captainRef = addedCaptain.saved?.ref;
+      if (!captainRef) throw new Error("expected captain secret ref");
+
+      await world.integrations.keepClient("google", DESKTOP_FILE);
+      await world.integrations.signIn("google", NOTICE_ACCEPTED);
+      await probeArrived(world);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected original client");
+
+      // Corrupt the vault file with malformed JSON.
+      const corruptPath = vaultValuePath(world.keys.dir, earlier.secret);
+      writeFileSync(corruptPath, "{not-valid-json", { mode: 0o600 });
+
+      const lookup = await world.keys.keys.hiddenEntryIdentity(earlier.secret);
+      expect(lookup.kind).toBe("corrupt");
+      if (lookup.kind !== "corrupt") throw new Error("expected corrupt lookup");
+      expect(lookup.corruptDigest).toBe(sha256(Buffer.from("{not-valid-json", "utf8")));
+
+      // Confirm Secrets standby sealing fails while the corrupt file sits in values/.
+      expect(await world.keys.keys.sealForStandbys((files) => files)).toBe("unavailable");
+
+      world.clock.now += 4_000_000;
+      await expect(world.integrations.check("google")).rejects.toThrow(
+        m.integrationsGoogleSetUpFirst(),
+      );
+      const recovery = world.integrations.view().integrations.find((row) => row.id === "google")
+        ?.client?.recovery;
+      if (!recovery) throw new Error("expected recovery token on corrupt JSON client");
+
+      // Repair with the SAME client ID: publishes fresh ref AND removes the corrupt file.
+      await expect(
+        world.integrations.keepClient("google", DESKTOP_FILE, { recovery }),
+      ).resolves.toBeDefined();
+      const repaired = new GoogleClientStore(world.dir).read();
+      if (!repaired || repaired.secret === earlier.secret)
+        throw new Error("expected fresh repaired client ref");
+      expect(existsSync(corruptPath)).toBe(false);
+      expect(await new GoogleStagedCleanupStore(world.dir).read()).toEqual([]);
+
+      // Both Google renewal AND Secrets recovery export (with unrelated + captain entries) succeed.
+      world.clock.now += 4_000_000;
+      await expect(world.integrations.check("google")).resolves.toBeDefined();
+      expect(
+        world.integrations.view().integrations.find((row) => row.id === "google")?.health,
+      ).toBe("ok");
+      await verifyRecoveryExport(world, [repaired.secret, unrelatedRef, captainRef]);
+
+      // Negative guard: forgetHidden with corruptDigest never removes a valid captain entry.
+      expect(
+        await world.keys.keys.forgetHidden(captainRef, { corruptDigest: "0".repeat(64) }),
+      ).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, captainRef))).toBe(true);
+    }
+
+    // 2. Invalid metadata MAC on unshared signed-in client + relock right after staging:
+    //    queued with corruptDigest and retired cleanly on unlock so recovery export succeeds.
+    {
+      const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+      const unrelatedRef = await world.keys.keys.keepHidden({
+        label: "Other service token",
+        value: Buffer.from("unrelated-corrupt-mac", "utf8"),
+      });
+      if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
+
+      await world.integrations.keepClient("google", DESKTOP_FILE);
+      await world.integrations.signIn("google", NOTICE_ACCEPTED);
+      await probeArrived(world);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected original client");
+
+      const corruptPath = vaultValuePath(world.keys.dir, earlier.secret);
+      const parsed = JSON.parse(readFileSync(corruptPath, "utf8")) as {
+        entry: unknown;
+        mac: string;
+        sealed: string;
+      };
+      parsed.mac = `${parsed.mac.slice(0, -1)}${parsed.mac.endsWith("0") ? "1" : "0"}`;
+      const tamperedBytes = Buffer.from(JSON.stringify(parsed), "utf8");
+      writeFileSync(corruptPath, tamperedBytes, { mode: 0o600 });
+
+      const lookup = await world.keys.keys.hiddenEntryIdentity(earlier.secret);
+      expect(lookup).toEqual({ kind: "corrupt", corruptDigest: sha256(tamperedBytes) });
+
+      world.clock.now += 4_000_000;
+      await expect(world.integrations.check("google")).rejects.toThrow(
+        m.integrationsGoogleSetUpFirst(),
+      );
+      const recovery = world.integrations.view().integrations.find((row) => row.id === "google")
+        ?.client?.recovery;
+      if (!recovery) throw new Error("expected recovery token on tampered MAC client");
+
+      const originalKeepHiddenEntry = world.keys.keys.keepHiddenEntry.bind(world.keys.keys);
+      let relocked = false;
+      world.keys.keys.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (!relocked && input.label === "Google client") {
+          relocked = true;
+          world.keys.custody.state = "locked";
+        }
+        return kept;
+      };
+
+      await expect(
+        world.integrations.keepClient("google", DESKTOP_FILE, { recovery }),
+      ).resolves.toBeDefined();
+      const repaired = new GoogleClientStore(world.dir).read();
+      if (!repaired || repaired.secret === earlier.secret)
+        throw new Error("expected repaired client ref");
+      const cleanupStore = new GoogleStagedCleanupStore(world.dir);
+      expect(await cleanupStore.read()).toEqual([
+        { ref: earlier.secret, corruptDigest: sha256(tamperedBytes) },
+      ]);
+      expect(existsSync(corruptPath)).toBe(true);
+
+      world.keys.custody.state = "open";
+      await world.keys.keys.view();
+      expect(await cleanupStore.read()).toEqual([]);
+      expect(existsSync(corruptPath)).toBe(false);
+
+      world.clock.now += 4_000_000;
+      await expect(world.integrations.check("google")).resolves.toBeDefined();
+      expect(
+        world.integrations.view().integrations.find((row) => row.id === "google")?.health,
+      ).toBe("ok");
+      await verifyRecoveryExport(world, [repaired.secret, unrelatedRef]);
+    }
+
+    // 3. Generic non-ENOENT OS read error (EACCES) stays `unavailable` (NOT `corrupt`),
+    //    refuses publication, and leaves both google-client.json and the file intact.
+    if (process.getuid?.() !== 0) {
+      const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+      await world.integrations.keepClient("google", DESKTOP_FILE);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected earlier client");
+      const clientPath = vaultValuePath(world.keys.dir, earlier.secret);
+      chmodSync(clientPath, 0o000);
+      try {
+        expect(await world.keys.keys.hiddenEntryIdentity(earlier.secret)).toEqual({
+          kind: "unavailable",
+        });
+        await expect(world.integrations.keepClient("google", SECOND_CLIENT_FILE)).rejects.toThrow(
+          /Secrets is locked|locked/i,
+        );
+        expect(new GoogleClientStore(world.dir).read()).toEqual(earlier);
+        expect(existsSync(clientPath)).toBe(true);
+      } finally {
+        chmodSync(clientPath, 0o600);
+      }
+    }
+  }, 30_000);
+
+  it("stale Add refusal after custody relock during in-flight drain retires the rejected refresh credential cleanly on unlock", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await world.binding.close?.();
+
+    let holdNextProfile = false;
+    let profileArrived!: () => void;
+    const onProfile = new Promise<void>((resolve) => {
+      profileArrived = resolve;
+    });
+    let releaseProfile!: () => void;
+    const profileGate = new Promise<void>((resolve) => {
+      releaseProfile = resolve;
+    });
+
+    const fetchWithProfileGate: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (holdNextProfile && url.includes("/gmail/v1/users/me/profile")) {
+        holdNextProfile = false;
+        profileArrived();
+        await profileGate;
+      }
+      return fetch(input, init);
+    };
+
+    let service: IntegrationsService | undefined;
+    const binding = googleIntegration({
+      root: world.dir,
+      keys: world.keys.keys,
+      endpoints: world.setup.endpoints,
+      fetch: fetchWithProfileGate,
+      open: async (url) => {
+        await (await fetch(url)).text();
+      },
+      now: () => world.clock.now,
+      changed: () => service?.changed(),
+      mcpPolicy: () => NO_MCP_POLICY,
+    });
+    cleanup.push(() => binding.close?.());
+    service = new IntegrationsService({
+      store: new IntegrationSettingsStore(world.dir),
+      bindings: [binding],
+      readers: { is: () => false, holds: () => undefined },
+      asks: {
+        keep: (taskId, ask) => world.tasks.delivery.keepWriteAsk(taskId, ask),
+        keepForFirstmate: (ask) => `integration-ask-${ask.id}`,
+        keepForPanel: (ask) => ({ card: `panel-ask-${ask.id}` }),
+        take: (taskId, askId) => world.tasks.delivery.takeWriteAsk(taskId, askId),
+        record: (taskId, askId, outcome) =>
+          world.tasks.delivery.recordWriteAskOutcome(taskId, askId, outcome),
+        allow: (taskId, allowance) => world.tasks.delivery.allowIntegration(taskId, allowance),
+        allowances: (taskId) => world.tasks.delivery.integrationAllowances(taskId),
+      },
+      reads: world.reads,
+      files: {
+        refusal: () => undefined,
+        save: async (_taskId, name) => ({ file: name, path: join(world.dir, name) }),
+      },
+      now: () => world.clock.now,
+      push: () => {},
+    });
+    cleanup.push(() => service?.dispose());
+
+    const unrelatedRef = await world.keys.keys.keepHidden({
+      label: "Other service token",
+      value: Buffer.from("unrelated-stale-add-refresh", "utf8"),
+    });
+    if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
+
+    await service.keepClient("google", DESKTOP_FILE);
+    await service.signIn("google", NOTICE_ACCEPTED);
+    const earlier = new GoogleClientStore(world.dir).read();
+    const primarySignIn = new GoogleSignInStore(world.dir).read();
+    if (!earlier || !primarySignIn?.key)
+      throw new Error("expected primary Google client & sign-in");
+
+    // Capture the second sign-in's newly stored refresh credential identity before profile fetch.
+    const originalKeepHiddenEntry = world.keys.keys.keepHiddenEntry.bind(world.keys.keys);
+    let heldRefreshIdentity: StagedSecretEntry | undefined;
+    let relockNextClientSave = false;
+    world.keys.keys.keepHiddenEntry = async (input) => {
+      const kept = await originalKeepHiddenEntry(input);
+      if (kept && input.label === "Google sign-in" && kept.ref !== primarySignIn.key) {
+        heldRefreshIdentity = { ref: kept.ref, version: kept.version, revision: kept.revision };
+      }
+      if (relockNextClientSave && kept && input.label === "Google client") {
+        relockNextClientSave = false;
+        world.keys.custody.state = "locked";
+      }
+      return kept;
+    };
+
+    // Start signing in as SECOND_ACCOUNT on `google`, holding Gmail profile response after
+    // its refresh credential is already written to Secrets.
+    world.google.knobs.account = SECOND_ACCOUNT;
+    holdNextProfile = true;
+    const signInPromise = service.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+    await within(onProfile, "Gmail profile fetch held for refresh disposal test");
+    if (!heldRefreshIdentity) throw new Error("expected held refresh credential identity");
+    expect(existsSync(vaultValuePath(world.keys.dir, heldRefreshIdentity.ref))).toBe(true);
+
+    // Replace `google`'s client with SECOND_CLIENT_FILE and relock so `earlier.secret` queues.
+    relockNextClientSave = true;
+    await service.keepClient("google", SECOND_CLIENT_FILE, { connection: "google" });
+    const replacement = new GoogleClientStore(world.dir).read();
+    if (!replacement || replacement.id !== SECOND_CLIENT_ID)
+      throw new Error("expected replacement client");
+
+    // Unlock so `drainStagedSecrets()` starts `forgetHidden(earlier.secret)` and hold it.
+    const originalForgetHidden = world.keys.keys.forgetHidden.bind(world.keys.keys);
+    let drainForgetStarted!: () => void;
+    const onDrainForget = new Promise<void>((resolve) => {
+      drainForgetStarted = resolve;
+    });
+    let releaseDrainForget!: () => void;
+    const drainForgetGate = new Promise<void>((resolve) => {
+      releaseDrainForget = resolve;
+    });
+    let heldDrainForget = false;
+    world.keys.keys.forgetHidden = async (ref, expected) => {
+      if (!heldDrainForget && ref === earlier.secret) {
+        heldDrainForget = true;
+        drainForgetStarted();
+        await drainForgetGate;
+      }
+      return originalForgetHidden(ref, expected);
+    };
+    world.keys.custody.state = "open";
+    const drainView = world.keys.keys.view();
+    await within(onDrainForget, "drainStagedSecrets forgetHidden held before relock");
+
+    // Custody RELOCKS while drain's forgetHidden(earlier.secret) is still in flight!
+    world.keys.custody.state = "locked";
+
+    // Release Gmail profile response -> held Add offer appears -> click Add -> refused!
+    releaseProfile();
+    await signInPromise;
+    expect(service.view().otherAccount).toMatchObject({
+      connection: "google",
+      account: SECOND_ACCOUNT,
+    });
+    await expect(service.answerOtherAccount("google", true)).rejects.toThrow(
+      m.integrationsGoogleOtherAccountGone(),
+    );
+    expect(service.view().integrations.map((row) => row.id)).toEqual(["google"]);
+    expect(service.view().otherAccount).toBeUndefined();
+
+    // Release the held drain forgetHidden while still locked; both entries stay queued.
+    releaseDrainForget();
+    await drainView;
+    const cleanupStore = new GoogleStagedCleanupStore(world.dir);
+    const queuedWhileLocked = await cleanupStore.read();
+    expect(queuedWhileLocked).toContainEqual(heldRefreshIdentity);
+    expect(queuedWhileLocked.some((entry) => entry.ref === earlier.secret)).toBe(true);
+    expect(existsSync(vaultValuePath(world.keys.dir, heldRefreshIdentity.ref))).toBe(true);
+
+    // Unlock custody -> BOTH the rejected refresh credential AND the retired old client drain cleanly,
+    // while primary sign-in, replacement client, and unrelated entry stay intact.
+    world.keys.custody.state = "open";
+    const unlockedView = await world.keys.keys.view();
+    expect(unlockedView.availability).toBe("available");
+    expect(await cleanupStore.read()).toEqual([]);
+    expect(existsSync(vaultValuePath(world.keys.dir, heldRefreshIdentity.ref))).toBe(false);
+    expect(existsSync(vaultValuePath(world.keys.dir, earlier.secret))).toBe(false);
+    expect(existsSync(vaultValuePath(world.keys.dir, replacement.secret))).toBe(true);
+    expect(existsSync(vaultValuePath(world.keys.dir, primarySignIn.key))).toBe(true);
+    expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+    expect(service.view().integrations.map((row) => row.id)).toEqual(["google"]);
   }, 30_000);
 });
