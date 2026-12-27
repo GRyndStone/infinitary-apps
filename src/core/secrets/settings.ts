@@ -204,6 +204,8 @@ export type SecretsSettingsOptions = {
   controller?: (device: string) => boolean;
   /** A paired device's name, which a card naming where to confirm shows. */
   computerName?: (device: string) => string | undefined;
+  /** File reader for Give cleanup/sync ledgers beside `asksFile`; defaults to `readFile`. */
+  readGiveLedger?: (path: string) => Promise<string>;
   now?: ProtectedSecretsOptions["now"];
 };
 type Owner = { protected: ProtectedSecrets; requests: SecretRequests };
@@ -1503,7 +1505,8 @@ export class SecretsSettings {
     this.gives.copiesReplaced(refs);
   }
 
-  broker(input: BrokeredUse, task?: string): Promise<UseReceipt> {
+  async broker(input: BrokeredUse, task?: string): Promise<UseReceipt> {
+    await this.gives.drainPendingSync().catch(() => undefined);
     return this.appServices.broker(input, task);
   }
 
@@ -1511,7 +1514,7 @@ export class SecretsSettings {
     return this.appServices.takeBrokerResult(request);
   }
 
-  use(
+  async use(
     input: BrokeredUse,
     options?: { reportMissing?: true },
   ): Promise<{
@@ -1521,6 +1524,7 @@ export class SecretsSettings {
     missing?: readonly string[];
     missingGenerations?: Readonly<Record<string, string>>;
   }> {
+    await this.gives.drainPendingSync().catch(() => undefined);
     return this.appServices.use(input, options);
   }
 

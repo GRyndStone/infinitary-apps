@@ -753,7 +753,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         const { refused: _cleared, ...client } = own;
         account.clients.write(client);
         options.changed();
-        void account.check();
+        void account.check().catch(() => undefined);
       }
     },
   };

@@ -24,6 +24,7 @@ import {
 } from "./keyPlaces";
 import { giveIntent, intentGive, type UseRequesters } from "./requesters";
 import { type EndedUseReceipt, mayHoldKey, type UseReceipt } from "./requests";
+import type { CopySyncResult } from "./secretGiveCopies";
 import type { SecretSource, VaultEntry } from "./vault";
 
 /**
@@ -190,6 +191,33 @@ function isWrittenCopy(value: unknown): value is HiddenSecretIdentity {
   );
 }
 
+type PendingCopySync = {
+  copy: HiddenSecretIdentity;
+  sourceRef: string;
+  fromSourceVersion: number;
+};
+
+function samePendingSync(a: PendingCopySync, b: PendingCopySync): boolean {
+  return (
+    sameCopy(a.copy, b.copy) &&
+    a.sourceRef === b.sourceRef &&
+    a.fromSourceVersion === b.fromSourceVersion
+  );
+}
+
+function isPendingCopySync(value: unknown): value is PendingCopySync {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    isWrittenCopy(candidate.copy) &&
+    typeof candidate.sourceRef === "string" &&
+    candidate.sourceRef.length > 0 &&
+    typeof candidate.fromSourceVersion === "number" &&
+    Number.isInteger(candidate.fromSourceVersion) &&
+    candidate.fromSourceVersion > 0
+  );
+}
+
 /**
  * Verifies that the vault entry currently at `copy.ref` is still this Give run's
  * exact written copy (`{ version, revision }`). Unpublished Give copies are excluded
@@ -222,9 +250,17 @@ export class SecretGives {
   private readonly pendingCleanup: HiddenSecretIdentity[] = [];
   private readonly cleanupFile: string | undefined;
   private cleanupLoaded: boolean;
+  private cleanupLoad: Promise<void> | undefined;
   private cleanupQueue: Promise<void> = Promise.resolve();
   private cleanupVersion = 0;
   private drainingCleanup: Promise<void> | undefined;
+  private readonly pendingSync: PendingCopySync[] = [];
+  private readonly syncFile: string | undefined;
+  private syncLoaded: boolean;
+  private syncLoad: Promise<void> | undefined;
+  private syncQueue: Promise<void> = Promise.resolve();
+  private syncVersion = 0;
+  private drainingSync: Promise<void> | undefined;
   private availableCount = 0;
 
   constructor(
@@ -236,6 +272,7 @@ export class SecretGives {
         gave?: (task: string | null, ended: SecretGiveEnded) => void;
         notGiven?: (secret: string, connection: string, place?: string) => void;
         taskOpen?: (task: string) => boolean;
+        readGiveLedger?: (path: string) => Promise<string>;
       };
       keepHiddenEntry: (
         input: HiddenEntryInput & {
@@ -252,10 +289,16 @@ export class SecretGives {
     this.cleanupFile = host.options.asksFile
       ? join(dirname(host.options.asksFile), "secret-gives-cleanup.json")
       : undefined;
+    this.syncFile = host.options.asksFile
+      ? join(dirname(host.options.asksFile), "secret-gives-sync.json")
+      : undefined;
     this.cleanupLoaded = this.cleanupFile === undefined;
+    this.syncLoaded = this.syncFile === undefined;
     host.onAvailable?.(() => {
       this.availableCount += 1;
-      return this.drainPendingCleanup();
+      return Promise.all([this.drainPendingCleanup(), this.drainPendingSync()]).then(
+        () => undefined,
+      );
     });
   }
 
@@ -448,13 +491,29 @@ export class SecretGives {
           }
           if (held.length === 0) throw new NothingChanged();
           // Replaced while this copy was unpublished: advance the published copy now
-          // and tell its target to take the new value.
+          // and tell its target to take the new value. If custody relocked before sync
+          // could run, persist a pending sync to drain once custody unlocks.
           for (const copy of held) {
-            const synced = await this.syncCopyIfSourceAdvanced(copy, secret, version);
+            const seenAvailable = this.availableCount;
+            const syncOutcome = await this.syncCopyIfSourceAdvanced(copy, secret, version);
+            if (syncOutcome === "unavailable") {
+              await this.enqueuePendingSync({
+                copy,
+                sourceRef: secret,
+                fromSourceVersion: version,
+              }).catch(() => undefined);
+              if (this.availableCount !== seenAvailable) {
+                await this.drainPendingSync();
+              }
+              continue;
+            }
             const currentVersion =
               entries?.find((entry) => entry.ref === copy.ref)?.source?.version ??
               (await this.versionOf(copy.ref));
-            if (synced || (currentVersion !== undefined && currentVersion !== version)) {
+            if (
+              syncOutcome === "synced" ||
+              (currentVersion !== undefined && currentVersion !== version)
+            ) {
               target.replaced(copy.ref);
             }
           }
@@ -483,13 +542,13 @@ export class SecretGives {
     copy: HiddenSecretIdentity,
     sourceRef: string,
     fromSourceVersion: number,
-  ): Promise<boolean> {
+  ): Promise<CopySyncResult> {
     try {
       const owner = await this.host.ready();
-      if (!owner) return false;
+      if (!owner) return "unavailable";
       return await owner.protected.syncCopyFromSource(copy, sourceRef, fromSourceVersion);
     } catch {
-      return false;
+      return "unavailable";
     }
   }
 
@@ -503,23 +562,29 @@ export class SecretGives {
     }
   }
 
-  private async loadCleanup(): Promise<void> {
-    if (this.cleanupLoaded || !this.cleanupFile) return;
-    this.cleanupLoaded = true;
-    try {
-      const parsed = JSON.parse(await readFile(this.cleanupFile, "utf8")) as unknown;
-      if (!Array.isArray(parsed)) return;
-      for (const item of parsed) {
-        if (
-          isWrittenCopy(item) &&
-          !this.pendingCleanup.some((existing) => sameCopy(existing, item))
-        ) {
-          this.pendingCleanup.push(item);
+  private loadCleanup(): Promise<void> {
+    const file = this.cleanupFile;
+    if (!file) return Promise.resolve();
+    this.cleanupLoad ??= (async () => {
+      try {
+        const read = this.host.options.readGiveLedger ?? ((path: string) => readFile(path, "utf8"));
+        const parsed = JSON.parse(await read(file)) as unknown;
+        if (!Array.isArray(parsed)) return;
+        for (const item of parsed) {
+          if (
+            isWrittenCopy(item) &&
+            !this.pendingCleanup.some((existing) => sameCopy(existing, item))
+          ) {
+            this.pendingCleanup.push(item);
+          }
         }
+      } catch {
+        // Missing or unreadable cleanup ledger leaves no entries to sweep blindly.
+      } finally {
+        this.cleanupLoaded = true;
       }
-    } catch {
-      // Missing or unreadable cleanup ledger leaves no entries to sweep blindly.
-    }
+    })();
+    return this.cleanupLoad;
   }
 
   private async saveCleanup(): Promise<void> {
@@ -531,7 +596,12 @@ export class SecretGives {
     await mkdir(dirname(this.cleanupFile), { recursive: true, mode: 0o700 });
     const temp = `${this.cleanupFile}.${randomUUID()}.tmp`;
     await writeFile(temp, `${JSON.stringify(this.pendingCleanup, null, 2)}\n`, { mode: 0o600 });
-    await rename(temp, this.cleanupFile);
+    try {
+      await rename(temp, this.cleanupFile);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   private enqueueCleanup(copy: HiddenSecretIdentity): Promise<void> {
@@ -600,6 +670,123 @@ export class SecretGives {
       this.drainingCleanup = undefined;
     });
     return this.drainingCleanup;
+  }
+
+  private loadSync(): Promise<void> {
+    const file = this.syncFile;
+    if (!file) return Promise.resolve();
+    this.syncLoad ??= (async () => {
+      try {
+        const read = this.host.options.readGiveLedger ?? ((path: string) => readFile(path, "utf8"));
+        const parsed = JSON.parse(await read(file)) as unknown;
+        if (!Array.isArray(parsed)) return;
+        for (const item of parsed) {
+          if (
+            isPendingCopySync(item) &&
+            !this.pendingSync.some((existing) => samePendingSync(existing, item))
+          ) {
+            this.pendingSync.push(item);
+          }
+        }
+      } catch {
+        // Missing or unreadable sync ledger leaves no entries to rewrite blindly.
+      } finally {
+        this.syncLoaded = true;
+      }
+    })();
+    return this.syncLoad;
+  }
+
+  private async saveSync(): Promise<void> {
+    if (!this.syncFile) return;
+    if (this.pendingSync.length === 0) {
+      await rm(this.syncFile, { force: true }).catch(() => undefined);
+      return;
+    }
+    await mkdir(dirname(this.syncFile), { recursive: true, mode: 0o700 });
+    const temp = `${this.syncFile}.${randomUUID()}.tmp`;
+    await writeFile(temp, `${JSON.stringify(this.pendingSync, null, 2)}\n`, { mode: 0o600 });
+    try {
+      await rename(temp, this.syncFile);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private enqueuePendingSync(entry: PendingCopySync): Promise<void> {
+    this.syncVersion += 1;
+    const next = this.syncQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await this.loadSync();
+        if (!this.pendingSync.some((existing) => samePendingSync(existing, entry))) {
+          this.pendingSync.push(entry);
+          await this.saveSync();
+        }
+      });
+    this.syncQueue = next;
+    return next;
+  }
+
+  private removePendingSync(entry: PendingCopySync): Promise<void> {
+    const next = this.syncQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await this.loadSync();
+        const index = this.pendingSync.findIndex((existing) => samePendingSync(existing, entry));
+        if (index === -1) return;
+        this.pendingSync.splice(index, 1);
+        await this.saveSync();
+      });
+    this.syncQueue = next;
+    return next;
+  }
+
+  /**
+   * Drains any published Give copies whose post-publication source sync missed open
+   * custody (e.g. relock during old-client retirement or restart while locked),
+   * advancing each copy before consumers open it and notifying targets once synced.
+   */
+  drainPendingSync(): Promise<void> {
+    if (this.syncLoaded && this.pendingSync.length === 0) return Promise.resolve();
+    const run = async () => {
+      const syncedRefs: string[] = [];
+      for (;;) {
+        const version = this.syncVersion;
+        await this.syncQueue.catch(() => undefined);
+        await this.loadSync();
+        const snapshot = [...this.pendingSync];
+        if (snapshot.length === 0) {
+          if (this.syncVersion === version) break;
+          continue;
+        }
+        for (const entry of snapshot) {
+          const outcome = await this.syncCopyIfSourceAdvanced(
+            entry.copy,
+            entry.sourceRef,
+            entry.fromSourceVersion,
+          );
+          if (outcome === "synced") {
+            syncedRefs.push(entry.copy.ref);
+            await this.removePendingSync(entry).catch(() => undefined);
+          } else if (outcome === "current") {
+            await this.removePendingSync(entry).catch(() => undefined);
+          }
+        }
+        if (this.syncVersion === version) break;
+      }
+      return syncedRefs;
+    };
+    this.drainingSync ??= run()
+      .then((syncedRefs) => {
+        this.drainingSync = undefined;
+        if (syncedRefs.length > 0) this.copiesReplaced(syncedRefs);
+      })
+      .catch(() => {
+        this.drainingSync = undefined;
+      });
+    return this.drainingSync;
   }
 
   /** What holds any of these copies, by name. */
