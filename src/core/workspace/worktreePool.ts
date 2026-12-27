@@ -44,8 +44,8 @@ export type WorktreePoolOptions = {
   maxIdleAgeMs?: number;
   /** Maximum combined disk bytes of all idle slots across every repository. */
   maxIdleBytes?: number;
-  /** Measures one slot's disk bytes; defaults to `measureDirectoryBytes`. */
-  measureSlotBytes?: (dir: string) => Promise<number>;
+  /** Measures one slot's disk bytes, or null when a scan is incomplete; defaults to `measureDirectoryBytes`. */
+  measureSlotBytes?: (dir: string) => Promise<number | null>;
 };
 
 /** A slot costs ~370 MB on small repos and 2.4–3.4 GiB on large monorepos with `node_modules`. */
@@ -88,12 +88,14 @@ export type IdleBudgetLimits = {
 /**
  * Decides which idle slots stay and which retire, newest first, against age,
  * per-repository count, total count, and combined disk bytes. Slots already
- * over age or count limits are retired without calling `measure`.
+ * over age or count limits are retired without calling `measure`, and any slot
+ * whose size scan is incomplete (`null` or rejected) is retired instead of
+ * counted as zero bytes.
  */
 export async function planIdleBudget(
   slots: readonly IdleBudgetSlot[],
   limits: IdleBudgetLimits,
-  measure: (dir: string) => Promise<number>,
+  measure: (dir: string) => Promise<number | null>,
 ): Promise<{ keep: IdleBudgetSlot[]; retire: IdleBudgetSlot[]; totalBytes: number }> {
   const ordered = [...slots].sort((a, b) => b.parkedAt - a.parkedAt || b.dir.localeCompare(a.dir));
   const perRepo = new Map<string, number>();
@@ -110,7 +112,11 @@ export async function planIdleBudget(
       retire.push(slot);
       continue;
     }
-    const bytes = Math.max(0, await measure(slot.dir).catch(() => 0));
+    const bytes = await measure(slot.dir).catch(() => null);
+    if (bytes === null || !Number.isFinite(bytes) || bytes < 0) {
+      retire.push(slot);
+      continue;
+    }
     if (totalBytes + bytes > limits.maxIdleBytes) {
       retire.push(slot);
       continue;
@@ -630,14 +636,16 @@ function parkedAt(name: string): number | null {
 /**
  * Real disk bytes under `root`, read through `plainFs` so `.asar` archives in
  * `node_modules/electron` are counted as files rather than traversed as virtual
- * folders. Never follows symlinks, stays on `root`'s filesystem device, and
- * counts each hardlinked inode under `root` once.
+ * folders. Never follows symlinks, stays on `root`'s filesystem device, counts
+ * each hardlinked inode under `root` once, and returns `null` if the root is
+ * missing/linked or any directory read, `lstat`, or device boundary makes the
+ * scan incomplete.
  */
-export async function measureDirectoryBytes(root: string): Promise<number> {
+export async function measureDirectoryBytes(root: string): Promise<number | null> {
   const rootStat = await lstat(root, { bigint: true }).catch(() => undefined);
-  if (!rootStat || rootStat.isSymbolicLink()) return 0;
+  if (!rootStat || rootStat.isSymbolicLink()) return null;
   if (rootStat.isFile()) return fileDiskBytes(rootStat);
-  if (!rootStat.isDirectory()) return 0;
+  if (!rootStat.isDirectory()) return null;
   const rootDev = rootStat.dev;
   const seenInodes = new Set<string>();
   let total = 0;
@@ -645,11 +653,14 @@ export async function measureDirectoryBytes(root: string): Promise<number> {
   while (stack.length > 0) {
     const dir = stack.pop();
     if (!dir) continue;
-    const names = await readdir(dir).catch(() => [] as string[]);
+    const names = await readdir(dir).catch(() => undefined);
+    if (!names) return null;
     for (const name of names) {
       const child = join(dir, name);
       const stat = await lstat(child, { bigint: true }).catch(() => undefined);
-      if (!stat || stat.isSymbolicLink() || stat.dev !== rootDev) continue;
+      if (!stat) return null;
+      if (stat.isSymbolicLink()) continue;
+      if (stat.dev !== rootDev) return null;
       if (stat.isDirectory()) {
         stack.push(child);
         continue;
