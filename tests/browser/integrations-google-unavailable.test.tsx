@@ -53,8 +53,11 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   const secretsLocked =
     "Google waits for Secrets, which is locked, not set up or cannot open now. Unlock or set it up in Settings -> Secrets.";
   let googleRowState: IntegrationView | null = { ...GOOGLE_BASE };
-  let addableClient: { kept: boolean; unreadable?: true } = { kept: true };
+  let addableClient: { kept: boolean; unreadable?: true; recovery?: string } = { kept: true };
   let signInMode: "ok" | "locked" | "cancel" | "damaged" = "ok";
+  let nextRecoveryToken = "recovery-single-1";
+  let staleRecoveryToken: string | null = null;
+  let lastKeepTarget: unknown;
   let keepCalls = 0;
   let cancelSignInResolve: (() => void) | null = null;
 
@@ -70,8 +73,27 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   const bridge = fakeBridge({
     ...home,
     "inf:integrations:list": currentList,
-    "inf:integrations:client": () => {
+    "inf:integrations:client": (_kind, _file, target) => {
       keepCalls += 1;
+      lastKeepTarget = target;
+      if (
+        staleRecoveryToken !== null &&
+        typeof target === "object" &&
+        target !== null &&
+        "recovery" in target &&
+        target.recovery === staleRecoveryToken
+      ) {
+        // Another window already repaired the client and completed sign-in on the home.
+        googleRowState = {
+          ...GOOGLE_BASE,
+          account: "window-b@example.com",
+          health: "ok",
+          unavailableCause: undefined,
+          client: { kept: true },
+        };
+        addableClient = { kept: false };
+        throw new Error(m.integrationsMcpEditChanged());
+      }
       addableClient = { kept: true };
       signInMode = "ok";
       const next = currentList();
@@ -95,7 +117,7 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
         throw new Error(m.integrationsSignInCancelled());
       }
       if (signInMode === "damaged") {
-        addableClient = { kept: true, unreadable: true };
+        addableClient = { kept: true, unreadable: true, recovery: nextRecoveryToken };
         bridge.push("inf:integrations", currentList());
         throw new Error(m.integrationsGoogleSetUpFirst());
       }
@@ -498,6 +520,7 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
       .getByRole("button", { name: m.integrationsGoogleSetupKeep(), exact: true }),
   );
   await expect.poll(() => keepCalls).toBe(1);
+  expect(lastKeepTarget).toEqual({ recovery: "recovery-single-1" });
   await expect
     .poll(() => document.querySelector('[data-integration-notice="google"]'))
     .not.toBeNull();
@@ -508,4 +531,111 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   await userEvent.click(page.elementLocator(acceptRecovered));
   await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
   expect(googleRow()?.textContent).toContain(m.settingsIntegrationsSignedIn());
+
+  // 8d. Two-window unsigned-in recovery race:
+  //     (i) Live push from Window B replacing and signing in closes Window A's open recovery form.
+  googleRowState = null;
+  addableClient = { kept: true };
+  nextRecoveryToken = "recovery-race-push";
+  signInMode = "damaged";
+  bridge.push("inf:integrations", currentList());
+  await expect.poll(googleRow).toBeNull();
+
+  await userEvent.click(page.elementLocator(googleChip() as HTMLButtonElement));
+  await expect
+    .poll(() => document.querySelector('[data-integration-notice="google"]'))
+    .not.toBeNull();
+  const acceptRacePush = document
+    .querySelector('[data-integration-notice="google"]')
+    ?.querySelector<HTMLButtonElement>("button");
+  if (!acceptRacePush) throw new Error("expected notice accept button for race push test");
+  await userEvent.click(page.elementLocator(acceptRacePush));
+  await expect
+    .poll(() => document.querySelector('[data-integration-failed-setup="google"]'))
+    .not.toBeNull();
+  const openPushSetup = document
+    .querySelector('[data-integration-failed-setup="google"]')
+    ?.querySelector<HTMLButtonElement>("button");
+  if (!openPushSetup) throw new Error("expected Set up again button");
+  await userEvent.click(page.elementLocator(openPushSetup));
+  await expect
+    .poll(() => document.querySelector('[data-integration-setup="google"]'))
+    .not.toBeNull();
+
+  // Window B replaces the client and completes first sign-in; push arrives at Window A.
+  googleRowState = {
+    ...GOOGLE_BASE,
+    account: "window-b@example.com",
+    health: "ok",
+    unavailableCause: undefined,
+    client: { kept: true },
+  };
+  addableClient = { kept: false };
+  bridge.push("inf:integrations", currentList());
+  await expect.poll(() => document.querySelector('[data-integration-setup="google"]')).toBeNull();
+  await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
+  expect(googleRow()?.textContent).toContain("window-b@example.com");
+  expect(document.querySelector('[data-integration-failed-setup="google"]')).toBeNull();
+
+  //     (ii) Submit before push: Window A submits its still-open form with stale recovery token;
+  //          home declines before mutating credentials, and Settings refreshes to Window B's row.
+  googleRowState = null;
+  addableClient = { kept: true };
+  nextRecoveryToken = "recovery-race-submit";
+  staleRecoveryToken = "recovery-race-submit";
+  signInMode = "damaged";
+  bridge.push("inf:integrations", currentList());
+  await expect.poll(googleRow).toBeNull();
+
+  await userEvent.click(page.elementLocator(googleChip() as HTMLButtonElement));
+  await expect
+    .poll(() => document.querySelector('[data-integration-notice="google"]'))
+    .not.toBeNull();
+  const acceptRaceSubmit = document
+    .querySelector('[data-integration-notice="google"]')
+    ?.querySelector<HTMLButtonElement>("button");
+  if (!acceptRaceSubmit) throw new Error("expected notice accept button for race submit test");
+  await userEvent.click(page.elementLocator(acceptRaceSubmit));
+  await expect
+    .poll(() => document.querySelector('[data-integration-failed-setup="google"]'))
+    .not.toBeNull();
+  const openSubmitSetup = document
+    .querySelector('[data-integration-failed-setup="google"]')
+    ?.querySelector<HTMLButtonElement>("button");
+  if (!openSubmitSetup) throw new Error("expected Set up again button for race submit");
+  await userEvent.click(page.elementLocator(openSubmitSetup));
+  await expect
+    .poll(() => document.querySelector('[data-integration-setup="google"]'))
+    .not.toBeNull();
+
+  const staleSetupEl = document.querySelector('[data-integration-setup="google"]') as HTMLElement;
+  const staleField = staleSetupEl.querySelector<HTMLInputElement>(
+    "input[type='password'], textarea",
+  );
+  if (!staleField) throw new Error("expected client file input for race submit");
+  await userEvent.fill(
+    page.elementLocator(staleField),
+    JSON.stringify({
+      installed: {
+        client_id: "841269553028-window-a-stale.apps.googleusercontent.com",
+        client_secret: "GOCSPX-window-a-stale-secret",
+        redirect_uris: ["http://localhost"],
+      },
+    }),
+  );
+  await userEvent.click(
+    page
+      .elementLocator(staleSetupEl)
+      .getByRole("button", { name: m.integrationsGoogleSetupKeep(), exact: true }),
+  );
+
+  await expect.poll(() => keepCalls).toBe(2);
+  expect(lastKeepTarget).toEqual({ recovery: "recovery-race-submit" });
+  await expect.poll(() => document.querySelector('[data-integration-setup="google"]')).toBeNull();
+  await expect
+    .poll(() => document.querySelector('[role="alert"]')?.textContent)
+    .toContain(m.integrationsMcpEditChanged());
+  expect(document.querySelector('[data-integration-failed-setup="google"]')).toBeNull();
+  await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
+  expect(googleRow()?.textContent).toContain("window-b@example.com");
 });

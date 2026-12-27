@@ -838,6 +838,8 @@ and marking `client.unreadable: true` in memory so an unsigned-in add chip or fa
 while locked,
 uninitialized,
 or unavailable custody stays `secrets-locked` or `secrets-unreadable` and offers Check now without offering credential replacement.
+Client-recovery states also carry an opaque home-owned `client.recovery` token bound to that exact pending or connected slot and credential generation (`inf:integrations:client` accepts `{ recovery }`),
+so stale saves from another window after the slot or client changes are declined before mutating any credential and Settings refreshes its recovery state.
 `Check now` propagates fatal probe failures (locked Secrets,
 missing hidden credentials or unreachable Google) to Settings after pushing updated row health,
 while still resolving cleanly for in-row MCP refusals (`client.mcp`) and refused clients (`client.refused`).

@@ -554,9 +554,9 @@ export function lookFor(channel: string, value: unknown, unread: readonly string
         "unavailableCause",
         ...INTEGRATION_USE_ON_FIELDS,
       ].filter((field) => unread.includes(field));
-      const stripClientUnreadable = <T extends { client?: object }>(entry: T): T =>
-        entry.client && "unreadable" in entry.client
-          ? { ...entry, client: without(entry.client, ["unreadable"]) as object }
+      const stripClientRecovery = <T extends { client?: object }>(entry: T): T =>
+        entry.client && ("unreadable" in entry.client || "recovery" in entry.client)
+          ? { ...entry, client: without(entry.client, ["unreadable", "recovery"]) as object }
           : entry;
       const stripUnavailable = unread.includes("unavailableCause");
       const rows =
@@ -567,12 +567,12 @@ export function lookFor(channel: string, value: unknown, unread: readonly string
                 : listed),
               integrations: listed.integrations.map((row) => {
                 const stripped = without(row, rowFields) as { client?: object };
-                return stripUnavailable ? stripClientUnreadable(stripped) : stripped;
+                return stripUnavailable ? stripClientRecovery(stripped) : stripped;
               }),
               ...(stripUnavailable && listed.addable
                 ? {
                     addable: listed.addable.map((entry) =>
-                      stripClientUnreadable(entry as { client?: object }),
+                      stripClientRecovery(entry as { client?: object }),
                     ),
                   }
                 : {}),

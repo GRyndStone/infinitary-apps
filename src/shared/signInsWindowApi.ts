@@ -26,6 +26,7 @@ import type {
 } from "./forges";
 import type {
   IntegrationAddHow,
+  IntegrationClientTarget,
   IntegrationConfigure,
   IntegrationDiscordRequest,
   IntegrationEffect,
@@ -287,7 +288,7 @@ export type SignInsApi = {
     keepClient: (
       kind: IntegrationKind,
       file: string,
-      target?: IntegrationSignInTarget,
+      target?: IntegrationClientTarget,
     ) => Promise<IntegrationsView>;
     onChange: (listener: (view: IntegrationsView) => void) => () => void;
   };

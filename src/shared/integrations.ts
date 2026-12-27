@@ -276,6 +276,12 @@ export const integrationClientViewSchema = z
      */
     unreadable: z.literal(true).optional(),
     /**
+     * Opaque home-owned token binding a client-recovery save to this exact
+     * pending or connected slot and credential generation (`integration-unavailable-cause`).
+     * Omitted for views and phones without `integration-unavailable-cause`.
+     */
+    recovery: z.string().min(1).max(64).optional(),
+    /**
      * Sent only by a home from before the app's own Google client was
      * retired, and read by no view. A desktop view reads this schema
      * strictly, so it stays here for such a home until the contract's next
@@ -1223,6 +1229,18 @@ export const integrationSignInTargetSchema = z.union([
   z.strictObject({ add: z.literal(true) }),
 ]);
 export type IntegrationSignInTarget = z.infer<typeof integrationSignInTargetSchema>;
+
+/**
+ * Which account a client file is for (`inf:integrations:client`): a signed-in
+ * row, a new account, or an opaque `recovery` token minted by the home to bind
+ * a client-recovery save to the exact pending or connected slot and credential
+ * generation (`integration-unavailable-cause`).
+ */
+export const integrationClientTargetSchema = z.union([
+  integrationSignInTargetSchema,
+  z.strictObject({ recovery: z.string().min(1).max(64) }),
+]);
+export type IntegrationClientTarget = z.infer<typeof integrationClientTargetSchema>;
 
 /** What the notice's accept sends with the sign-in. */
 export const NOTICE_ACCEPTED: IntegrationSignInConsent = { noticeAccepted: true };

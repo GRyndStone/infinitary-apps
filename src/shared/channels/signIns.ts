@@ -37,6 +37,7 @@ import {
   integrationActionNameSchema,
   integrationAddHowSchema,
   integrationClientFileSchema,
+  integrationClientTargetSchema,
   integrationConfigureSchema,
   integrationDiscordRequestSchema,
   integrationEffectSchema,
@@ -604,7 +605,7 @@ export const signInChannels = {
     request: z.tuple([
       integrationKindSchema,
       integrationClientFileSchema,
-      integrationSignInTargetSchema.optional(),
+      integrationClientTargetSchema.optional(),
     ]),
     response: integrationsViewSchema,
   },
