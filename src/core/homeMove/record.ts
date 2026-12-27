@@ -234,6 +234,8 @@ export const WALK_SLICE_MS = 8;
 export type WalkOptions = {
   kinds?: boolean;
   sliceMs?: number;
+  /** Throw on non-missing `lstat`/`readdir` errors instead of skipping unreadable entries. */
+  strict?: boolean;
 };
 
 /**
@@ -271,16 +273,22 @@ export async function listRecordInTurns(
   return found;
 }
 
+function isMissingWalkError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 function* recordEntries(
   userData: string,
   claudeDir: string | null,
-  { kinds = true }: { kinds?: boolean },
+  { kinds = true, strict = false }: { kinds?: boolean; strict?: boolean },
 ): Generator<RecordEntry> {
   function* add(abs: string, path: string): Generator<RecordEntry> {
     let facts: ReturnType<typeof lstatSync>;
     try {
       facts = lstatSync(abs);
-    } catch {
+    } catch (error) {
+      if (strict && !isMissingWalkError(error)) throw error;
       return;
     }
     if (facts.isDirectory()) {
@@ -304,7 +312,8 @@ function* recordEntries(
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (strict && !isMissingWalkError(error)) throw error;
       return;
     }
     for (const entry of entries) {

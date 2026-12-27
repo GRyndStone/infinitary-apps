@@ -121,6 +121,8 @@ export type StandbyKeeperOptions = {
    * rename or remove what another reader holds open. Its own when absent.
    */
   access?: CopyAccess;
+  /** File-reading seam for whole-blob verification tests; defaults to Node's `readSync`/`readFileSync`. */
+  blobIo?: { readSync: typeof readSync; readFileSync: typeof readFileSync };
 };
 
 type ApplyOrder = {
@@ -176,10 +178,12 @@ export class StandbyKeeper {
    */
   private dropped = false;
   private readonly access: CopyAccess;
+  private readonly blobIo: { readSync: typeof readSync; readFileSync: typeof readFileSync };
 
   constructor(private readonly options: StandbyKeeperOptions) {
     this.dir = join(options.workDir, STANDBY_DIR);
     this.access = options.access ?? new CopyAccess();
+    this.blobIo = options.blobIo ?? { readSync, readFileSync };
     this.recover();
     this.sweepLeft();
   }
@@ -667,7 +671,7 @@ export class StandbyKeeper {
 
   private blobOf(sha256: string, used: string[]): Buffer {
     const blob = join(this.at(BLOBS), sha256);
-    const data = existsSync(blob) ? readFileSync(blob) : null;
+    const data = existsSync(blob) ? this.blobIo.readFileSync(blob) : null;
     // A blob this run cannot vouch for counts as here only when its bytes match its name.
     if (
       data === null ||
@@ -678,13 +682,21 @@ export class StandbyKeeper {
     return data;
   }
 
-  private verifiedBlobSize(blob: string, sha256: string): number {
+  private verifiedBlobSize(
+    blob: string,
+    sha256: string,
+    expectedSize: number,
+    path: string,
+  ): number {
     if (!existsSync(blob)) throw missingBlob(sha256);
-    if (this.trusted.has(sha256)) return statSync(blob).size;
+    const diskSize = statSync(blob).size;
+    if (diskSize !== expectedSize) throw wrongSize(path);
+    if (this.trusted.has(sha256)) return diskSize;
     // Stream in fixed chunks so restart recovery (`recover()`) never reads a
     // multi-gigabyte whole-file blob into one Buffer.
-    const verified = hashFileStreamedSync(blob);
+    const verified = hashFileStreamedSync(blob, this.blobIo.readSync);
     if (verified.sha256 !== sha256) throw missingBlob(sha256);
+    if (verified.size !== expectedSize) throw wrongSize(path);
     this.trusted.add(sha256);
     return verified.size;
   }
@@ -726,8 +738,7 @@ export class StandbyKeeper {
           return;
         }
         const blob = join(this.at(BLOBS), change.sha256);
-        const size = this.verifiedBlobSize(blob, change.sha256);
-        if (size !== change.size) throw wrongSize(change.path);
+        this.verifiedBlobSize(blob, change.sha256, change.size, change.path);
         replaceWhole(file, (temp) => {
           privateCopy(blob, temp);
         });
@@ -763,7 +774,7 @@ export class StandbyKeeper {
   }
 }
 
-const VERIFY_CHUNK_BYTES = 64 * 1024;
+export const BLOB_VERIFY_CHUNK_BYTES = 64 * 1024;
 
 function missingBlob(sha256: string): Refused {
   return new Refused(`the blob ${sha256} it names is not here`);
@@ -774,14 +785,17 @@ function wrongSize(path: string): Refused {
 }
 
 /** Hashes a file in fixed-size chunks without reading the whole file into memory. */
-function hashFileStreamedSync(path: string): { size: number; sha256: string } {
+function hashFileStreamedSync(
+  path: string,
+  readChunk: typeof readSync = readSync,
+): { size: number; sha256: string } {
   const hash = createHash("sha256");
-  const chunk = Buffer.allocUnsafe(VERIFY_CHUNK_BYTES);
+  const chunk = Buffer.allocUnsafe(BLOB_VERIFY_CHUNK_BYTES);
   const fd = openSync(path, "r");
   let size = 0;
   try {
     for (;;) {
-      const read = readSync(fd, chunk, 0, chunk.length, null);
+      const read = readChunk(fd, chunk, 0, chunk.length, null);
       if (read === 0) break;
       hash.update(read === chunk.length ? chunk : chunk.subarray(0, read));
       size += read;
