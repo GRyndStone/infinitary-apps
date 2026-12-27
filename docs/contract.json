@@ -70013,6 +70013,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -70267,6 +70272,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -70938,6 +70948,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -71192,6 +71207,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -71804,6 +71824,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -72058,6 +72083,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -72674,6 +72704,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -72928,6 +72963,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -73931,6 +73971,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -74185,6 +74230,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -74785,6 +74835,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -75039,6 +75094,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -75655,6 +75715,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -75910,6 +75975,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -76153,28 +76223,46 @@
           {
             "anyOf": [
               {
-                "type": "object",
-                "properties": {
-                  "connection": {
-                    "type": "string",
-                    "pattern": "^[a-z][a-z0-9-]{0,47}$"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "connection": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]{0,47}$"
+                      }
+                    },
+                    "required": [
+                      "connection"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "add": {
+                        "type": "boolean",
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "add"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "connection"
-                ],
-                "additionalProperties": false
+                ]
               },
               {
                 "type": "object",
                 "properties": {
-                  "add": {
-                    "type": "boolean",
-                    "const": true
+                  "recovery": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
                   }
                 },
                 "required": [
-                  "add"
+                  "recovery"
                 ],
                 "additionalProperties": false
               }
@@ -76554,6 +76642,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -76808,6 +76901,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -77437,6 +77535,11 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -77691,6 +77794,11 @@
                         "unreadable": {
                           "type": "boolean",
                           "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
                         },
                         "retiring": {
                           "type": "boolean",
@@ -78369,6 +78477,11 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -78623,6 +78736,11 @@
                         "unreadable": {
                           "type": "boolean",
                           "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
                         },
                         "retiring": {
                           "type": "boolean",
@@ -79305,6 +79423,11 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -79559,6 +79682,11 @@
                         "unreadable": {
                           "type": "boolean",
                           "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
                         },
                         "retiring": {
                           "type": "boolean",
@@ -80165,6 +80293,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -80419,6 +80552,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -81028,6 +81166,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -81282,6 +81425,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -81942,6 +82090,11 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -82196,6 +82349,11 @@
                         "unreadable": {
                           "type": "boolean",
                           "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
                         },
                         "retiring": {
                           "type": "boolean",
@@ -82861,6 +83019,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -83115,6 +83278,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -83708,6 +83876,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -83962,6 +84135,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -214424,6 +214602,11 @@
                       "type": "boolean",
                       "const": true
                     },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -214678,6 +214861,11 @@
                     "unreadable": {
                       "type": "boolean",
                       "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",

@@ -117,9 +117,16 @@ const NO_FORGES: ForgesView = { signIns: [], hosts: [], flow: null, ended: null 
 const NO_PLACES: IntegrationPlacesView = { places: [], tasks: [] };
 const NO_PRESSES: ReadonlyMap<string, IntegrationRule> = new Map();
 
+const googleClientIn = (snapshot: IntegrationsView, at: GoogleAt) =>
+  at.place === null
+    ? snapshot.addable.find((entry) => entry.kind === "google")?.client
+    : snapshot.integrations.find((row) => row.id === at.place)?.client;
+
 export function IntegrationsTab() {
   const thisMac = useShellStore((s) => s.thisMac);
   const [view, setView] = useState<IntegrationsView>(EMPTY);
+  const latestView = useRef<IntegrationsView>(EMPTY);
+  latestView.current = view;
   const [forges, setForges] = useState<ForgesView>(NO_FORGES);
   const [loaded, setLoaded] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -167,11 +174,23 @@ export function IntegrationsTab() {
   const [errorState, setErrorState] = useState<{
     message: string;
     googleAt: GoogleAt | null;
+    googleRowCount: number | null;
+    googleRecovery: string | null;
   } | null>(null);
   const error = errorState?.message ?? null;
-  const setError = useCallback((message: string | null, failedAt: GoogleAt | null = null) => {
-    setErrorState(message === null ? null : { message, googleAt: failedAt });
-  }, []);
+  const setError = useCallback(
+    (
+      message: string | null,
+      failedAt: GoogleAt | null = null,
+      googleRowCount: number | null = null,
+      googleRecovery: string | null = null,
+    ) => {
+      setErrorState(
+        message === null ? null : { message, googleAt: failedAt, googleRowCount, googleRecovery },
+      );
+    },
+    [],
+  );
   /** The kind whose sign-in waits for the person's browser. */
   const [browser, setBrowser] = useState<IntegrationKind | null>(null);
   const browserRun = useRef(0);
@@ -180,6 +199,11 @@ export function IntegrationsTab() {
   const noticeFrom = useRef<HTMLElement | null>(null);
   /** Google's own-client setup is open (docs/integrations.md, "Google"). */
   const [setup, setSetup] = useState(false);
+  /** Home-owned recovery token and slot count captured when a recovery setup form opened. */
+  const [setupRecovery, setSetupRecovery] = useState<{ token: string; rowCount: number } | null>(
+    null,
+  );
+  const setupKeeping = useRef(false);
   const google = useGoogleAim(view);
   const { googleAt, aimedGoogle, aimGoogle, removing, setRemoving, returnRow } = google;
   const { setReturnRow, googleRows, googleAddClient, googleClient, googleRowAt } = google;
@@ -227,12 +251,16 @@ export function IntegrationsTab() {
     void Promise.all([window.infinitary.integrations.list(), window.infinitary.forges.list()]).then(
       ([next, nextForges]) => {
         if (!live) return;
+        latestView.current = next;
         setView(next);
         setForges(nextForges);
         setLoaded(true);
       },
     );
-    const offIntegrations = window.infinitary.integrations.onChange(setView);
+    const offIntegrations = window.infinitary.integrations.onChange((next) => {
+      latestView.current = next;
+      setView(next);
+    });
     const offForges = window.infinitary.forges.onChange(setForges);
     return () => {
       live = false;
@@ -298,6 +326,10 @@ export function IntegrationsTab() {
     (kind: IntegrationKind, consent?: IntegrationSignInConsent) => {
       const run = ++browserRun.current;
       const googleTargetAt = kind === "google" ? aimedGoogle() : null;
+      const startGoogleRows =
+        kind === "google"
+          ? latestView.current.integrations.filter((row) => row.kind === "google").length
+          : null;
       setError(null);
       setBrowser(kind);
       const target = googleTargetAt?.target;
@@ -306,6 +338,7 @@ export function IntegrationsTab() {
         .then(({ id, view: next }) => {
           if (browserRun.current !== run) return;
           setBrowser(null);
+          latestView.current = next;
           setView(next);
           setEditing(null);
           setOpen(id);
@@ -314,7 +347,16 @@ export function IntegrationsTab() {
         .catch((caught: unknown) => {
           if (browserRun.current !== run) return;
           setBrowser(null);
-          setError(caught instanceof Error ? caught.message : String(caught), googleTargetAt);
+          const recovery =
+            googleTargetAt === null
+              ? null
+              : (googleClientIn(latestView.current, googleTargetAt)?.recovery ?? null);
+          setError(
+            caught instanceof Error ? caught.message : String(caught),
+            googleTargetAt,
+            startGoogleRows,
+            recovery,
+          );
         });
     },
     [aimedGoogle, setError],
@@ -358,13 +400,20 @@ export function IntegrationsTab() {
         : document.querySelector<HTMLElement>(`[data-forge-chip="${notice}"]`);
     back?.focus();
   };
-  const openSetup = useCallback(() => {
-    setError(null);
-    setNotice(null);
-    noticeFrom.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setSetup(true);
-  }, [setError]);
+  const openSetup = useCallback(
+    (recovery: string | null = null) => {
+      setError(null);
+      setNotice(null);
+      noticeFrom.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const rowCount = latestView.current.integrations.filter(
+        (row) => row.kind === "google",
+      ).length;
+      setSetupRecovery(recovery ? { token: recovery, rowCount } : null);
+      setSetup(true);
+    },
+    [setError],
+  );
   const beginSignIn = useCallback(
     (kind: IntegrationKind, at?: GoogleAt) => {
       if (kind === "google" && at) aimGoogle(at);
@@ -379,13 +428,14 @@ export function IntegrationsTab() {
         kind === "google" &&
         (needsSetup(client) || row?.unavailableCause === "client-unreadable")
       )
-        openSetup();
+        openSetup(client?.recovery ?? null);
       else startBrowserSignIn(kind);
     },
     [view, aimedGoogle, aimGoogle, openSetup, startBrowserSignIn],
   );
   const cancelSetup = () => {
     setSetup(false);
+    setSetupRecovery(null);
     const place = aimedGoogle().place;
     const fallback = place
       ? (document.querySelector<HTMLElement>(
@@ -396,9 +446,36 @@ export function IntegrationsTab() {
     (noticeFrom.current?.isConnected ? noticeFrom.current : fallback)?.focus();
   };
   const setupKept = (next: IntegrationsView) => {
+    latestView.current = next;
     setView(next);
     setSetup(false);
+    setSetupRecovery(null);
     startBrowserSignIn("google", true);
+  };
+  // Close a stale recovery setup form when another window repairs or connects the slot.
+  useEffect(() => {
+    if (!setup || setupRecovery === null || setupKeeping.current) return;
+    const slotChanged = googleAt.place === null && googleRows.length !== setupRecovery.rowCount;
+    if (slotChanged || googleClient?.recovery !== setupRecovery.token) {
+      setSetup(false);
+      setSetupRecovery(null);
+    }
+  }, [setup, setupRecovery, googleAt.place, googleRows.length, googleClient?.recovery]);
+  const recoveryError = (latest: IntegrationsView | null, message: string): boolean => {
+    if (setupRecovery === null || !latest) return false;
+    latestView.current = latest;
+    const latestRows = latest.integrations.filter((row) => row.kind === "google").length;
+    const slotChanged = googleAt.place === null && latestRows !== setupRecovery.rowCount;
+    const latestClient = googleClientIn(latest, googleAt);
+    if (!slotChanged && latestClient?.recovery === setupRecovery.token) {
+      setView(latest);
+      return false;
+    }
+    setView(latest);
+    setSetup(false);
+    setSetupRecovery(null);
+    setError(message);
+    return true;
   };
   // The page again, for the sign-in waiting now: a kind with a notice waits
   // only once its notice was accepted, so the accept still stands.
@@ -736,6 +813,11 @@ export function IntegrationsTab() {
     <GoogleClientSetup
       refused={googleClient?.refused !== undefined}
       {...(googleAt.target ? { target: googleAt.target } : {})}
+      {...(setupRecovery ? { recovery: setupRecovery.token } : {})}
+      onKeepingChange={(active) => {
+        setupKeeping.current = active;
+      }}
+      onRecoveryError={recoveryError}
       onKept={setupKept}
       onCancel={cancelSetup}
     />
@@ -789,7 +871,7 @@ export function IntegrationsTab() {
                 ? () => beginSignIn(integration.kind, googleRowAt(integration.id))
                 : () => {
                     aimGoogle(googleRowAt(integration.id));
-                    openSetup();
+                    openSetup(integration.client?.recovery ?? null);
                   }
           }
           way={forge?.way}
@@ -839,7 +921,7 @@ export function IntegrationsTab() {
             integration.kind === "google"
               ? () => {
                   aimGoogle(googleRowAt(integration.id));
-                  openSetup();
+                  openSetup(integration.client?.recovery ?? null);
                 }
               : undefined
           }
@@ -1092,12 +1174,33 @@ export function IntegrationsTab() {
     (browser !== null && inFoot(browser));
 
   const failedGoogleAt = errorState?.googleAt ?? null;
+  const failedGoogleSlotChanged =
+    failedGoogleAt !== null &&
+    failedGoogleAt.place === null &&
+    errorState !== null &&
+    errorState.googleRowCount !== null &&
+    googleRows.length !== errorState.googleRowCount;
   const failedGoogleClient =
-    failedGoogleAt === null
+    failedGoogleAt === null || failedGoogleSlotChanged
       ? undefined
-      : failedGoogleAt.place === null
-        ? googleAddClient
-        : view.integrations.find((row) => row.id === failedGoogleAt.place)?.client;
+      : googleClientIn(view, failedGoogleAt);
+  useEffect(() => {
+    if (!errorState || !failedGoogleAt) return;
+    if (failedGoogleSlotChanged) {
+      setErrorState(null);
+      return;
+    }
+    const currentRecovery = failedGoogleClient?.recovery ?? null;
+    if (errorState.googleRecovery === null && currentRecovery !== null) {
+      setErrorState((current) =>
+        current ? { ...current, googleRecovery: currentRecovery } : null,
+      );
+      return;
+    }
+    if (errorState.googleRecovery !== null && currentRecovery !== errorState.googleRecovery) {
+      setErrorState(null);
+    }
+  }, [errorState, failedGoogleAt, failedGoogleSlotChanged, failedGoogleClient?.recovery]);
   const showFailedGoogleSetup =
     error !== null && failedGoogleAt !== null && !setup && needsSetup(failedGoogleClient);
 
@@ -1129,7 +1232,7 @@ export function IntegrationsTab() {
               size="sm"
               onClick={() => {
                 aimGoogle(failedGoogleAt);
-                openSetup();
+                openSetup(failedGoogleClient?.recovery ?? null);
               }}
             >
               {m.integrationsGoogleSetUpAgain()}
@@ -1247,7 +1350,7 @@ export function IntegrationsTab() {
                         disabled={browser === kind.kind}
                         onClick={() => {
                           aimGoogle(googleAdd());
-                          openSetup();
+                          openSetup(googleAddClient?.recovery ?? null);
                         }}
                       >
                         {plusIcon}

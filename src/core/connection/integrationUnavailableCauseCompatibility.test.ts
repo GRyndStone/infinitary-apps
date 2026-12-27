@@ -10,11 +10,11 @@ import { connectClient } from "../../../tests/helpers/connectionClient";
 import { home } from "../../../tests/helpers/connectionHome";
 import type { CoreDispatch } from "../dispatcher";
 
-// Per-connection unavailable cause and client.unreadable (`integration-unavailable-cause`):
+// Per-connection unavailable cause, client.unreadable, and client.recovery (`integration-unavailable-cause`):
 // an older view or phone reads each integration row and addable entry strictly and
-// does not list the change, so it never receives `unavailableCause` or
-// `client.unreadable` on list replies or pushes; a view listing the change receives both.
-it("omits unavailableCause and client.unreadable for views and phones without integration-unavailable-cause", async () => {
+// does not list the change, so it never receives `unavailableCause`, `client.unreadable`,
+// or `client.recovery` on list replies or pushes; a view listing the change receives them.
+it("omits unavailableCause, client.unreadable, and client.recovery for views and phones without integration-unavailable-cause", async () => {
   const listed: IntegrationsView = {
     integrations: [
       {
@@ -36,7 +36,7 @@ it("omits unavailableCause and client.unreadable for views and phones without in
         health: "unavailable",
         unavailableCause: "client-unreadable",
         paused: false,
-        client: { kept: true, unreadable: true },
+        client: { kept: true, unreadable: true, recovery: "recovery-token-row" },
         actions: [],
       },
     ],
@@ -44,7 +44,7 @@ it("omits unavailableCause and client.unreadable for views and phones without in
       {
         kind: "google",
         name: "Google",
-        client: { kept: true, unreadable: true },
+        client: { kept: true, unreadable: true, recovery: "recovery-token-add" },
       },
     ],
   };
@@ -67,7 +67,9 @@ it("omits unavailableCause and client.unreadable for views and phones without in
   const current = await connectClient(grant, {
     changes: [...baseChanges, "integration-unavailable-cause"],
   });
-  const olderClientSchema = integrationClientViewSchema.omit({ unreadable: true }).strict();
+  const olderClientSchema = integrationClientViewSchema
+    .omit({ unreadable: true, recovery: true })
+    .strict();
   const olderView = integrationsViewSchema.extend({
     integrations: z.array(
       integrationViewSchema
@@ -85,9 +87,13 @@ it("omits unavailableCause and client.unreadable for views and phones without in
         .strict(),
     ),
   });
-  const stripClient = <T extends { client?: { kept: boolean; unreadable?: true } }>(entry: T) => {
+  const stripClient = <
+    T extends { client?: { kept: boolean; unreadable?: true; recovery?: string } },
+  >(
+    entry: T,
+  ) => {
     if (!entry.client) return entry;
-    const { unreadable: _unreadable, ...client } = entry.client;
+    const { unreadable: _unreadable, recovery: _recovery, ...client } = entry.client;
     return { ...entry, client };
   };
   const asOlder = {

@@ -26,6 +26,9 @@ import { messageOf } from "./automationParts";
 export function GoogleClientSetup({
   refused,
   target,
+  recovery,
+  onKeepingChange,
+  onRecoveryError,
   onKept,
   onCancel,
 }: {
@@ -33,6 +36,17 @@ export function GoogleClientSetup({
   refused: boolean;
   /** The Google account the client is for: a row's, or one to add (`IntegrationSignInTarget`). */
   target?: IntegrationSignInTarget;
+  /**
+   * Home-owned recovery token binding this setup save to the exact pending or
+   * connected slot and credential generation (`IntegrationClientTarget`).
+   */
+  recovery?: string;
+  onKeepingChange?: (keeping: boolean) => void;
+  /**
+   * Called after a recovery save rejects with the refreshed integrations view;
+   * returning true closes the stale setup form because the slot or credential changed.
+   */
+  onRecoveryError?: (latest: IntegrationsView | null, message: string) => boolean;
   onKept: (view: IntegrationsView) => void;
   onCancel: () => void;
 }) {
@@ -77,17 +91,25 @@ export function GoogleClientSetup({
     const file = field.current?.value ?? "";
     if (!file.trim() || keeping) return;
     setKeeping(true);
+    onKeepingChange?.(true);
     setProblem("");
     try {
-      const view = await window.infinitary.integrations.keepClient("google", file, target);
+      const saveTarget = recovery ? { recovery } : target;
+      const view = await window.infinitary.integrations.keepClient("google", file, saveTarget);
       onKept(view);
     } catch (caught) {
-      setProblem(messageOf(caught));
+      const message = messageOf(caught);
+      if (recovery) {
+        const latest = await window.infinitary.integrations.list().catch(() => null);
+        if (onRecoveryError?.(latest, message)) return;
+      }
+      setProblem(message);
     } finally {
       if (field.current) field.current.value = "";
       setFilled(false);
       setChosen(null);
       setKeeping(false);
+      onKeepingChange?.(false);
     }
   };
 

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   OWN_CLIENT_ID,
   OWN_CLIENT_SECRET,
+  SECOND_CLIENT_ID,
+  SECOND_CLIENT_SECRET,
   STAND_IN_ACCOUNT,
 } from "../../../../../tests/helpers/googleStandIn";
 import { googleWorld, probeArrived } from "../../../../../tests/helpers/googleWorld";
@@ -973,7 +975,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     expect(addableGoogle?.client?.unreadable).toBeUndefined();
   });
 
-  it("unsigned-in damaged client marks addable.client.unreadable while preserving metadata and recovers via keepClient + signIn", async () => {
+  it("unsigned-in damaged client marks addable.client.unreadable with recovery binding while preserving metadata and recovers via keepClient + signIn", async () => {
     const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
     await world.integrations.keepClient("google", DESKTOP_FILE);
     const clientBefore = new GoogleClientStore(world.dir).read();
@@ -989,18 +991,40 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       world.integrations.view().addable.find((entry) => entry.kind === "google")?.client,
     ).toEqual({ kept: true });
 
-    // 2. Open custody confirms damaged client entry, preserves google-client.json, and exposes client.unreadable.
+    // 2. Open custody confirms damaged client entry, preserves google-client.json, and exposes client.unreadable + opaque recovery token.
     world.keys.custody.state = "open";
     await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).rejects.toThrow(
       m.integrationsGoogleSetUpFirst(),
     );
     expect(new GoogleClientStore(world.dir).read()).toEqual(clientBefore);
-    expect(
-      world.integrations.view().addable.find((entry) => entry.kind === "google")?.client,
-    ).toEqual({ kept: true, unreadable: true });
+    const addableClient = world.integrations
+      .view()
+      .addable.find((entry) => entry.kind === "google")?.client;
+    expect(addableClient).toEqual({
+      kept: true,
+      unreadable: true,
+      recovery: expect.any(String),
+    });
+    const recovery = addableClient?.recovery;
+    if (!recovery) throw new Error("expected recovery token on damaged unsigned-in client");
+    expect(recovery).not.toContain(clientBefore.secret);
 
-    // 3. Replacing the client clears unreadable and allows first sign-in to reach Signed in (ok).
-    await expect(world.integrations.keepClient("google", DESKTOP_FILE)).resolves.toBeDefined();
+    // 3. Invalid client file rejects without consuming the recovery token.
+    await expect(
+      world.integrations.keepClient(
+        "google",
+        JSON.stringify({ web: { client_id: OWN_CLIENT_ID, client_secret: OWN_CLIENT_SECRET } }),
+        { recovery },
+      ),
+    ).rejects.toThrow("web application client");
+    expect(
+      world.integrations.view().addable.find((entry) => entry.kind === "google")?.client?.recovery,
+    ).toBe(recovery);
+
+    // 4. Replacing the client with the recovery token clears unreadable/recovery and allows first sign-in to reach Signed in (ok).
+    await expect(
+      world.integrations.keepClient("google", DESKTOP_FILE, { recovery }),
+    ).resolves.toBeDefined();
     expect(
       world.integrations.view().addable.find((entry) => entry.kind === "google")?.client,
     ).toEqual({ kept: true });
@@ -1011,6 +1035,194 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       health: "ok",
       client: { kept: true },
     });
+  });
+
+  it("two-window recovery: stale submission after another window replaces client and signs in changes neither client nor sign-in", async () => {
+    const CLIENT_B_ID = SECOND_CLIENT_ID;
+    const CLIENT_B_SECRET = SECOND_CLIENT_SECRET;
+    const CLIENT_B_FILE = JSON.stringify({
+      installed: {
+        client_id: CLIENT_B_ID,
+        client_secret: CLIENT_B_SECRET,
+        redirect_uris: ["http://localhost"],
+      },
+    });
+    const CLIENT_A_ID = "841269553028-window-a-stale.apps.googleusercontent.com";
+    const CLIENT_A_SECRET = "GOCSPX-window-a-stale-secret";
+    const CLIENT_A_FILE = JSON.stringify({
+      installed: {
+        client_id: CLIENT_A_ID,
+        client_secret: CLIENT_A_SECRET,
+        redirect_uris: ["http://localhost"],
+      },
+    });
+
+    // 1. Unsigned-in damaged client: Window A opens recovery, Window B replaces client & signs in,
+    //    then Window A submits its stale recovery form with a different client file.
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    world.google.knobs.clients.set(CLIENT_A_ID, CLIENT_A_SECRET);
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    const damagedClient = new GoogleClientStore(world.dir).read();
+    if (!damagedClient) throw new Error("expected saved unsigned-in client");
+    mutateVaultEntry(world.keys.dir, damagedClient.secret, "corrupt-sealed");
+
+    await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).rejects.toThrow(
+      m.integrationsGoogleSetUpFirst(),
+    );
+    const recoveryA = world.integrations.view().addable.find((entry) => entry.kind === "google")
+      ?.client?.recovery;
+    if (!recoveryA) throw new Error("expected recovery token for Window A");
+
+    // Window B repairs the pending slot with Client B and completes first sign-in.
+    await expect(
+      world.integrations.keepClient("google", CLIENT_B_FILE, { recovery: recoveryA }),
+    ).resolves.toBeDefined();
+    await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).resolves.toBeDefined();
+    await probeArrived(world);
+
+    const clientAfterB = new GoogleClientStore(world.dir).read();
+    const signInAfterB = new GoogleSignInStore(world.dir).read();
+    if (!clientAfterB) throw new Error("expected Window B client record");
+    const entriesAfterB = (await world.keys.keys.view()).entries;
+    const secretBytesAfterB = readFileSync(
+      vaultValuePath(world.keys.dir, clientAfterB.secret),
+      "utf8",
+    );
+    expect(clientAfterB.id).toBe(CLIENT_B_ID);
+    expect(signInAfterB).toMatchObject({
+      account: STAND_IN_ACCOUNT,
+      client: CLIENT_B_ID,
+      health: "ok",
+    });
+
+    // Window A submits its still-open recovery form with Client A: MUST decline before any write.
+    await expect(
+      world.integrations.keepClient("google", CLIENT_A_FILE, { recovery: recoveryA }),
+    ).rejects.toThrow(m.integrationsMcpEditChanged());
+
+    expect(new GoogleClientStore(world.dir).read()).toEqual(clientAfterB);
+    expect(new GoogleSignInStore(world.dir).read()).toEqual(signInAfterB);
+    expect((await world.keys.keys.view()).entries).toEqual(entriesAfterB);
+    expect(readFileSync(vaultValuePath(world.keys.dir, clientAfterB.secret), "utf8")).toBe(
+      secretBytesAfterB,
+    );
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      account: STAND_IN_ACCOUNT,
+      health: "ok",
+      client: { kept: true },
+    });
+    // Prove Window B's hidden client secret and sign-in still renew cleanly after the declined save.
+    world.clock.now += 4_000_000;
+    await expect(world.integrations.check("google")).resolves.toBeDefined();
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      account: STAND_IN_ACCOUNT,
+      health: "ok",
+      client: { kept: true },
+    });
+
+    // 2. Pending slot replaced without signing in yet: stale recovery token is still declined
+    //    because client generation advanced.
+    const pendingWorld = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await pendingWorld.integrations.keepClient("google", DESKTOP_FILE);
+    const pendingDamaged = new GoogleClientStore(pendingWorld.dir).read();
+    if (!pendingDamaged) throw new Error("expected pending client");
+    mutateVaultEntry(pendingWorld.keys.dir, pendingDamaged.secret, "corrupt-sealed");
+    await expect(pendingWorld.integrations.signIn("google", NOTICE_ACCEPTED)).rejects.toThrow(
+      m.integrationsGoogleSetUpFirst(),
+    );
+    const pendingRecovery = pendingWorld.integrations
+      .view()
+      .addable.find((entry) => entry.kind === "google")?.client?.recovery;
+    if (!pendingRecovery) throw new Error("expected pending recovery token");
+
+    await pendingWorld.integrations.keepClient("google", CLIENT_B_FILE, {
+      recovery: pendingRecovery,
+    });
+    const pendingClientB = new GoogleClientStore(pendingWorld.dir).read();
+    if (!pendingClientB) throw new Error("expected pending Window B client record");
+    const pendingEntriesB = (await pendingWorld.keys.keys.view()).entries;
+    const pendingSecretAfterB = readFileSync(
+      vaultValuePath(pendingWorld.keys.dir, pendingClientB.secret),
+      "utf8",
+    );
+    await expect(
+      pendingWorld.integrations.keepClient("google", CLIENT_A_FILE, {
+        recovery: pendingRecovery,
+      }),
+    ).rejects.toThrow(m.integrationsMcpEditChanged());
+    expect(new GoogleClientStore(pendingWorld.dir).read()).toEqual(pendingClientB);
+    expect((await pendingWorld.keys.keys.view()).entries).toEqual(pendingEntriesB);
+    expect(readFileSync(vaultValuePath(pendingWorld.keys.dir, pendingClientB.secret), "utf8")).toBe(
+      pendingSecretAfterB,
+    );
+
+    // 3. Unsigned-in missing-client recovery ({ kept: false, recovery }): Window B saves & signs in,
+    //    Window A's stale submission is declined before mutating Window B's working account.
+    const missingWorld = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await missingWorld.integrations.keepClient("google", DESKTOP_FILE);
+    const missingClient = new GoogleClientStore(missingWorld.dir).read();
+    if (!missingClient) throw new Error("expected unsigned-in client");
+    mutateVaultEntry(missingWorld.keys.dir, missingClient.secret, "missing");
+    await expect(missingWorld.integrations.signIn("google", NOTICE_ACCEPTED)).rejects.toThrow(
+      m.integrationsGoogleSetUpFirst(),
+    );
+    const missingRecovery = missingWorld.integrations
+      .view()
+      .addable.find((entry) => entry.kind === "google")?.client?.recovery;
+    if (!missingRecovery) throw new Error("expected recovery token after clearMissingClient");
+
+    await missingWorld.integrations.keepClient("google", CLIENT_B_FILE, {
+      recovery: missingRecovery,
+    });
+    await missingWorld.integrations.signIn("google", NOTICE_ACCEPTED);
+    await probeArrived(missingWorld);
+    const missingClientB = new GoogleClientStore(missingWorld.dir).read();
+    const missingSignInB = new GoogleSignInStore(missingWorld.dir).read();
+    await expect(
+      missingWorld.integrations.keepClient("google", CLIENT_A_FILE, {
+        recovery: missingRecovery,
+      }),
+    ).rejects.toThrow(m.integrationsMcpEditChanged());
+    expect(new GoogleClientStore(missingWorld.dir).read()).toEqual(missingClientB);
+    expect(new GoogleSignInStore(missingWorld.dir).read()).toEqual(missingSignInB);
+
+    // 4. Connected-row recovery: Window A opens recovery on a connected client-unreadable row,
+    //    Window B repairs with Client B and signs in, Window A's stale save is declined.
+    const connectedWorld = await googleWorld(
+      cleanup,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      false,
+    );
+    await connectedWorld.integrations.keepClient("google", DESKTOP_FILE);
+    await connectedWorld.integrations.signIn("google", NOTICE_ACCEPTED);
+    await probeArrived(connectedWorld);
+    const connDamaged = new GoogleClientStore(connectedWorld.dir).read();
+    if (!connDamaged) throw new Error("expected connected client");
+    mutateVaultEntry(connectedWorld.keys.dir, connDamaged.secret, "corrupt-sealed");
+    connectedWorld.clock.now += 4_000_000;
+    await expect(connectedWorld.integrations.check("google")).rejects.toThrow(
+      m.integrationsGoogleSetUpFirst(),
+    );
+    const connRecovery = connectedWorld.integrations.view().integrations[0]?.client?.recovery;
+    if (!connRecovery) throw new Error("expected recovery token on connected damaged row");
+
+    await connectedWorld.integrations.keepClient("google", CLIENT_B_FILE, {
+      recovery: connRecovery,
+    });
+    await connectedWorld.integrations.signIn("google", NOTICE_ACCEPTED);
+    await probeArrived(connectedWorld);
+    const connClientB = new GoogleClientStore(connectedWorld.dir).read();
+    const connSignInB = new GoogleSignInStore(connectedWorld.dir).read();
+    await expect(
+      connectedWorld.integrations.keepClient("google", CLIENT_A_FILE, {
+        recovery: connRecovery,
+      }),
+    ).rejects.toThrow(m.integrationsMcpEditChanged());
+    expect(new GoogleClientStore(connectedWorld.dir).read()).toEqual(connClientB);
+    expect(new GoogleSignInStore(connectedWorld.dir).read()).toEqual(connSignInB);
   });
 
   it("held-continuation: removing the Google account while renew() holds missing-client returns account-gone without stale Set up first", async () => {

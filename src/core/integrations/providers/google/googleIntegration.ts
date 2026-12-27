@@ -181,6 +181,68 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
    * repaired while that call was in flight.
    */
   let clientGeneration = 0;
+  /**
+   * Active client-recovery tokens bound to an exact pending/connected slot,
+   * client generation, and client record so a stale window cannot overwrite a
+   * replacement client or a newly connected account.
+   */
+  type GoogleClientRecovery = {
+    token: string;
+    accountId: string;
+    pending: boolean;
+    clientGen: number;
+    clientId?: string;
+    secretRef?: string;
+    unreadable: boolean;
+  };
+  const recoveries = new Map<string, GoogleClientRecovery>();
+  const recoveriesByAccount = new Map<string, GoogleClientRecovery>();
+  const deleteRecovery = (token: string) => {
+    const entry = recoveries.get(token);
+    if (!entry) return;
+    recoveries.delete(token);
+    if (recoveriesByAccount.get(entry.accountId)?.token === token)
+      recoveriesByAccount.delete(entry.accountId);
+  };
+  const clearRecovery = (accountId: string) => {
+    const entry = recoveriesByAccount.get(accountId);
+    if (!entry) return;
+    recoveriesByAccount.delete(accountId);
+    recoveries.delete(entry.token);
+  };
+  const clearAllRecoveries = () => {
+    recoveries.clear();
+    recoveriesByAccount.clear();
+  };
+  const recoveryMatches = (entry: GoogleClientRecovery, account: GoogleAccount): boolean => {
+    if (entry.clientGen !== clientGeneration) return false;
+    if (entry.pending !== !account.store.present()) return false;
+    const own = account.clients.read();
+    if (entry.clientId !== own?.id || entry.secretRef !== own?.secret) return false;
+    if (entry.unreadable !== account.isClientUnreadable()) return false;
+    return account.needsClientRecovery();
+  };
+  const recoveryFor = (account: GoogleAccount): string | undefined => {
+    if (!account.needsClientRecovery()) {
+      clearRecovery(account.id);
+      return undefined;
+    }
+    const existing = recoveriesByAccount.get(account.id);
+    if (existing && recoveryMatches(existing, account)) return existing.token;
+    if (existing) deleteRecovery(existing.token);
+    const own = account.clients.read();
+    const created: GoogleClientRecovery = {
+      token: randomUUID(),
+      accountId: account.id,
+      pending: !account.store.present(),
+      clientGen: clientGeneration,
+      ...(own ? { clientId: own.id, secretRef: own.secret } : {}),
+      unreadable: account.isClientUnreadable(),
+    };
+    recoveries.set(created.token, created);
+    recoveriesByAccount.set(account.id, created);
+    return created.token;
+  };
 
   const timeout = () => AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS);
 
@@ -261,6 +323,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     clientGeneration: () => clientGeneration,
     bumpClientGeneration: () => {
       clientGeneration += 1;
+      clearAllRecoveries();
     },
     clearMissingClient: (own, expectedClientGen) => {
       if (clientGeneration !== expectedClientGen) return false;
@@ -271,11 +334,12 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
           account.clients.remove();
           cleared = true;
           const signed = account.record();
-          if (signed && signed.client === own.id) account.markClientMissing();
+          if (!signed || signed.client === own.id) account.markClientMissing();
         }
       }
       if (cleared) {
         clientGeneration += 1;
+        clearAllRecoveries();
         options.changed();
       }
       return true;
@@ -289,6 +353,8 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       if (marked) options.changed();
       return marked;
     },
+    recoveryFor,
+    clearRecovery,
   };
 
   /**
@@ -578,6 +644,25 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       id === undefined ? next().clientView() : byId(id).clientView(),
     keepClientFile: async (text, target) => {
       const { id, secret } = readGoogleClientFile(text);
+      if (target && "recovery" in target) {
+        const bound = recoveries.get(target.recovery);
+        const account = bound ? all().find((entry) => entry.id === bound.accountId) : undefined;
+        if (!bound || !account || !recoveryMatches(bound, account)) {
+          if (bound) deleteRecovery(bound.token);
+          options.changed();
+          throw new Error(m.integrationsMcpEditChanged());
+        }
+        // Consume the binding before awaiting Secrets so a concurrent or delayed second save
+        // cannot overwrite the replacement client.
+        deleteRecovery(bound.token);
+        try {
+          await account.keepClient({ id, secret: Buffer.from(secret, "utf8") });
+        } catch (error) {
+          if (account.needsClientRecovery()) options.changed();
+          throw error;
+        }
+        return;
+      }
       await targetOf(target).keepClient({ id, secret: Buffer.from(secret, "utf8") });
     },
     keepClient: (client, target) => targetOf(target).keepClient(client),
