@@ -1254,7 +1254,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     });
 
     const holdNextClientKeepHidden = (world: Awaited<ReturnType<typeof googleWorld>>) => {
-      const originalKeepHidden = world.keys.keys.keepHidden.bind(world.keys.keys);
+      const originalKeepHiddenEntry = world.keys.keys.keepHiddenEntry.bind(world.keys.keys);
       let arrived!: () => void;
       let release!: () => void;
       const paused = new Promise<void>((resolve) => {
@@ -1265,15 +1265,15 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       });
       let held = false;
       let ref: string | undefined;
-      world.keys.keys.keepHidden = async (input) => {
-        const keptRef = await originalKeepHidden(input);
+      world.keys.keys.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
         if (!held && input.label === "Google client") {
           held = true;
-          ref = keptRef;
+          ref = kept?.ref;
           arrived();
           await gate;
         }
-        return keptRef;
+        return kept;
       };
       return {
         paused,
@@ -1616,7 +1616,9 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       expect(new GoogleSignInStore(world.dir).read()).toBeUndefined();
 
       const cleanupStore = new GoogleStagedCleanupStore(world.dir);
-      expect(await cleanupStore.read()).toEqual([stagedRef]);
+      expect(await cleanupStore.read()).toEqual([
+        { ref: stagedRef, version: 1, revision: expect.any(String) },
+      ]);
       expect(existsSync(vaultValuePath(world.keys.dir, stagedRef))).toBe(true);
       expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
       return { world, cleanupStore, stagedRef, unrelatedRef };
@@ -1663,7 +1665,9 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       // Startup moveKeys() under locked custody must NOT falsely treat stagedRef as absent.
       await restarted.moveKeys();
       expect(await restartedSecrets.forgetHidden(stagedRef)).toBe(false);
-      expect(await cleanupStore.read()).toEqual([stagedRef]);
+      expect(await cleanupStore.read()).toEqual([
+        { ref: stagedRef, version: 1, revision: expect.any(String) },
+      ]);
       expect(existsSync(vaultValuePath(world.keys.dir, stagedRef))).toBe(true);
       expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
 
