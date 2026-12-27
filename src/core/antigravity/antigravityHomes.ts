@@ -190,6 +190,94 @@ export function checkpointCrewWals(
   });
 }
 
+/** Maximum bounded retries when an idle `agy` home's WAL checkpoint meets a live reader (`busy`). */
+export const WAL_CHECKPOINT_RETRY_MAX = 3;
+const WAL_CHECKPOINT_RETRY_BASE_MS = 250;
+
+/**
+ * Shared idle-home gate for active `agy` processes and post-exit / kept-check
+ * WAL checkpoints: renewal can overlap two processes in the same folder, so
+ * checkpointing runs only when the active count reaches zero, and a new process
+ * cancels any pending busy retry and waits for an in-flight checkpoint first.
+ */
+const programsInCrewHome = new Map<string, number>();
+const checkpointsByHome = new Map<string, Promise<void>>();
+const retryTimersByHome = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelCrewHomeCheckpointRetry(folder: string): void {
+  const timer = retryTimersByHome.get(folder);
+  if (!timer) return;
+  clearTimeout(timer);
+  retryTimersByHome.delete(folder);
+}
+
+/** Registers a live `agy` process in `folder` after draining any in-flight WAL checkpoint. */
+export async function acquireCrewHome(folder: string): Promise<void> {
+  cancelCrewHomeCheckpointRetry(folder);
+  while (checkpointsByHome.has(folder)) await checkpointsByHome.get(folder);
+  cancelCrewHomeCheckpointRetry(folder);
+  programsInCrewHome.set(folder, (programsInCrewHome.get(folder) ?? 0) + 1);
+}
+
+/** Releases one `agy` process in `folder`, scheduling WAL checkpointing when the last exits. */
+export function releaseCrewHome(folder: string, checkpoint: boolean, trustedRoot?: string): void {
+  const left = (programsInCrewHome.get(folder) ?? 1) - 1;
+  if (left > 0) {
+    programsInCrewHome.set(folder, left);
+    return;
+  }
+  programsInCrewHome.delete(folder);
+  if (!checkpoint) return;
+  void scheduleIdleCrewHomeCheckpoint(folder, { trustedRoot });
+}
+
+/** Resolves once any currently running WAL checkpoint pass in `folder` finishes. */
+export async function waitForCrewHomeCheckpoint(folder: string): Promise<void> {
+  await checkpointsByHome.get(folder);
+}
+
+/**
+ * Runs one idle-home WAL checkpoint pass through the shared `programsInCrewHome`
+ * / `checkpointsByHome` gate and schedules up to `WAL_CHECKPOINT_RETRY_MAX`
+ * exponential-backoff retries when SQLite reports `busy` (a transient reader).
+ */
+export function scheduleIdleCrewHomeCheckpoint(
+  folder: string,
+  options: WalCheckpointOptions & { retryBaseMs?: number } = {},
+  attempt = 0,
+): Promise<void> {
+  cancelCrewHomeCheckpointRetry(folder);
+  const previous = checkpointsByHome.get(folder);
+  const baseMs = options.retryBaseMs ?? WAL_CHECKPOINT_RETRY_BASE_MS;
+  const run = (previous ?? Promise.resolve())
+    .then(async () => {
+      if ((programsInCrewHome.get(folder) ?? 0) > 0) return;
+      const result = await checkpointAntigravityWals(folder, options).catch(() => ({
+        checkpointed: [],
+        busy: [],
+      }));
+      if (
+        result.busy.length > 0 &&
+        attempt < WAL_CHECKPOINT_RETRY_MAX &&
+        (programsInCrewHome.get(folder) ?? 0) === 0
+      ) {
+        const delay = baseMs * 2 ** attempt;
+        const timer = setTimeout(() => {
+          if (retryTimersByHome.get(folder) === timer) retryTimersByHome.delete(folder);
+          if ((programsInCrewHome.get(folder) ?? 0) > 0) return;
+          void scheduleIdleCrewHomeCheckpoint(folder, options, attempt + 1);
+        }, delay);
+        timer.unref?.();
+        retryTimersByHome.set(folder, timer);
+      }
+    })
+    .finally(() => {
+      if (checkpointsByHome.get(folder) === run) checkpointsByHome.delete(folder);
+    });
+  checkpointsByHome.set(folder, run);
+  return run;
+}
+
 /**
  * True when `target` is strictly inside `trustedRoot` and every segment below
  * `trustedRoot` up to and including `target` is a real directory (`lstat`),

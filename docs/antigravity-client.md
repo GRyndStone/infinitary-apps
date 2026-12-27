@@ -163,11 +163,11 @@ A row's Sign in does the same.
 The sign-in check, the offer check, a crewmate and the allowance read each run in a folder of the app's own whose token path under each name either is absent or links to the program's own token file of that name (`linkAgyOwnSignIn`), so a link to an account folder from before or a token the program wrote there goes first.
 That link goes when its run ends (`dropAgyOwnSignInLink`): on every system, a link on Windows being a hard link that would otherwise keep the token's bytes in the app's folder after the program signs out or replaces its file.
 Every session of a task shares its folder, and a renewal starts the next program before the last has exited, so a crewmate's link goes only when the last program running in that folder ends (`programsOnLink` in `antigravitySession.ts`).
-When the last `agy` process in a task's `antigravity` folder exits (and after a kept sign-in check or on closed-task cleanup),
+When the last `agy` process in a task's `antigravity` folder exits (and after a kept sign-in check),
 Infinitary folds and truncates any SQLite write-ahead logs under `antigravity-cli/` and `antigravity-cli/conversations/` off the main thread (`checkpointAntigravityWals`,
 `checkpointCrewWals`,
 `sqliteThread().truncateLog`) after verifying every directory below the trusted app root is real (never following symbolic links),
-and retries busy checkpoints with a bound (`WAL_CHECKPOINT_RETRY_MAX`) through the idle-home gate so idle `-wal` files do not remain large on disk or churn standby backups.
+and retries busy checkpoints with a bound (`WAL_CHECKPOINT_RETRY_MAX`) through the shared idle-home gate (`scheduleIdleCrewHomeCheckpoint`) so idle `-wal` files do not remain large on disk or churn standby backups while a task stays open.
 Removing the account sends the program nothing and leaves its sign-in as it is.
 Pausing and resuming the account makes it active again (`pinOneActiveOnPause`), since there is no other to choose.
 Switching the program to another Google account waits until no Antigravity work runs: a running program refreshes its sign-in about hourly and can write the earlier account back (agy #1692), and the docs site says to stop that work first.
