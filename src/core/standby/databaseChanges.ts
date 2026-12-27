@@ -170,64 +170,6 @@ export class SnapshotRefused extends Error {
   }
 }
 
-/** Reason prefix for files deferred behind a file-to-directory swap while an unrelated refusal blocks fullCopy. */
-export const DIR_SWAP_REFUSAL = "dir-swap:";
-
-/** Whether `refused` contains any entry whose reason is outside `DIR_SWAP_REFUSAL`. */
-export function hasUnrelatedRefusalReason(refused: PathIndex<string>): boolean {
-  for (const [, reason] of refused.entries()) {
-    if (!reason.startsWith(DIR_SWAP_REFUSAL)) return true;
-  }
-  return false;
-}
-
-/**
- * Throws either a `SnapshotRefused` (deferring only `entryPath` while an unrelated refusal blocks
- * `fullCopy` on a sealed-progress keeper) or `DirectoryReplacedFile` (triggering `fullCopy`).
- */
-export function failOrDeferDirSwap(
-  conflictRoot: string,
-  entryPath: string,
-  tracksSealed: boolean,
-  sentNow: BatchSent,
-  refused: PathIndex<string>,
-): never {
-  if (tracksSealed && sentNow.hasUnrelatedRefusal(refused, DIR_SWAP_REFUSAL)) {
-    throw new SnapshotRefused(entryPath, `${DIR_SWAP_REFUSAL}${conflictRoot}`);
-  }
-  throw new DirectoryReplacedFile(conflictRoot, entryPath);
-}
-
-/**
- * Finds the nearest slash-ancestor of `path` that is known or previously sent as a regular file.
- */
-export function findFileAncestor(
-  path: string,
-  sentNow: BatchSent,
-  sent: PathIndex<Known>,
-  everFile: PathIndex<true>,
-): string | null {
-  for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
-    const ancestor = path.slice(0, slash);
-    if (sentNow.known(sent, ancestor) !== undefined || everFile.has(ancestor)) return ancestor;
-  }
-  return null;
-}
-
-/** A file path that the keeper may hold as a regular file was replaced by a live directory: reconcile via fullCopy instead of recursive `gone`. */
-export class DirectoryReplacedFile extends Error {
-  readonly blockedPath: string;
-  constructor(
-    readonly path: string,
-    blockedPath = path,
-  ) {
-    // i18n-exempt: internal standby log message, never shown to users.
-    super(`file replaced by live directory at ${path}`);
-    this.name = "DirectoryReplacedFile";
-    this.blockedPath = blockedPath;
-  }
-}
-
 export type BatchEntry =
   | {
       kind: "pages";
@@ -248,8 +190,7 @@ type ResolvedPrefixEntry =
       change: StandbyChange | null;
       ops: readonly BatchOp[];
       wireBytes: number;
-    }
-  | { kind: "refused"; path: string; error: SnapshotRefused };
+    };
 
 function pathOverlapsSet(path: string, skipped: ReadonlySet<string>): boolean {
   if (skipped.has(path)) return true;
@@ -266,29 +207,28 @@ function pathOverlapsSet(path: string, skipped: ReadonlySet<string>): boolean {
 /**
  * Selects a candidate batch after `ack` and resolves a prefix whose coalesced
  * touches never skip an earlier touch whose final occurrence sits past a
- * wire-byte or older-keeper refusal cutoff, reusing already-resolved snapshots
- * and blob transfers across narrowing passes for unaffected paths.
+ * wire-byte cutoff, reusing already-resolved snapshots and blob transfers
+ * across narrowing passes for unaffected paths. Any `SnapshotRefused` aborts
+ * the batch before `APPLY` so the sealed copy stays untouched until retry.
  */
 export async function resolveBatchPrefix(options: {
   entries: readonly BatchEntry[];
   ack: number;
   initialAt: number;
   pieceBytes: number;
-  tracksSealed: boolean;
   readPages: (entry: Extract<BatchEntry, { kind: "pages" }>) => Buffer;
   sendBlob: (data: Buffer) => Promise<string>;
   fileChange: (
     entry: Extract<BatchEntry, { kind: "touch" }>,
     sentNow: BatchSent,
   ) => Promise<StandbyChange | null>;
-  onRefused: (error: SnapshotRefused) => void;
 }): Promise<{
   changes: StandbyChange[];
   sentNow: BatchSent;
   last: number;
   lastAt: number;
 }> {
-  const { entries, ack, initialAt, pieceBytes, tracksSealed } = options;
+  const { entries, ack, initialAt, pieceBytes } = options;
   const batch: BatchEntry[] = [];
   for (let queuedBytes = 0, i = 0; i < entries.length; i += 1) {
     const entry = entries[i] as BatchEntry;
@@ -307,7 +247,11 @@ export async function resolveBatchPrefix(options: {
   };
   let limit = batch.length;
   for (;;) {
-    const { firstTouch, lastTouch } = touchBounds(batch, limit);
+    const lastTouch = new Map<string, number>();
+    for (let i = 0; i < limit; i += 1) {
+      const entry = batch[i];
+      if (entry?.kind === "touch") lastTouch.set(entry.path, entry.seq);
+    }
     const skipped = new Set<string>();
     const changes: StandbyChange[] = [];
     const sentNow = new BatchSent();
@@ -374,35 +318,8 @@ export async function resolveBatchPrefix(options: {
         }
         continue;
       }
-      let change: StandbyChange | null;
       const opStart = sentNow.opsLength();
-      try {
-        if (cached?.kind === "refused") throw cached.error;
-        change = await options.fileChange(entry, sentNow);
-      } catch (error) {
-        if (error instanceof SnapshotRefused) {
-          if (cached?.kind !== "refused") {
-            resolved.set(entry.seq, { kind: "refused", path: entry.path, error });
-            options.onRefused(error);
-          }
-          if (!tracksSealed) {
-            if (last > ack && firstTouch.get(entry.path) === entry.seq) {
-              if (skipped.size > 0) {
-                invalidateOverlapping(skipped);
-                limit = index;
-                narrowed = true;
-              }
-              break;
-            }
-            throw error;
-          }
-          last = entry.seq;
-          lastAt = entry.at;
-          sentNow.markRefused(entry.path, error.reason);
-          continue;
-        }
-        throw error;
-      }
+      const change = await options.fileChange(entry, sentNow);
       const wireBytes = change && "data" in change && change.data ? change.data.length : 0;
       resolved.set(entry.seq, {
         kind: "touch",
@@ -420,22 +337,6 @@ export async function resolveBatchPrefix(options: {
     }
     if (!narrowed) return { changes, sentNow, last, lastAt };
   }
-}
-
-/** Computes first and last touch sequence numbers for each path within `entries[0..limit)`. */
-export function touchBounds(
-  entries: readonly { kind: string; seq: number; path: string }[],
-  limit = entries.length,
-): { firstTouch: Map<string, number>; lastTouch: Map<string, number> } {
-  const firstTouch = new Map<string, number>();
-  const lastTouch = new Map<string, number>();
-  for (let i = 0; i < limit; i += 1) {
-    const entry = entries[i];
-    if (entry?.kind !== "touch") continue;
-    if (!firstTouch.has(entry.path)) firstTouch.set(entry.path, entry.seq);
-    lastTouch.set(entry.path, entry.seq);
-  }
-  return { firstTouch, lastTouch };
 }
 
 export function isMissingFile(error: unknown): boolean {
@@ -483,36 +384,12 @@ export class PathIndex<T> {
     return this.files.has(path);
   }
 
-  /** Whether `path` or any slash-ancestor of `path` is stored in the index, in O(path depth). */
-  hasAncestorOrSelf(path: string): boolean {
-    if (this.files.has(path)) return true;
-    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
-      if (this.files.has(path.slice(0, slash))) return true;
-    }
-    return false;
-  }
-
-  /**
-   * Stores `path` as a subtree root, removing any narrower descendants in
-   * O(|matched descendants|) time. No-op if `path` or an ancestor is already stored.
-   */
-  addRoot(path: string, value: T): { added: boolean; visited: number } {
-    if (this.hasAncestorOrSelf(path)) return { added: false, visited: 1 };
-    const visited = this.deleteSubtree(path);
-    this.set(path, value);
-    return { added: true, visited };
-  }
-
   get(path: string): T | undefined {
     return this.files.get(path);
   }
 
   keys(): IterableIterator<string> {
     return this.files.keys();
-  }
-
-  entries(): IterableIterator<[string, T]> {
-    return this.files.entries();
   }
 
   set(path: string, value: T): void {
@@ -567,41 +444,6 @@ export class PathIndex<T> {
     return visited;
   }
 
-  /** Removes only `path` (preserving any descendants under `path/`), returning visited entries. */
-  deleteExact(path: string): number {
-    const existed = this.files.delete(path);
-    if (!existed || this.children.has(path)) return 1;
-    let child = path;
-    for (let slash = child.lastIndexOf("/"); slash > 0; slash = child.lastIndexOf("/")) {
-      const parent = child.slice(0, slash);
-      const set = this.children.get(parent);
-      if (!set) break;
-      set.delete(child);
-      if (set.size > 0 || this.files.has(parent)) break;
-      this.children.delete(parent);
-      child = parent;
-    }
-    return 1;
-  }
-
-  /** Collects every stored key at or under `path` into `out`, returning visited entries. */
-  collectSubtreeKeys(path: string, out: Set<string>): number {
-    let visited = 1;
-    if (this.files.has(path)) out.add(path);
-    const direct = this.children.get(path);
-    if (!direct) return visited;
-    const stack = [...direct];
-    while (stack.length > 0) {
-      const current = stack.pop();
-      if (!current) continue;
-      visited += 1;
-      if (this.files.has(current)) out.add(current);
-      const nested = this.children.get(current);
-      if (nested) for (const item of nested) stack.push(item);
-    }
-    return visited;
-  }
-
   clear(): void {
     this.files.clear();
     this.children.clear();
@@ -616,27 +458,16 @@ export class SentIndex extends PathIndex<Known> {
   }
 }
 
-type BatchOp =
-  | { kind: "set"; path: string; known: Known }
-  | { kind: "gone"; path: string }
-  | { kind: "cleared"; path: string }
-  | { kind: "refused"; path: string; reason: string };
+type BatchOp = { kind: "set"; path: string; known: Known } | { kind: "gone"; path: string };
 
 /**
- * Tracks in-order successes, deletions, and snapshot refusals during one
- * `sendBatch` so lookups are O(path depth), bulk deletions stay subtree-bounded
- * for both cached snapshots and refused paths, and observed ordering (such as
- * parent `gone` followed by child `refused`) is preserved.
+ * Tracks in-order successes and deletions during one `sendBatch` so lookups are
+ * O(path depth) and bulk directory deletions stay subtree-bounded in `SentIndex`.
  */
 export class BatchSent {
   private step = 0;
   private readonly latest = new Map<string, { step: number; op: BatchOp }>();
   private readonly order: BatchOp[] = [];
-  private refusedCount = 0;
-
-  get hasRefusals(): boolean {
-    return this.refusedCount > 0;
-  }
 
   opsLength(): number {
     return this.order.length;
@@ -649,9 +480,7 @@ export class BatchSent {
   replayOps(ops: readonly BatchOp[]): void {
     for (const op of ops) {
       if (op.kind === "set") this.markSet(op.path, op.known);
-      else if (op.kind === "gone") this.markGone(op.path);
-      else if (op.kind === "cleared") this.markClearedExact(op.path);
-      else this.markRefused(op.path, op.reason);
+      else this.markGone(op.path);
     }
   }
 
@@ -669,26 +498,11 @@ export class BatchSent {
     this.order.push(op);
   }
 
-  /** Clears a stale exact-path refusal (e.g. file replaced by a live directory) without erasing descendants. */
-  markClearedExact(path: string): void {
-    this.step += 1;
-    const op: BatchOp = { kind: "cleared", path };
-    this.order.push(op);
-  }
-
-  markRefused(path: string, reason: string): void {
-    this.step += 1;
-    this.refusedCount += 1;
-    const op: BatchOp = { kind: "refused", path, reason };
-    this.latest.set(path, { step: this.step, op });
-    this.order.push(op);
-  }
-
   known(sent: PathIndex<Known>, path: string): Known | undefined {
     let bestStep = 0;
     let bestKnown: Known | undefined;
     const exact = this.latest.get(path);
-    if (exact && exact.op.kind !== "refused") {
+    if (exact) {
       bestStep = exact.step;
       bestKnown = exact.op.kind === "set" ? exact.op.known : undefined;
     }
@@ -703,120 +517,13 @@ export class BatchSent {
     return sent.get(path);
   }
 
-  /**
-   * Records refusals still active at the end of this batch before sending
-   * `APPLY` so a lost answer preserves them across reconnect without
-   * prematurely discarding earlier refusals.
-   */
-  recordRefusals(refused: PathIndex<string>): void {
-    const net = new PathIndex<string>();
-    for (const op of this.order) {
-      if (op.kind === "refused") net.set(op.path, op.reason);
-      else if (op.kind === "cleared") net.deleteExact(op.path);
-      else net.deleteSubtree(op.path);
-    }
-    for (const path of net.keys()) {
-      const reason = net.get(path);
-      if (reason !== undefined) refused.set(path, reason);
-    }
-  }
-
-  /**
-   * Predicts whether `existingRefused` will still be non-empty after `applyTo`
-   * runs, returning both the boolean result and how many candidates were
-   * examined in `existingRefused`, in O(|batch| + |matched|).
-   */
-  predictRemainingRefused(existingRefused: PathIndex<string>): {
-    remaining: boolean;
-    refusedVisited: number;
-  } {
-    const net = new PathIndex<string>();
-    const cleared = new Set<string>();
-    let refusedVisited = 0;
-    for (const op of this.order) {
-      if (op.kind === "refused") {
-        net.set(op.path, op.reason);
-      } else if (op.kind === "cleared") {
-        net.deleteExact(op.path);
-        if (existingRefused.size > 0) {
-          refusedVisited += 1;
-          if (existingRefused.has(op.path)) cleared.add(op.path);
-        }
-      } else {
-        net.deleteSubtree(op.path);
-        if (existingRefused.size > 0) {
-          refusedVisited += existingRefused.collectSubtreeKeys(op.path, cleared);
-        }
-      }
-    }
-    return { remaining: net.size > 0 || cleared.size < existingRefused.size, refusedVisited };
-  }
-
-  /** Whether `existingRefused` will still be non-empty after `applyTo` runs, in O(|batch| + |matched|). */
-  hasRemainingRefused(existingRefused: PathIndex<string>): boolean {
-    return this.predictRemainingRefused(existingRefused).remaining;
-  }
-
-  /**
-   * Whether any refusal active after this batch's ops so far (either newly
-   * recorded in this batch or still present in `existingRefused`) has a reason
-   * outside `excludedPrefix` (used to distinguish unrelated DB/file refusals
-   * from deferred file-to-directory swaps).
-   */
-  hasUnrelatedRefusal(existingRefused: PathIndex<string>, excludedPrefix: string): boolean {
-    const net = new PathIndex<string>();
-    const cleared = new Set<string>();
-    for (const op of this.order) {
-      if (op.kind === "refused") {
-        net.set(op.path, op.reason);
-      } else if (op.kind === "cleared") {
-        net.deleteExact(op.path);
-        if (existingRefused.has(op.path)) cleared.add(op.path);
-      } else {
-        net.deleteSubtree(op.path);
-        if (existingRefused.size > 0) existingRefused.collectSubtreeKeys(op.path, cleared);
-      }
-    }
-    for (const [, reason] of net.entries()) {
-      if (!reason.startsWith(excludedPrefix)) return true;
-    }
-    for (const [path, reason] of existingRefused.entries()) {
-      if (cleared.has(path)) continue;
-      if (!reason.startsWith(excludedPrefix)) return true;
-    }
-    return false;
-  }
-
-  /** Records regular files about to be sent so a lost reply still remembers potential file ancestors. */
-  recordSentFiles(everFile: PathIndex<true>): void {
-    for (const op of this.order) {
-      if (op.kind === "set") everFile.set(op.path, true);
-    }
-  }
-
-  applyTo(
-    sent: PathIndex<Known>,
-    refused?: PathIndex<string>,
-    everFile?: PathIndex<true>,
-  ): { sentVisited: number; refusedVisited: number } {
+  applyTo(sent: PathIndex<Known>): { sentVisited: number } {
     let sentVisited = 0;
-    let refusedVisited = 0;
     for (const op of this.order) {
-      if (op.kind === "set") {
-        sent.set(op.path, op.known);
-        everFile?.set(op.path, true);
-        if (refused) refusedVisited += refused.deleteSubtree(op.path);
-      } else if (op.kind === "gone") {
-        sentVisited += sent.deleteSubtree(op.path);
-        everFile?.deleteSubtree(op.path);
-        if (refused) refusedVisited += refused.deleteSubtree(op.path);
-      } else if (op.kind === "cleared") {
-        if (refused) refusedVisited += refused.deleteExact(op.path);
-      } else if (refused) {
-        refused.set(op.path, op.reason);
-      }
+      if (op.kind === "set") sent.set(op.path, op.known);
+      else sentVisited += sent.deleteSubtree(op.path);
     }
-    return { sentVisited, refusedVisited };
+    return { sentVisited };
   }
 }
 

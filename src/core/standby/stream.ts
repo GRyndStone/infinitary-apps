@@ -60,20 +60,14 @@ import {
   buildDatabaseChange,
   buildPlainFileChange,
   DatabaseDebounce,
-  DIR_SWAP_REFUSAL,
-  DirectoryReplacedFile,
   FULL_PART_BYTES,
-  failOrDeferDirSwap,
-  findFileAncestor,
   fullParts,
-  hasUnrelatedRefusalReason,
   isConfirmedAbsent,
   isFolder,
   isMissingFile,
   looksLikeDatabase,
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
-  PathIndex,
   resolveBatchPrefix,
   SentIndex,
   SharedDatabaseBackups,
@@ -103,8 +97,6 @@ export type StandbyStreamHost = {
   speaksCopy: (deviceId: string) => boolean;
   /** Its version lists `standby-copy-packs`, so a full copy's files cross in packs; none from before. */
   speaksPacks?: (deviceId: string) => boolean;
-  /** Its version lists `standby-sealed-progress`, so partial applies keep sealed failover state separate. */
-  speaksSealedProgress?: (deviceId: string) => boolean;
   /** Hears each computer come into reach and go; answers its own unsubscribe. */
   onReach: (listener: (deviceId: string) => void) => () => void;
   /**
@@ -164,22 +156,12 @@ type Follower = {
   ack: number | null;
   /** When the home saved that change. */
   ackAt: number | null;
-  /** Last sealed failover sequence on this follower (lags `ack` while `refused.size > 0`). */
-  sealedSeq: number | null;
   phase: "hello" | "copying" | "sending" | "idle" | "away" | "needs-update";
   done?: number;
   total?: number;
   copyAt: number | null;
   /** What it holds of each plain file, indexed by parent dir for bounded invalidation on delete. */
   sent: SentIndex;
-  /** Regular file paths known or potentially sent on this stream (retained across lost replies until gone or fullCopy). */
-  everFile: PathIndex<true>;
-  /** True after a lost answer clears `sent` until the next `fullCopy` re-establishes known files. */
-  sentUncertain: boolean;
-  /** Paths whose latest snapshot failed locally, indexed by parent dir for bounded bulk deletes. */
-  refused: PathIndex<string>;
-  /** Earliest timestamp to retry paths in `refused`. */
-  refuseRetryAt: number;
   /** How long to wait after the next failure: it doubles each time, and a copy in sync starts it over. */
   retryMs: number;
   /** Set when the computer comes into reach or goes out of it: the one thing that ends a wait after a failure early. */
@@ -577,7 +559,8 @@ export class StandbyStream {
       [...this.followers.values()].some(
         (follower) =>
           !follower.stopped &&
-          ((follower.ack !== null && follower.ack < target) || follower.refused.size > 0) &&
+          follower.ack !== null &&
+          follower.ack < target &&
           follower.phase !== "away" &&
           follower.phase !== "needs-update" &&
           this.host.inReach(follower.deviceId),
@@ -604,7 +587,7 @@ export class StandbyStream {
       name: (this.host.nameOf?.(follower.deviceId) ?? follower.deviceId).slice(0, 64) || "Computer",
       state: this.viewOf(follower).state,
       copyAt: follower.copyAt,
-      seq: follower.refused.size > 0 ? follower.sealedSeq : follower.ack,
+      seq: follower.ack,
     }));
   }
 
@@ -675,7 +658,7 @@ export class StandbyStream {
         };
       default: {
         if (follower.ack === null) return { ...base, state: "copying" };
-        const behind = this.seq - follower.ack + follower.refused.size;
+        const behind = this.seq - follower.ack;
         return behind > 0
           ? { ...base, state: "catching-up", behind }
           : { ...base, state: "in-sync" };
@@ -836,9 +819,6 @@ export class StandbyStream {
     for (const db of this.host.pagesDatabases()) this.readLog(db, false);
     for (const follower of this.followers.values()) {
       follower.ack = null;
-      follower.sealedSeq = null;
-      follower.refused.clear();
-      follower.refuseRetryAt = 0;
       follower.phase = "hello";
       follower.wake?.();
     }
@@ -1009,7 +989,7 @@ export class StandbyStream {
     this.flushDue(true);
   }
 
-  private flushDue(includeDebounced: boolean, retryPaths?: ReadonlySet<string>): void {
+  private flushDue(includeDebounced: boolean): void {
     if (!this.active || this.disposed) return;
     const before = this.seq;
     this.watchLogs();
@@ -1024,8 +1004,8 @@ export class StandbyStream {
     const seen: SeenFile[] = [];
     for (const path of paths) {
       if (pages.has(path)) continue;
-      // Folders are followed via their files, except an explicit retry of a refused file replaced by a dir.
-      if (isFolder(this.abs(path)) && !retryPaths?.has(path)) continue;
+      // A folder the watch named is followed through the files in it; one removed is a change.
+      if (isFolder(this.abs(path))) continue;
       this.push({ kind: "touch", seq: ++this.seq, at: this.now(), path, bytes: path.length });
       const abs = this.abs(path);
       try {
@@ -1127,14 +1107,9 @@ export class StandbyStream {
       deviceId,
       ack: null,
       ackAt: null,
-      sealedSeq: null,
       phase: "hello",
       copyAt,
       sent: new SentIndex(),
-      everFile: new PathIndex(),
-      sentUncertain: false,
-      refused: new PathIndex(),
-      refuseRetryAt: 0,
       retryMs: ASK_AGAIN_MS,
       reachChanged: false,
       stopped: false,
@@ -1238,7 +1213,6 @@ export class StandbyStream {
           // An order whose answer was lost may or may not have been applied:
           // until the copy says, each changed file crosses whole, never as an append or not at all.
           follower.sent.clear();
-          follower.sentUncertain = true;
           if (error instanceof DeviceOutOfReachError) this.setPhase(follower, "away");
           else {
             this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
@@ -1264,15 +1238,9 @@ export class StandbyStream {
       this.keepListens(follower.deviceId, hello.listens);
       if (hello.addresses?.length) this.keepAddresses(follower.deviceId, hello.addresses);
       const oldest = (this.entries[0]?.seq ?? this.seq + 1) - 1;
-      if (
-        hello.stream === this.stream &&
-        hello.seq >= oldest &&
-        hello.seq <= this.seq &&
-        (!hello.incomplete || follower.refused.size > 0)
-      ) {
+      if (hello.stream === this.stream && hello.seq >= oldest && hello.seq <= this.seq) {
         follower.ack = hello.seq;
         follower.ackAt = hello.at;
-        if (!hello.incomplete) follower.sealedSeq = hello.seq;
       } else {
         follower.copyAt = hello.at ?? follower.copyAt;
         await this.fullCopy(follower);
@@ -1283,40 +1251,6 @@ export class StandbyStream {
       const ack = follower.ack;
       if (ack === null) return;
       if (ack >= this.seq) {
-        if (follower.refused.size > 0) {
-          this.setPhase(follower, "sending");
-          this.emit();
-          const wait = follower.refuseRetryAt - Date.now();
-          if (wait > 0 && !follower.reachChanged) {
-            await this.sleep(follower, wait);
-            if (follower.stopped || this.disposed) return;
-            if (!this.host.inReach(follower.deviceId)) {
-              follower.ack = null;
-              return;
-            }
-            if (follower.ack !== null && follower.ack < this.seq) continue;
-          }
-          const retryNow = follower.reachChanged || Date.now() >= follower.refuseRetryAt;
-          follower.reachChanged = false;
-          if (retryNow && follower.refused.size > 0) {
-            const beforeSeq = this.seq;
-            const retryPaths = new Set(follower.refused.keys());
-            let sawFolder = false;
-            for (const path of retryPaths) {
-              this.dirty.add(path);
-              if (isFolder(this.abs(path))) sawFolder = true;
-            }
-            this.flushDue(false, retryPaths);
-            if (sawFolder) void this.rescan();
-            if (this.seq === beforeSeq) {
-              const delay = follower.retryMs;
-              follower.refuseRetryAt = Date.now() + delay;
-              follower.retryMs = Math.min(delay * 2, RESCAN_MS);
-              await this.sleep(follower, delay);
-            }
-          }
-          continue;
-        }
         follower.retryMs = ASK_AGAIN_MS;
         follower.copyAt = this.now();
         this.setPhase(follower, "idle");
@@ -1337,80 +1271,25 @@ export class StandbyStream {
         continue;
       }
       this.setPhase(follower, "sending");
-      try {
-        await this.sendBatch(follower, ack);
-      } catch (error) {
-        if (error instanceof DirectoryReplacedFile) {
-          const tracksSealed = this.host.speaksSealedProgress?.(follower.deviceId) ?? false;
-          if (tracksSealed) {
-            try {
-              await this.fullCopy(follower);
-              continue;
-            } catch (fullError) {
-              if (fullError instanceof SnapshotRefused) {
-                // An unrelated file refused during fullCopy: keep incremental `ack` intact and
-                // defer only the blocked subtree entry + refusing file so pages keep crossing.
-                follower.done = undefined;
-                follower.total = undefined;
-                follower.refused.set(error.blockedPath, `${DIR_SWAP_REFUSAL}${error.path}`);
-                follower.refused.set(fullError.path, fullError.reason);
-                follower.refuseRetryAt = Date.now() + follower.retryMs;
-                follower.retryMs = Math.min(follower.retryMs * 2, RESCAN_MS);
-                // i18n-exempt: internal standby log line.
-                this.host.log(`keeping a copy on ${follower.deviceId}: ${String(fullError)}`);
-                this.setPhase(follower, "sending");
-                continue;
-              }
-              follower.ack = null;
-              follower.done = undefined;
-              follower.total = undefined;
-              throw fullError;
-            }
-          }
-          follower.ack = null;
-          await this.fullCopy(follower);
-          continue;
-        }
-        throw error;
-      }
+      await this.sendBatch(follower, ack);
       this.trim();
       this.emit();
     }
   }
 
   private async sendBatch(follower: Follower, ack: number): Promise<void> {
-    const tracksSealed = this.host.speaksSealedProgress?.(follower.deviceId) ?? false;
     const { changes, sentNow, last, lastAt } = await resolveBatchPrefix({
       entries: this.entries,
       ack,
       initialAt: follower.ackAt ?? this.now(),
       pieceBytes: PIECE,
-      tracksSealed,
       readPages: (entry) => readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`)),
       sendBlob: (packed) => this.sendBlob(follower, packed),
-      fileChange: (entry, batchSent) => this.fileChange(follower, entry, batchSent, tracksSealed),
-      onRefused: (error) => {
-        // i18n-exempt: internal standby log line.
-        this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
-      },
+      fileChange: (entry, batchSent) => this.fileChange(follower, entry, batchSent),
     });
-    const unsealed = tracksSealed && sentNow.hasRemainingRefused(follower.refused);
-    sentNow.recordSentFiles(follower.everFile);
-    if (sentNow.hasRefusals) {
-      sentNow.recordRefusals(follower.refused);
-      follower.refuseRetryAt = Date.now() + follower.retryMs;
-      follower.retryMs = Math.min(follower.retryMs * 2, RESCAN_MS);
-    }
     const answer = standbyOrders[STANDBY_APPLY_ORDER].response.parse(
       await this.ask(follower, STANDBY_APPLY_ORDER, [
-        {
-          stream: this.stream,
-          from: ack,
-          through: last,
-          at: lastAt,
-          changes,
-          ...(unsealed ? { sealed: false } : {}),
-        },
+        { stream: this.stream, from: ack, through: last, at: lastAt, changes },
       ]),
     );
     if (!answer.ok) {
@@ -1419,16 +1298,8 @@ export class StandbyStream {
     }
     follower.ack = answer.seq;
     follower.ackAt = lastAt;
-    sentNow.applyTo(follower.sent, follower.refused, follower.everFile);
-    if (follower.refused.size === 0) {
-      follower.sealedSeq = answer.seq;
-      follower.refuseRetryAt = 0;
-      follower.retryMs = ASK_AGAIN_MS;
-    } else if (tracksSealed && !hasUnrelatedRefusalReason(follower.refused)) {
-      // Every unrelated refusal has cleared: retry deferred directory-swap paths right away.
-      follower.refuseRetryAt = 0;
-      follower.retryMs = ASK_AGAIN_MS;
-    }
+    follower.retryMs = ASK_AGAIN_MS;
+    sentNow.applyTo(follower.sent);
   }
 
   /** What a touched file is now, as a change: gone, added to, or whole. */
@@ -1436,7 +1307,6 @@ export class StandbyStream {
     follower: Follower,
     entry: Extract<Entry, { kind: "touch" }>,
     sentNow: BatchSent,
-    tracksSealed: boolean,
   ): Promise<StandbyChange | null> {
     const base = { seq: entry.seq, at: entry.at, path: entry.path };
     const abs = this.abs(entry.path);
@@ -1444,25 +1314,12 @@ export class StandbyStream {
     let size: number;
     try {
       const facts = await lstat(abs);
-      if (facts.isDirectory()) {
-        // Never emit recursive `gone` for a live directory: that erases already-replicated children.
-        if (before !== undefined || follower.everFile.has(entry.path) || follower.sentUncertain) {
-          failOrDeferDirSwap(entry.path, entry.path, tracksSealed, sentNow, follower.refused);
-        }
-        sentNow.markClearedExact(entry.path);
-        return null;
-      }
       if (!facts.isFile()) {
         sentNow.markGone(entry.path);
         return { kind: "gone", ...base };
       }
-      const fileAncestor = findFileAncestor(entry.path, sentNow, follower.sent, follower.everFile);
-      if (fileAncestor !== null) {
-        failOrDeferDirSwap(fileAncestor, entry.path, tracksSealed, sentNow, follower.refused);
-      }
       size = facts.size;
     } catch (error) {
-      if (error instanceof DirectoryReplacedFile || error instanceof SnapshotRefused) throw error;
       if (isMissingFile(error)) {
         sentNow.markGone(entry.path);
         return { kind: "gone", ...base };
@@ -1728,19 +1585,13 @@ export class StandbyStream {
       }
       follower.ack = seq;
       follower.ackAt = at;
-      follower.sealedSeq = seq;
       follower.sent = SentIndex.fromMap(sent);
-      follower.everFile = new PathIndex();
-      for (const path of sent.keys()) follower.everFile.set(path, true);
-      follower.sentUncertain = false;
-      follower.refused.clear();
-      follower.refuseRetryAt = 0;
       follower.copyAt = at;
       this.keepTime(follower.deviceId, at);
-      follower.done = undefined;
-      follower.total = undefined;
       this.trim();
     } finally {
+      follower.done = undefined;
+      follower.total = undefined;
       rmSync(dir, { recursive: true, force: true });
     }
   }
