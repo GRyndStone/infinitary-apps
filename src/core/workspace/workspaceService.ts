@@ -1541,7 +1541,7 @@ export class WorkspaceService {
     // directory: there is no worktree, and the fallback below would delete
     // that folder with everything in it (INF-585).
     if (!workspace.cwd || holds(workspace.cwd, workspace.repoDir)) return;
-    if (await this.removalRefusal(workspace.cwd, "refused to remove")) return;
+    if (await this.removalRefusal(workspace.cwd, "remove")) return;
     // Optional metadata cleanup must not prevent retirement when the project moved or vanished.
     await releaseTaskRemote(workspace.repoDir, workspace.branch).catch((error: unknown) => {
       console.warn("[workspace] task remote cleanup was unavailable:", gitFailure(error));
@@ -1599,13 +1599,6 @@ export class WorkspaceService {
    * throw it away - exactly what deleting it assumed - and the pool resets
    * it clean before any other task can have it.
    */
-  private async removalRefusal(dir: string, label: string): Promise<string | null> {
-    const io = typeof this.options.pool === "object" ? this.options.pool.scanIo : undefined;
-    const boundary = await slotRemovalRefusal(dir, io);
-    if (boundary) console.warn(`[workspace] ${label} ${dir}: ${boundary}`);
-    return boundary;
-  }
-
   private async parkInPool(workspace: TaskWorkspace): Promise<ParkOutcome> {
     const { cwd, repoDir } = workspace;
     if (!this.pool || !cwd || !repoDir) return "unavailable";
@@ -1613,6 +1606,13 @@ export class WorkspaceService {
       return "unavailable";
     }
     return this.pool.parkResult(cwd, repoDir);
+  }
+
+  private async removalRefusal(dir: string, action: "kept" | "remove" | "discard") {
+    const io = typeof this.options.pool === "object" ? this.options.pool.scanIo : undefined;
+    const boundary = await slotRemovalRefusal(dir, io);
+    if (boundary) console.warn(`[workspace] refused ${action} of ${dir}: ${boundary}`);
+    return boundary;
   }
 
   /**
@@ -1698,7 +1698,7 @@ export class WorkspaceService {
   /** Out of its path in one rename, deleted in the background; in place when the rename fails. */
   private async discardDir(dir: string): Promise<void> {
     if (!existsSync(dir)) return;
-    if (await this.removalRefusal(dir, "refused to discard")) return;
+    if (await this.removalRefusal(dir, "discard")) return;
     const target = join(
       this.paths.worktreeTrashDir,
       `${basename(dir)}-${randomUUID().slice(0, 8)}`,
