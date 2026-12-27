@@ -19,6 +19,7 @@ import type { GoogleClient, GoogleEndpoints } from "./client";
 import { isGoogleClientId, readGoogleClientFile } from "./clientFile";
 import {
   CLIENT_REFUSALS,
+  classifyGoogleSecretsFailure,
   errorOf,
   GOOGLE_BROKER,
   type GoogleAccount,
@@ -26,7 +27,6 @@ import {
   type GoogleOwnClient,
   type GoogleShared,
   googleAccount,
-  googleSecretsFailure,
   KEY_LABEL,
   type RenewingClient,
 } from "./googleAccount";
@@ -382,14 +382,22 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
           },
           { reportMissing: true },
         );
+        if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
         if (used.state === "unavailable" || used.state === "invalidated") {
           if (used.state === "unavailable" && used.missing?.includes(own.secret)) {
             const confirmed =
               used.missingGenerations && options.keys.confirmAbsence
                 ? await options.keys.confirmAbsence(used.missingGenerations, used.missing)
                 : "confirmed";
+            // Enforce the cancellation check at the mutation boundary after the last await so a
+            // cancelled sign-in never deletes the saved client or marks an earlier sign-in stale.
+            if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
             if (confirmed === "locked" || confirmed === "unreadable") {
-              throw new Error(googleSecretsFailure(options.keys.shown(), confirmed).message);
+              const failure = await classifyGoogleSecretsFailure(options.keys, confirmed, {
+                client: own.secret,
+              });
+              if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
+              throw new Error(failure.message);
             }
             const stillCurrent =
               confirmed === "confirmed" &&
@@ -405,12 +413,13 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
             shared.clearMissingClient(own, expectedClientGen);
             throw new Error(m.integrationsGoogleSetUpFirst());
           }
-          throw new Error(
-            googleSecretsFailure(
-              options.keys.shown(),
-              used.state === "unavailable" ? used.why : undefined,
-            ).message,
+          const failure = await classifyGoogleSecretsFailure(
+            options.keys,
+            used.state === "unavailable" ? used.why : undefined,
+            { client: own.secret },
           );
+          if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
+          throw new Error(failure.message);
         }
         const response = used.state === "completed" ? used.result : undefined;
         if (!(response instanceof Response))
@@ -424,6 +433,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
             .clone()
             .json()
             .catch(() => ({}))) as Record<string, unknown>;
+          if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
           const error = CLIENT_REFUSALS.find((reason) => errorOf(body).reasons.includes(reason));
           // Google refused the client itself: every account that keeps this same client reads so.
           if (error)

@@ -114,12 +114,13 @@ export type VaultEntryState =
  * One typed readability/absence decision across every required ref:
  * - `readable`: every ref exists and passes both metadata MAC and AES-256-GCM decryption.
  * - `missing`: at least one ref is absent (`ENOENT`), and every other ref is intact and decryptable.
- * - `unreadable`: any ref is corrupt, tampered, truncated, or failed non-ENOENT I/O.
+ * - `unreadable`: at least one ref is corrupt, tampered, truncated, or failed non-ENOENT I/O;
+ *   lists every unreadable ref and any absent refs so callers never mistake damage for absence.
  */
 export type VaultEntriesInspection =
   | { kind: "readable" }
   | { kind: "missing"; missing: readonly string[] }
-  | { kind: "unreadable" };
+  | { kind: "unreadable"; unreadable: readonly string[]; missing: readonly string[] };
 
 /**
  * Sealed values on disk (docs/secrets.md, "The vault"). Each value is
@@ -208,15 +209,17 @@ export class SecretVault {
   /**
    * Evaluates every required ref before a caller may act on missing entries:
    * if ANY ref is corrupt or unreadable (including a damaged sealed value
-   * beside another ref that is `ENOENT`), returns `{ kind: "unreadable" }`.
+   * beside another ref that is `ENOENT`), returns `{ kind: "unreadable", unreadable, missing }`.
    */
   async inspectEntries(refs: readonly string[]): Promise<VaultEntriesInspection> {
     const missing: string[] = [];
+    const unreadable: string[] = [];
     for (const ref of refs) {
       const state = await this.entryState(ref);
-      if (state.kind === "unreadable") return { kind: "unreadable" };
-      if (state.kind === "missing") missing.push(ref);
+      if (state.kind === "unreadable") unreadable.push(ref);
+      else if (state.kind === "missing") missing.push(ref);
     }
+    if (unreadable.length > 0) return { kind: "unreadable", unreadable, missing };
     return missing.length > 0 ? { kind: "missing", missing } : { kind: "readable" };
   }
 

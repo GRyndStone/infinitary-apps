@@ -24,8 +24,11 @@ export const needsSetup = (client: IntegrationClientView | undefined) =>
   client !== undefined && ((!client.kept && !client.runClient) || client.refused !== undefined);
 
 /** Whether an existing Google row needs client setup before signing in again. */
-export const googleRowNeedsSetup = (integration: Pick<IntegrationView, "kind" | "client">) =>
-  integration.kind === "google" && needsSetup(integration.client);
+export const googleRowNeedsSetup = (
+  integration: Pick<IntegrationView, "kind" | "client" | "unavailableCause">,
+) =>
+  integration.kind === "google" &&
+  (needsSetup(integration.client) || integration.unavailableCause === "client-unreadable");
 
 /** The confirm a Google row's remove waits for while another Google row stands. */
 export function GoogleRemoveConfirm({

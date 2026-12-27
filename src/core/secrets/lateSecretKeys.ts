@@ -39,6 +39,8 @@ export function lateSecretKeys(shown: () => boolean): {
         },
       confirmAbsence: async (expectedGenerations, expectedMissing) =>
         (await attached?.confirmAbsence(expectedGenerations, expectedMissing)) ?? "unreadable",
+      inspectEntries: async (refs) =>
+        (await attached?.inspectEntries(refs)) ?? { kind: "custody-unavailable" },
     },
     attach: (secrets) => {
       attached = secrets;

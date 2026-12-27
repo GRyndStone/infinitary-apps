@@ -59,9 +59,20 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
     integrations: [googleRowState, GITHUB_UNAVAILABLE, MCP_UNAVAILABLE],
   });
 
+  let signInCalls = 0;
   const bridge = fakeBridge({
     ...home,
     "inf:integrations:list": currentList,
+    "inf:integrations:sign-in": () => {
+      signInCalls += 1;
+      googleRowState = {
+        ...GOOGLE_BASE,
+        health: "ok",
+        unavailableCause: undefined,
+        client: { kept: true },
+      };
+      return { id: "google", view: currentList() };
+    },
     "inf:integrations:check": () => {
       if (googleRowState.unavailableCause === "secrets-locked") throw new Error(secretsLocked);
       if (googleRowState.unavailableCause === "secrets-unreadable")
@@ -109,8 +120,8 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
     .poll(() => document.querySelector('[role="alert"]')?.textContent)
     .toContain(secretsLocked);
 
-  // 3. Open vault with corrupt/unreadable Google entry carries unavailableCause="secrets-unreadable":
-  //    both row status AND Check now error use unreadable Secrets copy, never SECRETS_LOCKED or unreachable.
+  // 3. Custody outage (unavailable/uninitialized custody) carries unavailableCause="secrets-unreadable":
+  //    both row status AND Check now error use unreadable Secrets copy, never SECRETS_LOCKED or entry-damage recovery.
   googleRowState = {
     ...GOOGLE_BASE,
     health: "unavailable",
@@ -125,11 +136,98 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
     )
     .toBe(m.integrationsMcpKeyUnreadable());
   const checkUnreadable = googleRow()?.querySelector<HTMLButtonElement>(".fm-forges-action button");
-  if (!checkUnreadable) throw new Error("expected Check now button on unreadable Google row");
+  if (!checkUnreadable)
+    throw new Error("expected Check now button on custody-unreadable Google row");
+  expect(checkUnreadable.innerText).toBe(m.settingsIntegrationsCheckNow());
   await userEvent.click(page.elementLocator(checkUnreadable));
   await expect
     .poll(() => document.querySelector('[role="alert"]')?.textContent)
     .toContain(m.integrationsMcpKeyUnreadable());
+
+  // 3b. Open-vault confirmed corrupt Google sign-in entry (sign-in-unreadable): offers actionable
+  //     "Sign in again" directly on the row (not Settings -> Secrets), and clicking it completes
+  //     sign-in recovery back to health="ok".
+  googleRowState = {
+    ...GOOGLE_BASE,
+    health: "unavailable",
+    unavailableCause: "sign-in-unreadable",
+    client: { kept: true },
+  };
+  bridge.push("inf:integrations", currentList());
+  await expect
+    .poll(
+      () =>
+        googleRow()?.querySelector('.fm-forges-state[data-integration-problem][data-tone="warn"]')
+          ?.textContent,
+    )
+    .toBe(FORGE_SECTION_WORDS.reauth);
+  expect(googleRow()?.textContent).not.toContain("Settings → Secrets");
+  const signInRecoveryButton = googleRow()?.querySelector<HTMLButtonElement>(
+    ".fm-forges-action button",
+  );
+  if (!signInRecoveryButton)
+    throw new Error("expected Sign in again button on sign-in-unreadable row");
+  expect(signInRecoveryButton.innerText).toBe(m.settingsIntegrationsSignInAgain());
+  await userEvent.click(page.elementLocator(signInRecoveryButton));
+  await expect
+    .poll(() => document.querySelector('[data-integration-notice="google"]'))
+    .not.toBeNull();
+  const acceptNoticeButton = document
+    .querySelector('[data-integration-notice="google"]')
+    ?.querySelector<HTMLButtonElement>("button");
+  if (!acceptNoticeButton) throw new Error("expected notice accept button");
+  await userEvent.click(page.elementLocator(acceptNoticeButton));
+  await expect.poll(() => signInCalls).toBe(1);
+  await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
+
+  // 3c. Open-vault confirmed corrupt Google client entry (client-unreadable, client.kept stays true):
+  //     offers actionable "Set up again" directly on the row, omits "Sign in again" from the row
+  //     menu, and clicking "Set up again" opens the inline Google setup form.
+  googleRowState = {
+    ...GOOGLE_BASE,
+    health: "unavailable",
+    unavailableCause: "client-unreadable",
+    client: { kept: true },
+  };
+  bridge.push("inf:integrations", currentList());
+  await expect
+    .poll(
+      () =>
+        googleRow()?.querySelector('.fm-forges-state[data-integration-problem][data-tone="warn"]')
+          ?.textContent,
+    )
+    .toBe(m.integrationsGoogleSetUpAgain());
+  expect(googleRow()?.textContent).not.toContain("Settings → Secrets");
+  const setUpRecoveryButton = googleRow()?.querySelector<HTMLButtonElement>(
+    ".fm-forges-action button",
+  );
+  if (!setUpRecoveryButton)
+    throw new Error("expected Set up again button on client-unreadable row");
+  expect(setUpRecoveryButton.innerText).toBe(m.integrationsGoogleSetUpAgain());
+
+  const menuButtonDamagedClient = googleRow()?.querySelector<HTMLButtonElement>(
+    'button[aria-haspopup="menu"]',
+  );
+  if (!menuButtonDamagedClient)
+    throw new Error("expected row menu trigger on client-unreadable row");
+  await userEvent.click(page.elementLocator(menuButtonDamagedClient));
+  await expect
+    .element(page.getByRole("menuitem", { name: m.integrationsGoogleSetUpAgain(), exact: true }))
+    .toBeVisible();
+  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain(
+    m.settingsIntegrationsSignInAgain(),
+  );
+  await userEvent.keyboard("{Escape}");
+
+  await userEvent.click(page.elementLocator(setUpRecoveryButton));
+  await expect
+    .poll(() => document.querySelector('[data-integration-setup="google"]'))
+    .not.toBeNull();
+  await userEvent.click(
+    page
+      .elementLocator(document.querySelector('[data-integration-setup="google"]') as HTMLElement)
+      .getByRole("button", { name: m.integrationsSignInCancel(), exact: true }),
+  );
 
   // 4. Missing-client state (needs_reauth + client.kept === false): status text, accessible dot label,
   //    and primary button ALL say "Set up again" (never "Sign in again"), clicking it opens setup,

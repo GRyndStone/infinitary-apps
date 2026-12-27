@@ -358,11 +358,17 @@ export function IntegrationsTab() {
     (kind: IntegrationKind, at?: GoogleAt) => {
       if (kind === "google" && at) aimGoogle(at);
       const place = aimedGoogle().place;
+      const row =
+        place === null ? undefined : view.integrations.find((entry) => entry.id === place);
       const client =
         place === null
           ? view.addable.find((entry) => entry.kind === "google")?.client
-          : view.integrations.find((row) => row.id === place)?.client;
-      if (kind === "google" && needsSetup(client)) openSetup();
+          : row?.client;
+      if (
+        kind === "google" &&
+        (needsSetup(client) || row?.unavailableCause === "client-unreadable")
+      )
+        openSetup();
       else startBrowserSignIn(kind);
     },
     [view, aimedGoogle, aimGoogle, openSetup, startBrowserSignIn],

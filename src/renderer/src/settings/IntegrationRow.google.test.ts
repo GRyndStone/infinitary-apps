@@ -68,7 +68,7 @@ describe("Google row states in Settings -> Integrations", () => {
     expect(locked.reauth).toBe(false);
     expect(locked.problem).toEqual({ tone: "warn", text: m.integrationsMcpKeyLocked() });
 
-    // Typed per-connection Secrets unreadable cause (including open vault with corrupt hidden entry).
+    // Typed per-connection Secrets custody unreadable cause (custody outage, not entry damage).
     const unreadable = integrationRowView({
       ...GOOGLE_BASE,
       health: "unavailable",
@@ -77,6 +77,31 @@ describe("Google row states in Settings -> Integrations", () => {
     expect(unreadable.tone).toBe("warn");
     expect(unreadable.unavailable).toBe(true);
     expect(unreadable.problem).toEqual({ tone: "warn", text: m.integrationsMcpKeyUnreadable() });
+
+    // Confirmed open-vault unreadable sign-in entry: points to Sign in again, not Settings -> Secrets.
+    const signInUnreadable = integrationRowView({
+      ...GOOGLE_BASE,
+      health: "unavailable",
+      unavailableCause: "sign-in-unreadable",
+    });
+    expect(signInUnreadable.tone).toBe("warn");
+    expect(signInUnreadable.unavailable).toBe(true);
+    expect(signInUnreadable.reauth).toBe(false);
+    expect(signInUnreadable.problem).toEqual({ tone: "warn", text: FORGE_SECTION_WORDS.reauth });
+
+    // Confirmed open-vault unreadable client entry: points to Set up again without discarding client metadata.
+    const clientUnreadable = integrationRowView({
+      ...GOOGLE_BASE,
+      health: "unavailable",
+      unavailableCause: "client-unreadable",
+    });
+    expect(clientUnreadable.tone).toBe("warn");
+    expect(clientUnreadable.unavailable).toBe(true);
+    expect(clientUnreadable.reauth).toBe(false);
+    expect(clientUnreadable.problem).toEqual({
+      tone: "warn",
+      text: m.integrationsGoogleSetUpAgain(),
+    });
 
     // Typed per-connection unreachable cause: Google itself could not be reached.
     const unreachable = integrationRowView({
@@ -140,6 +165,20 @@ describe("Google row states in Settings -> Integrations", () => {
       googleRowNeedsSetup({ kind: "google", client: { kept: true, refused: "invalid_client" } }),
     ).toBe(true);
     expect(googleRowNeedsSetup({ kind: "google", client: { kept: true } })).toBe(false);
+    expect(
+      googleRowNeedsSetup({
+        kind: "google",
+        client: { kept: true },
+        unavailableCause: "client-unreadable",
+      }),
+    ).toBe(true);
+    expect(
+      googleRowNeedsSetup({
+        kind: "google",
+        client: { kept: true },
+        unavailableCause: "sign-in-unreadable",
+      }),
+    ).toBe(false);
     expect(googleRowNeedsSetup({ kind: "github", client: { kept: false } })).toBe(false);
 
     const missingClient = integrationRowView({

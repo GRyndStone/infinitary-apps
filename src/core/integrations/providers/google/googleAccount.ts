@@ -22,7 +22,7 @@ import type {
   IntegrationLook,
 } from "../../binding";
 import { serverBlockedWords, toolDeniedWords } from "../../heldWords";
-import { REDACTED } from "../../secrets";
+import { type IntegrationKeys, REDACTED } from "../../secrets";
 import {
   CALENDAR_ACTIONS,
   CALENDAR_CHANGED_EVENT,
@@ -108,6 +108,43 @@ export function googleSecretsFailure(
   if (why === "not-ready")
     return { cause: "secrets-unreadable", message: m.integrationsMcpKeyNotReady() };
   return { cause: "secrets-unreadable", message: m.integrationsMcpKeyUnreadable() };
+}
+
+/**
+ * Classifies a non-missing Google Secrets failure by re-verifying live custody
+ * before inspecting the specific client and sign-in vault entries. Confirmed
+ * entry damage on an open vault maps to an actionable Google row cause
+ * (`client-unreadable` or `sign-in-unreadable`) without discarding metadata or
+ * exposing secret references; locked/unavailable/uninitialized custody never
+ * reports entry damage.
+ */
+export async function classifyGoogleSecretsFailure(
+  keys: IntegrationKeys,
+  why: KeyUnavailable | undefined,
+  required: { signIn?: string; client?: string },
+): Promise<{ cause: IntegrationUnavailableCause; message: string }> {
+  if (!keys.shown()) return { cause: "secrets-unreadable", message: NO_SECRETS };
+  if (why === "locked") return { cause: "secrets-locked", message: SECRETS_LOCKED };
+  if (why === "not-ready")
+    return { cause: "secrets-unreadable", message: m.integrationsMcpKeyNotReady() };
+  const refs = [required.client, required.signIn].filter((ref): ref is string => ref !== undefined);
+  if (refs.length > 0 && keys.inspectEntries) {
+    const inspected = await keys.inspectEntries(refs);
+    if (inspected.kind === "locked") return { cause: "secrets-locked", message: SECRETS_LOCKED };
+    if (inspected.kind === "damaged") {
+      if (
+        required.client &&
+        (inspected.unreadable.includes(required.client) ||
+          inspected.missing.includes(required.client))
+      ) {
+        return { cause: "client-unreadable", message: m.integrationsGoogleSetUpFirst() };
+      }
+      if (required.signIn && inspected.unreadable.includes(required.signIn)) {
+        return { cause: "sign-in-unreadable", message: SIGN_IN_AGAIN };
+      }
+    }
+  }
+  return googleSecretsFailure(keys.shown(), why);
 }
 /** Drive's actions, and Docs' and Sheets', which Drive's one permission reaches too. */
 export const DRIVE_WIDE_ACTIONS = [...DRIVE_ACTIONS, ...DOCS_ACTIONS, ...SHEETS_ACTIONS];
@@ -363,18 +400,13 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         { reportMissing: true },
       );
       if (used.state === "unavailable" || used.state === "invalidated") {
-        if (used.state === "unavailable" && used.missing?.length) {
-          const confirmed =
-            used.missingGenerations && options.keys.confirmAbsence
-              ? await options.keys.confirmAbsence(used.missingGenerations, used.missing)
-              : "confirmed";
-          if (confirmed === "locked" || confirmed === "unreadable") {
-            const failure = googleSecretsFailure(options.keys.shown(), confirmed);
-            setHealth("unavailable", failure.cause);
-            throw new Error(failure.message);
-          }
+        const required = {
+          signIn: ref,
+          ...(renewingAs.own ? { client: renewingAs.own.secret } : {}),
+        };
+        const matchesSnapshot = () => {
           const currentRecord = store.read();
-          if (!currentRecord) throw new Error(m.integrationsGoogleAccountGone());
+          if (!currentRecord) return "gone" as const;
           const currentOwn = clients.read();
           const sameAccount =
             currentRecord.account === signedIn.account &&
@@ -384,12 +416,26 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
           const sameClient = renewingAs.own
             ? currentOwn?.id === renewingAs.own.id && currentOwn?.secret === renewingAs.own.secret
             : true;
-          if (
-            confirmed !== "confirmed" ||
-            shared.clientGeneration() !== expectedClientGen ||
-            !sameAccount ||
-            !sameClient
-          ) {
+          return shared.clientGeneration() === expectedClientGen && sameAccount && sameClient
+            ? ("same" as const)
+            : ("changed" as const);
+        };
+        if (used.state === "unavailable" && used.missing?.length) {
+          const confirmed =
+            used.missingGenerations && options.keys.confirmAbsence
+              ? await options.keys.confirmAbsence(used.missingGenerations, used.missing)
+              : "confirmed";
+          if (confirmed === "locked" || confirmed === "unreadable") {
+            const failure = await classifyGoogleSecretsFailure(options.keys, confirmed, required);
+            const snapshot = matchesSnapshot();
+            if (snapshot === "gone") throw new Error(m.integrationsGoogleAccountGone());
+            if (snapshot === "changed") throw new Error(m.integrationsMcpKeyUnreadable());
+            setHealth("unavailable", failure.cause);
+            throw new Error(failure.message);
+          }
+          const snapshot = matchesSnapshot();
+          if (snapshot === "gone") throw new Error(m.integrationsGoogleAccountGone());
+          if (confirmed !== "confirmed" || snapshot === "changed") {
             // Stale absence result: credential, client, or account changed before cleanup.
             // Discard both stale writes and stale recovery instructions.
             throw new Error(m.integrationsMcpKeyUnreadable());
@@ -402,10 +448,14 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
           setHealth("needs_reauth");
           throw new Error(SIGN_IN_AGAIN);
         }
-        const failure = googleSecretsFailure(
-          options.keys.shown(),
+        const failure = await classifyGoogleSecretsFailure(
+          options.keys,
           used.state === "unavailable" ? used.why : undefined,
+          required,
         );
+        const snapshot = matchesSnapshot();
+        if (snapshot === "gone") throw new Error(m.integrationsGoogleAccountGone());
+        if (snapshot === "changed") throw new Error(m.integrationsMcpKeyUnreadable());
         setHealth("unavailable", failure.cause);
         throw new Error(failure.message);
       }
@@ -859,6 +909,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     shared.bumpClientGeneration();
     if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self))
       await options.keys.forgetHidden(earlier.secret);
+    if (unavailableCause === "client-unreadable") unavailableCause = undefined;
     // A sign-in made with the client just replaced can no longer renew: say so
     // now, as its next renewal would, so the row offers Sign in again.
     const signedIn = store.read();

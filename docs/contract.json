@@ -70795,6 +70795,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -71710,6 +71712,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -72566,6 +72570,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -73426,6 +73432,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -74673,6 +74681,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -75517,6 +75527,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -76377,6 +76389,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -77266,6 +77280,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -78139,6 +78155,8 @@
                       "enum": [
                         "secrets-locked",
                         "secrets-unreadable",
+                        "client-unreadable",
+                        "sign-in-unreadable",
                         "unreachable"
                       ]
                     },
@@ -79061,6 +79079,8 @@
                       "enum": [
                         "secrets-locked",
                         "secrets-unreadable",
+                        "client-unreadable",
+                        "sign-in-unreadable",
                         "unreachable"
                       ]
                     },
@@ -79987,6 +80007,8 @@
                       "enum": [
                         "secrets-locked",
                         "secrets-unreadable",
+                        "client-unreadable",
+                        "sign-in-unreadable",
                         "unreachable"
                       ]
                     },
@@ -80837,6 +80859,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -81690,6 +81714,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -82594,6 +82620,8 @@
                       "enum": [
                         "secrets-locked",
                         "secrets-unreadable",
+                        "client-unreadable",
+                        "sign-in-unreadable",
                         "unreachable"
                       ]
                     },
@@ -83503,6 +83531,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -84340,6 +84370,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },
@@ -215865,6 +215897,8 @@
                   "enum": [
                     "secrets-locked",
                     "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
                     "unreachable"
                   ]
                 },

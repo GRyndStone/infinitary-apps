@@ -1522,6 +1522,10 @@ export class SecretsSettings {
     return this.appServices.confirmAbsence(expectedGenerations, expectedMissing);
   }
 
+  inspectEntries(refs: readonly string[]) {
+    return this.appServices.inspectEntries(refs);
+  }
+
   keepHidden(input: HiddenEntryInput): Promise<string | undefined> {
     return this.appServices.keepHidden(input);
   }
