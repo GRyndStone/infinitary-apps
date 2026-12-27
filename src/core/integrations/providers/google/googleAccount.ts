@@ -10,6 +10,7 @@ import {
   type IntegrationUnavailableCause,
 } from "@shared/integrations";
 import { NO_MCP_POLICY, serverAllowed, toolDenied } from "@shared/mcpPolicy";
+import type { KeyUnavailable } from "../../../secrets/requests";
 import { ANSWER_CHANGED, actionWatchEvent, lookAtAction } from "../../answerWatch";
 import type {
   IntegrationActionSpec,
@@ -93,6 +94,21 @@ export const NO_SECRETS =
 export const SECRETS_LOCKED =
   "Google waits for Secrets, which is locked, not set up or cannot open now. Unlock or set it up in Settings -> Secrets.";
 export const SIGN_IN_AGAIN = "Google is signed out. Sign in again in Settings -> Integrations.";
+
+/**
+ * Maps an unavailable Secrets outcome to one consistent per-connection row
+ * cause and action error copy (no raw credential details).
+ */
+export function googleSecretsFailure(
+  shown: boolean,
+  why: KeyUnavailable | undefined,
+): { cause: IntegrationUnavailableCause; message: string } {
+  if (!shown) return { cause: "secrets-unreadable", message: NO_SECRETS };
+  if (why === "locked") return { cause: "secrets-locked", message: SECRETS_LOCKED };
+  if (why === "not-ready")
+    return { cause: "secrets-unreadable", message: m.integrationsMcpKeyNotReady() };
+  return { cause: "secrets-unreadable", message: m.integrationsMcpKeyUnreadable() };
+}
 /** Drive's actions, and Docs' and Sheets', which Drive's one permission reaches too. */
 export const DRIVE_WIDE_ACTIONS = [...DRIVE_ACTIONS, ...DOCS_ACTIONS, ...SHEETS_ACTIONS];
 /** The id the probe asks Docs and Sheets about: no file has it, so neither reads one. */
@@ -166,15 +182,10 @@ export type GoogleShared = {
   /** Advances the client-record generation whenever client credentials are saved, adopted, or removed. */
   bumpClientGeneration: () => void;
   /**
-   * Removes an orphaned `google-client.json` across every account referencing `own` when its vault
-   * secret is missing, only if neither `clientGeneration` nor `secretGeneration` advanced since the
-   * failing use observed the absence. Returns false when stale.
+   * Removes an orphaned `google-client.json` across every account referencing `own` after live
+   * custody and every required secret have confirmed the absence, guarded by `clientGeneration`.
    */
-  clearMissingClient: (
-    own: GoogleClientRecord,
-    expectedClientGen: number,
-    expectedSecretGen?: string,
-  ) => boolean;
+  clearMissingClient: (own: GoogleClientRecord, expectedClientGen: number) => boolean;
 };
 
 /** The person's own Desktop app client, as they give it: its id and its secret. */
@@ -334,7 +345,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       const ref = await lastingKey();
       const signedIn = store.read();
       const renewingAs = signedIn ? renewingClient(signedIn) : undefined;
-      if (!renewingAs) {
+      if (!signedIn || !renewingAs) {
         // Made with a client this account no longer keeps: only a new sign-in serves.
         setHealth("needs_reauth");
         throw new Error(SIGN_IN_AGAIN);
@@ -353,24 +364,50 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       );
       if (used.state === "unavailable" || used.state === "invalidated") {
         if (used.state === "unavailable" && used.missing?.length) {
+          const confirmed =
+            used.missingGenerations && options.keys.confirmAbsence
+              ? await options.keys.confirmAbsence(used.missingGenerations, used.missing)
+              : "confirmed";
+          if (confirmed === "locked" || confirmed === "unreadable") {
+            const failure = googleSecretsFailure(options.keys.shown(), confirmed);
+            setHealth("unavailable", failure.cause);
+            throw new Error(failure.message);
+          }
+          const currentRecord = store.read();
+          if (!currentRecord) throw new Error(m.integrationsGoogleAccountGone());
+          const currentOwn = clients.read();
+          const sameAccount =
+            currentRecord.account === signedIn.account &&
+            currentRecord.client === signedIn.client &&
+            currentRecord.key === ref &&
+            currentRecord.signedInAt === signedIn.signedInAt;
+          const sameClient = renewingAs.own
+            ? currentOwn?.id === renewingAs.own.id && currentOwn?.secret === renewingAs.own.secret
+            : true;
+          if (
+            confirmed !== "confirmed" ||
+            shared.clientGeneration() !== expectedClientGen ||
+            !sameAccount ||
+            !sameClient
+          ) {
+            // Stale absence result: credential, client, or account changed before cleanup.
+            // Discard both stale writes and stale recovery instructions.
+            throw new Error(m.integrationsMcpKeyUnreadable());
+          }
           if (renewingAs.own && used.missing.includes(renewingAs.own.secret)) {
-            const cleared = shared.clearMissingClient(
-              renewingAs.own,
-              expectedClientGen,
-              used.missingGenerations?.[renewingAs.own.secret],
-            );
-            if (cleared) setHealth("needs_reauth");
+            shared.clearMissingClient(renewingAs.own, expectedClientGen);
+            setHealth("needs_reauth");
             throw new Error(m.integrationsGoogleSetUpFirst());
           }
           setHealth("needs_reauth");
           throw new Error(SIGN_IN_AGAIN);
         }
-        const cause: IntegrationUnavailableCause =
-          used.state === "unavailable" && used.why === "locked"
-            ? "secrets-locked"
-            : "secrets-unreadable";
-        setHealth("unavailable", cause);
-        throw new Error(options.keys.shown() ? SECRETS_LOCKED : NO_SECRETS);
+        const failure = googleSecretsFailure(
+          options.keys.shown(),
+          used.state === "unavailable" ? used.why : undefined,
+        );
+        setHealth("unavailable", failure.cause);
+        throw new Error(failure.message);
       }
       const response = used.state === "completed" ? used.result : undefined;
       if (!(response instanceof Response)) {

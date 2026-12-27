@@ -37,7 +37,8 @@ export function lateSecretKeys(shown: () => boolean): {
           state: "unavailable" as const,
           why: "not-ready" as const,
         },
-      secretGeneration: (ref) => attached?.secretGeneration(ref),
+      confirmAbsence: async (expectedGenerations, expectedMissing) =>
+        (await attached?.confirmAbsence(expectedGenerations, expectedMissing)) ?? "unreadable",
     },
     attach: (secrets) => {
       attached = secrets;

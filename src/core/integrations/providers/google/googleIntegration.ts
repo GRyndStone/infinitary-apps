@@ -26,10 +26,9 @@ import {
   type GoogleOwnClient,
   type GoogleShared,
   googleAccount,
+  googleSecretsFailure,
   KEY_LABEL,
-  NO_SECRETS,
   type RenewingClient,
-  SECRETS_LOCKED,
 } from "./googleAccount";
 import {
   GOOGLE_REQUEST_TIMEOUT_MS,
@@ -263,11 +262,8 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     bumpClientGeneration: () => {
       clientGeneration += 1;
     },
-    clearMissingClient: (own, expectedClientGen, expectedSecretGen) => {
+    clearMissingClient: (own, expectedClientGen) => {
       if (clientGeneration !== expectedClientGen) return false;
-      if (expectedSecretGen !== undefined && options.keys.secretGeneration) {
-        if (options.keys.secretGeneration(own.secret) !== expectedSecretGen) return false;
-      }
       let cleared = false;
       for (const account of all()) {
         const current = account.clients.read();
@@ -388,14 +384,33 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         );
         if (used.state === "unavailable" || used.state === "invalidated") {
           if (used.state === "unavailable" && used.missing?.includes(own.secret)) {
-            shared.clearMissingClient(
-              own,
-              expectedClientGen,
-              used.missingGenerations?.[own.secret],
-            );
+            const confirmed =
+              used.missingGenerations && options.keys.confirmAbsence
+                ? await options.keys.confirmAbsence(used.missingGenerations, used.missing)
+                : "confirmed";
+            if (confirmed === "locked" || confirmed === "unreadable") {
+              throw new Error(googleSecretsFailure(options.keys.shown(), confirmed).message);
+            }
+            const stillCurrent =
+              confirmed === "confirmed" &&
+              shared.clientGeneration() === expectedClientGen &&
+              all().some((account) => {
+                const current = account.clients.read();
+                return current?.id === own.id && current?.secret === own.secret;
+              });
+            if (!stillCurrent) {
+              // Stale absence result: client or secret already changed before cleanup.
+              throw new Error(m.integrationsMcpKeyUnreadable());
+            }
+            shared.clearMissingClient(own, expectedClientGen);
             throw new Error(m.integrationsGoogleSetUpFirst());
           }
-          throw new Error(options.keys.shown() ? SECRETS_LOCKED : NO_SECRETS);
+          throw new Error(
+            googleSecretsFailure(
+              options.keys.shown(),
+              used.state === "unavailable" ? used.why : undefined,
+            ).message,
+          );
         }
         const response = used.state === "completed" ? used.result : undefined;
         if (!(response instanceof Response))

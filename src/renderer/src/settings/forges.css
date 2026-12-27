@@ -80,6 +80,10 @@
 }
 
 .fm-forges-state[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.fm-forges-state[data-integration-problem][data-tone="warn"] {
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   color: var(--fg-1);

@@ -2,6 +2,7 @@ import type { IntegrationView } from "@shared/integrations";
 import type { InvokeResponse } from "@shared/ipc";
 import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { FORGE_SECTION_WORDS } from "../../src/shared/forges";
 import * as m from "../../src/shared/i18n/messages.generated";
 import { fakeBridge } from "./bridge";
 import { freshHome } from "./freshHome";
@@ -63,6 +64,8 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
     "inf:integrations:list": currentList,
     "inf:integrations:check": () => {
       if (googleRowState.unavailableCause === "secrets-locked") throw new Error(secretsLocked);
+      if (googleRowState.unavailableCause === "secrets-unreadable")
+        throw new Error(m.integrationsMcpKeyUnreadable());
       googleRowState = {
         ...GOOGLE_BASE,
         health: "ok",
@@ -107,7 +110,7 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
     .toContain(secretsLocked);
 
   // 3. Open vault with corrupt/unreadable Google entry carries unavailableCause="secrets-unreadable":
-  //    never blames Google network reachability, even though Secrets store itself is available.
+  //    both row status AND Check now error use unreadable Secrets copy, never SECRETS_LOCKED or unreachable.
   googleRowState = {
     ...GOOGLE_BASE,
     health: "unavailable",
@@ -115,11 +118,22 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   };
   bridge.push("inf:integrations", currentList());
   await expect
-    .poll(() => googleRow()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent)
+    .poll(
+      () =>
+        googleRow()?.querySelector('.fm-forges-state[data-integration-problem][data-tone="warn"]')
+          ?.textContent,
+    )
     .toBe(m.integrationsMcpKeyUnreadable());
+  const checkUnreadable = googleRow()?.querySelector<HTMLButtonElement>(".fm-forges-action button");
+  if (!checkUnreadable) throw new Error("expected Check now button on unreadable Google row");
+  await userEvent.click(page.elementLocator(checkUnreadable));
+  await expect
+    .poll(() => document.querySelector('[role="alert"]')?.textContent)
+    .toContain(m.integrationsMcpKeyUnreadable());
 
-  // 4. Missing-client state (needs_reauth + client.kept === false): primary button says "Set up again"
-  //    (NOT "Sign in again"), clicking it opens Google setup, and row menu omits "Sign in again".
+  // 4. Missing-client state (needs_reauth + client.kept === false): status text, accessible dot label,
+  //    and primary button ALL say "Set up again" (never "Sign in again"), clicking it opens setup,
+  //    and row menu omits "Sign in again".
   googleRowState = {
     ...GOOGLE_BASE,
     health: "needs_reauth",
@@ -130,12 +144,20 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("needs_reauth");
   await expect
     .poll(
+      () =>
+        googleRow()?.querySelector('.fm-forges-state[data-integration-problem][data-tone="danger"]')
+          ?.textContent,
+    )
+    .toBe(m.integrationsGoogleSetUpAgain());
+  expect(
+    googleRow()?.querySelector(".fm-forges-dot [role='img']")?.getAttribute("aria-label"),
+  ).toBe(m.integrationsGoogleSetUpAgain());
+  await expect
+    .poll(
       () => googleRow()?.querySelector<HTMLButtonElement>(".fm-forges-action button")?.innerText,
     )
     .toBe(m.integrationsGoogleSetUpAgain());
-  expect(googleRow()?.querySelector(".fm-forges-action")?.textContent).not.toContain(
-    m.settingsIntegrationsSignInAgain(),
-  );
+  expect(googleRow()?.textContent).not.toContain(m.settingsIntegrationsSignInAgain());
 
   // Open row menu while client is missing: offers Set up again and omits Sign in again.
   const menuButtonMissing = googleRow()?.querySelector<HTMLButtonElement>(
@@ -166,8 +188,8 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
       .getByRole("button", { name: m.integrationsSignInCancel(), exact: true }),
   );
 
-  // 5. Reauth with client kept (needs_reauth + client.kept === true): primary button IS "Sign in again"
-  //    and row menu exposes both "Sign in again" and "Set up again".
+  // 5. Reauth with client kept (needs_reauth + client.kept === true): row status and primary button
+  //    both say "Sign in again", and row menu exposes both "Sign in again" and "Set up again".
   googleRowState = {
     ...GOOGLE_BASE,
     health: "needs_reauth",
@@ -175,6 +197,13 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
     client: { kept: true },
   };
   bridge.push("inf:integrations", currentList());
+  await expect
+    .poll(
+      () =>
+        googleRow()?.querySelector('.fm-forges-state[data-integration-problem][data-tone="danger"]')
+          ?.textContent,
+    )
+    .toBe(FORGE_SECTION_WORDS.reauth);
   await expect
     .poll(
       () => googleRow()?.querySelector<HTMLButtonElement>(".fm-forges-action button")?.innerText,
@@ -194,7 +223,28 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
     .toBeVisible();
   await userEvent.keyboard("{Escape}");
 
-  // 6. Real Google network outage carries unavailableCause="unreachable" and recovers on Check now.
+  // 6. Pre-existing Google MCP client warning keeps its own [data-integration-client] element
+  //    without the [data-integration-problem] selector scoped to unavailable row status sentences.
+  googleRowState = {
+    ...GOOGLE_BASE,
+    health: "ok",
+    unavailableCause: undefined,
+    client: {
+      kept: true,
+      mcp: {
+        refused: "service",
+        off: ["calendar"],
+        link: "https://console.cloud.google.com/flows/enableapi?apiid=calendarmcp.googleapis.com",
+      },
+    },
+  };
+  bridge.push("inf:integrations", currentList());
+  await expect
+    .poll(() => googleRow()?.querySelector("[data-integration-client]")?.textContent)
+    .toBe(m.integrationsGoogleTurnOn({ services: m.integrationsGoogleServiceCalendar() }));
+  expect(googleRow()?.querySelector("[data-integration-problem]")).toBeNull();
+
+  // 7. Real Google network outage carries unavailableCause="unreachable" and recovers on Check now.
   googleRowState = {
     ...GOOGLE_BASE,
     health: "unavailable",
@@ -203,7 +253,11 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   };
   bridge.push("inf:integrations", currentList());
   await expect
-    .poll(() => googleRow()?.querySelector('.fm-forges-state[data-tone="warn"]')?.textContent)
+    .poll(
+      () =>
+        googleRow()?.querySelector('.fm-forges-state[data-integration-problem][data-tone="warn"]')
+          ?.textContent,
+    )
     .toBe(m.settingsForgeUnreachable({ host: "Google" }));
 
   const checkNowAfterUnlock = googleRow()?.querySelector<HTMLButtonElement>(

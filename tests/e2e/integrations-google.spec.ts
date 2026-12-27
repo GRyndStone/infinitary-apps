@@ -330,6 +330,9 @@ test("the Google row moves a sign-in to the person's own client by keys", async 
   await test.step("the sign-in on Infinitary's retired client asks to set up again", async () => {
     await expect(row).toHaveAttribute("data-integration-state", "needs_reauth");
     await expect(state).toHaveCount(0);
+    await expect(row.locator("[data-integration-problem]")).toHaveText(
+      m.integrationsGoogleSetUpAgain(),
+    );
     await expect(setUpAgain).toBeVisible();
   });
 

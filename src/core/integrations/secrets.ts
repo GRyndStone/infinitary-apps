@@ -59,8 +59,15 @@ export interface IntegrationKeys {
     missing?: readonly string[];
     missingGenerations?: Readonly<Record<string, string>>;
   }>;
-  /** Current custody/write generation of `ref`, used to reject stale missing-secret cleanup. */
-  secretGeneration?(ref: string): string | undefined;
+  /**
+   * Re-verifies a prior `reportMissing` absence result against live custody,
+   * every required ref's generation, and the current vault entries before
+   * committing any cleanup or recovery transition.
+   */
+  confirmAbsence?(
+    expectedGenerations: Readonly<Record<string, string>>,
+    expectedMissing: readonly string[],
+  ): Promise<"confirmed" | "locked" | "unreadable" | "changed">;
 }
 
 /** The words a key is replaced with wherever it might leave. */

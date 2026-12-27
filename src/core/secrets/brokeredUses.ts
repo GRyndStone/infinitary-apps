@@ -150,15 +150,16 @@ export class BrokeredUses {
       const inspected = await ready.vault.inspectEntries(refs);
       await prepared.dispose?.();
       if (inspected.kind !== "missing") return undefined;
-      // Refuse stale absence if a write, removal, or recovery landed while inspecting.
-      const missingGenerations: Record<string, string> = {};
-      for (const ref of inspected.missing) {
+      // Refuse stale absence if custody locked/changed or any required ref was written/recovered while inspecting.
+      if (!(await this.host.current())) return undefined;
+      const checkedGenerations: Record<string, string> = {};
+      for (const ref of refs) {
         const before = gensBefore.get(ref);
         const after = this.host.secretGeneration(ref);
         if (!before || before !== after) return undefined;
-        missingGenerations[ref] = before;
+        checkedGenerations[ref] = before;
       }
-      return { gone: true, missing: inspected.missing, missingGenerations };
+      return { gone: true, missing: inspected.missing, missingGenerations: checkedGenerations };
     }
     const authority = ready.authority.authority;
     const operation = sha256(canonical({ kind: "broker", facts }));
