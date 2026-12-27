@@ -1,4 +1,4 @@
-import type { IntegrationView } from "@shared/integrations";
+import { INTEGRATIONS_BROWSER_SIGN_IN_WORDS, type IntegrationView } from "@shared/integrations";
 import type { InvokeResponse } from "@shared/ipc";
 import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -52,19 +52,53 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   const list = home["inf:integrations:list"] as InvokeResponse<"inf:integrations:list">;
   const secretsLocked =
     "Google waits for Secrets, which is locked, not set up or cannot open now. Unlock or set it up in Settings -> Secrets.";
-  let googleRowState: IntegrationView = { ...GOOGLE_BASE };
+  let googleRowState: IntegrationView | null = { ...GOOGLE_BASE };
+  let addableClient: { kept: boolean; unreadable?: true } = { kept: true };
+  let signInMode: "ok" | "locked" | "cancel" | "damaged" = "ok";
+  let keepCalls = 0;
+  let cancelSignInResolve: (() => void) | null = null;
 
   const currentList = () => ({
     ...list,
-    integrations: [googleRowState, GITHUB_UNAVAILABLE, MCP_UNAVAILABLE],
+    integrations: googleRowState
+      ? [googleRowState, GITHUB_UNAVAILABLE, MCP_UNAVAILABLE]
+      : [GITHUB_UNAVAILABLE, MCP_UNAVAILABLE],
+    addable: [{ kind: "google" as const, name: "Google", client: addableClient }],
   });
 
   let signInCalls = 0;
   const bridge = fakeBridge({
     ...home,
     "inf:integrations:list": currentList,
-    "inf:integrations:sign-in": () => {
+    "inf:integrations:client": () => {
+      keepCalls += 1;
+      addableClient = { kept: true };
+      signInMode = "ok";
+      const next = currentList();
+      bridge.push("inf:integrations", next);
+      return next;
+    },
+    "inf:integrations:sign-in-cancel": () => {
+      cancelSignInResolve?.();
+      cancelSignInResolve = null;
+      return currentList();
+    },
+    "inf:integrations:sign-in": async () => {
       signInCalls += 1;
+      if (signInMode === "locked") {
+        throw new Error(secretsLocked);
+      }
+      if (signInMode === "cancel") {
+        await new Promise<void>((resolve) => {
+          cancelSignInResolve = resolve;
+        });
+        throw new Error(m.integrationsSignInCancelled());
+      }
+      if (signInMode === "damaged") {
+        addableClient = { kept: true, unreadable: true };
+        bridge.push("inf:integrations", currentList());
+        throw new Error(m.integrationsGoogleSetUpFirst());
+      }
       googleRowState = {
         ...GOOGLE_BASE,
         health: "ok",
@@ -74,8 +108,8 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
       return { id: "google", view: currentList() };
     },
     "inf:integrations:check": () => {
-      if (googleRowState.unavailableCause === "secrets-locked") throw new Error(secretsLocked);
-      if (googleRowState.unavailableCause === "secrets-unreadable")
+      if (googleRowState?.unavailableCause === "secrets-locked") throw new Error(secretsLocked);
+      if (googleRowState?.unavailableCause === "secrets-unreadable")
         throw new Error(m.integrationsMcpKeyUnreadable());
       googleRowState = {
         ...GOOGLE_BASE,
@@ -365,93 +399,72 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   await userEvent.click(page.elementLocator(checkNowAfterUnlock));
   await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
   expect(googleRow()?.textContent).toContain(m.settingsIntegrationsSignedIn());
-});
 
-test("unsigned-in damaged Google client exposes Set up again from the failed sign-in attempt while custody outages and cancellation do not", async () => {
-  await openSize();
-  const home = freshHome();
-  const list = home["inf:integrations:list"] as InvokeResponse<"inf:integrations:list">;
-  const secretsLocked =
-    "Google waits for Secrets, which is locked, not set up or cannot open now. Unlock or set it up in Settings -> Secrets.";
-  let mode: "locked" | "damaged" | "ok" = "locked";
-  let addableClient: { kept: boolean; unreadable?: true } = { kept: true };
-  let rows: IntegrationView[] = [];
-  let keepCalls = 0;
-
-  const currentList = () => ({
-    ...list,
-    integrations: rows,
-    addable: [{ kind: "google" as const, name: "Google", client: addableClient }],
-  });
-
-  const bridge = fakeBridge({
-    ...home,
-    "inf:integrations:list": currentList,
-    "inf:integrations:client": () => {
-      keepCalls += 1;
-      addableClient = { kept: true };
-      mode = "ok";
-      const next = currentList();
-      bridge.push("inf:integrations", next);
-      return next;
-    },
-    "inf:integrations:sign-in": () => {
-      if (mode === "locked") {
-        throw new Error(secretsLocked);
-      }
-      if (mode === "damaged") {
-        addableClient = { kept: true, unreadable: true };
-        bridge.push("inf:integrations", currentList());
-        throw new Error(m.integrationsGoogleSetUpFirst());
-      }
-      rows = [
-        {
-          ...GOOGLE_BASE,
-          health: "ok",
-          unavailableCause: undefined,
-          client: { kept: true },
-        },
-      ];
-      return { id: "google", view: currentList() };
-    },
-  });
-
-  await openWindow(bridge);
-  await userEvent.click(page.getByRole("button", { name: m.shellTopBarSettings(), exact: true }));
-  await userEvent.click(
-    page.getByRole("tab", { name: m.panelSettingsIntegrations(), exact: true }),
-  );
+  // 8. Unsigned-in saved Google client: custody failure and cancellation never offer credential
+  //    replacement, while confirmed open-vault client damage exposes Set up again directly from
+  //    the failed attempt, opens setup, replaces the client, and reaches Signed in.
+  googleRowState = null;
+  addableClient = { kept: true };
+  bridge.push("inf:integrations", currentList());
+  await expect.poll(googleRow).toBeNull();
 
   const googleChip = () =>
     document.querySelector<HTMLButtonElement>('[data-integration-add="google"] button');
   await expect.poll(googleChip).not.toBeNull();
 
-  // 1. Temporary custody failure: shows plain alert with NO Set up again replacement action.
+  // 8a. Temporary custody failure shows plain alert with NO Set up again replacement action.
+  signInMode = "locked";
   await userEvent.click(page.elementLocator(googleChip() as HTMLButtonElement));
   await expect
     .poll(() => document.querySelector('[data-integration-notice="google"]'))
     .not.toBeNull();
-  const accept1 = document
+  const acceptLocked = document
     .querySelector('[data-integration-notice="google"]')
     ?.querySelector<HTMLButtonElement>("button");
-  if (!accept1) throw new Error("expected notice accept button");
-  await userEvent.click(page.elementLocator(accept1));
+  if (!acceptLocked) throw new Error("expected notice accept button");
+  await userEvent.click(page.elementLocator(acceptLocked));
   await expect
     .poll(() => document.querySelector('[role="alert"]')?.textContent)
     .toContain(secretsLocked);
   expect(document.querySelector('[data-integration-failed-setup="google"]')).toBeNull();
 
-  // 2. Open-vault damaged client: failed attempt exposes Set up again for the intended Google target.
-  mode = "damaged";
+  // 8b. Cancellation during sign-in does not offer credential replacement.
+  signInMode = "cancel";
   await userEvent.click(page.elementLocator(googleChip() as HTMLButtonElement));
   await expect
     .poll(() => document.querySelector('[data-integration-notice="google"]'))
     .not.toBeNull();
-  const accept2 = document
+  const acceptCancel = document
     .querySelector('[data-integration-notice="google"]')
     ?.querySelector<HTMLButtonElement>("button");
-  if (!accept2) throw new Error("expected notice accept button");
-  await userEvent.click(page.elementLocator(accept2));
+  if (!acceptCancel) throw new Error("expected notice accept button");
+  await userEvent.click(page.elementLocator(acceptCancel));
+  await expect
+    .poll(() => document.querySelector('[data-integration-signing-in="google"]'))
+    .not.toBeNull();
+  await userEvent.click(
+    page
+      .elementLocator(
+        document.querySelector('[data-integration-signing-in="google"]') as HTMLElement,
+      )
+      .getByRole("button", { name: INTEGRATIONS_BROWSER_SIGN_IN_WORDS.cancel, exact: true }),
+  );
+  await expect
+    .poll(() => document.querySelector('[data-integration-signing-in="google"]'))
+    .toBeNull();
+  expect(document.querySelector('[data-integration-failed-setup="google"]')).toBeNull();
+
+  // 8c. Open-vault damaged client: failed attempt exposes Set up again -> setup -> Signed in.
+  signInMode = "damaged";
+  await userEvent.click(page.elementLocator(googleChip() as HTMLButtonElement));
+  await expect
+    .poll(() => document.querySelector('[data-integration-notice="google"]'))
+    .not.toBeNull();
+  const acceptDamaged = document
+    .querySelector('[data-integration-notice="google"]')
+    ?.querySelector<HTMLButtonElement>("button");
+  if (!acceptDamaged) throw new Error("expected notice accept button");
+  await userEvent.click(page.elementLocator(acceptDamaged));
   await expect
     .poll(() => document.querySelector('[data-integration-failed-setup="google"]'))
     .not.toBeNull();
@@ -461,7 +474,6 @@ test("unsigned-in damaged Google client exposes Set up again from the failed sig
   if (!failedSetupBtn) throw new Error("expected Set up again button on failed attempt");
   expect(failedSetupBtn.innerText).toBe(m.integrationsGoogleSetUpAgain());
 
-  // 3. Click Set up again directly from the failed attempt -> opens setup -> keep client -> Signed in.
   await userEvent.click(page.elementLocator(failedSetupBtn));
   await expect
     .poll(() => document.querySelector('[data-integration-setup="google"]'))
@@ -489,16 +501,11 @@ test("unsigned-in damaged Google client exposes Set up again from the failed sig
   await expect
     .poll(() => document.querySelector('[data-integration-notice="google"]'))
     .not.toBeNull();
-  const accept3 = document
+  const acceptRecovered = document
     .querySelector('[data-integration-notice="google"]')
     ?.querySelector<HTMLButtonElement>("button");
-  if (!accept3) throw new Error("expected notice accept button after keepClient");
-  await userEvent.click(page.elementLocator(accept3));
-  await expect
-    .poll(() =>
-      document
-        .querySelector<HTMLElement>('[data-integration-row="google"]')
-        ?.getAttribute("data-integration-state"),
-    )
-    .toBe("ok");
+  if (!acceptRecovered) throw new Error("expected notice accept button after keepClient");
+  await userEvent.click(page.elementLocator(acceptRecovered));
+  await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
+  expect(googleRow()?.textContent).toContain(m.settingsIntegrationsSignedIn());
 });
