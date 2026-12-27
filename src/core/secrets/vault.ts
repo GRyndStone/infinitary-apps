@@ -122,6 +122,13 @@ export type VaultEntriesInspection =
   | { kind: "missing"; missing: readonly string[] }
   | { kind: "unreadable"; unreadable: readonly string[]; missing: readonly string[] };
 
+/** Single-file inspection keeping OS I/O errors distinct from malformed JSON or metadata MAC. */
+export type VaultFileInspection =
+  | { kind: "entry"; entry: VaultEntry }
+  | { kind: "missing" }
+  | { kind: "corrupt"; digest: string }
+  | { kind: "io-error" };
+
 /**
  * Sealed values on disk (docs/secrets.md, "The vault"). Each value is
  * AES-256-GCM under the root's value key, bound to its own metadata, and each
@@ -176,6 +183,28 @@ export class SecretVault {
     if (!validRef(ref)) return undefined;
     const stored = await this.read(this.path(ref));
     return stored ? metadata(stored) : undefined;
+  }
+
+  /**
+   * Inspects one vault value file without equating generic non-`ENOENT` OS read
+   * errors (`EACCES`, `EIO`) with file corruption: returns `corrupt` with the
+   * raw bytes' SHA-256 digest only when the file was read cleanly and failed
+   * JSON, schema, path, or metadata-MAC authentication.
+   */
+  async inspectFile(ref: string): Promise<VaultFileInspection> {
+    if (!validRef(ref)) return { kind: "io-error" };
+    const path = this.path(ref);
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(path);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? { kind: "missing" }
+        : { kind: "io-error" };
+    }
+    const stored = this.parseStored(bytes.toString("utf8"), path);
+    if (!stored) return { kind: "corrupt", digest: sha256(bytes) };
+    return { kind: "entry", entry: metadata(stored) };
   }
 
   /**

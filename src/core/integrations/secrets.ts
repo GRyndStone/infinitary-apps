@@ -26,20 +26,22 @@ export type HiddenSecretIdentity = {
  * Typed result of reading one hidden entry's identity under live custody:
  * - `entry`: custody is open and the hidden entry exists with exact `{ ref, version, revision }`.
  * - `absent`: custody is open and the vault entry is confirmed `ENOENT`.
- * - `corrupt`: custody is open and the vault file exists on disk with unparseable JSON/MAC.
- * - `unavailable`: custody is locked/uninitialized/unavailable (or entry is discoverable/unreadable
- *   for retirement), never mistaken for confirmed absence.
+ * - `corrupt`: custody is open and the vault file bytes were read cleanly on disk but failed
+ *   JSON, schema, or metadata-MAC authentication, tagged with the raw file's SHA-256 digest.
+ * - `unavailable`: custody is locked/uninitialized/unavailable, an OS read error occurred, or
+ *   the entry is discoverable, never mistaken for confirmed absence or file corruption.
  */
 export type HiddenEntryIdentityResult =
   | { kind: "entry"; identity: HiddenSecretIdentity }
   | { kind: "absent" }
-  | { kind: "corrupt" }
+  | { kind: "corrupt"; corruptDigest: string }
   | { kind: "unavailable" };
 
-/** Optional version/revision guard for `forgetHidden` so a delayed forget only deletes that exact record. */
+/** Optional version/revision or corrupt-file digest guard for `forgetHidden`. */
 export type ForgetHiddenExpected = {
   version?: number;
   revision?: string;
+  corruptDigest?: string;
 };
 
 export interface IntegrationKeys {
@@ -73,6 +75,7 @@ export interface IntegrationKeys {
     forProgram?: true;
     consumer?: SecretConsumer;
     inspectRef?: string;
+    avoidRef?: string;
   }): Promise<(HiddenSecretIdentity & { inspected?: HiddenEntryIdentityResult }) | undefined>;
   /**
    * Reads the current typed identity state of one hidden entry under live custody,

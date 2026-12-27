@@ -34,23 +34,30 @@ const GOOGLE_FILE = "google.json";
 const CLIENT_FILE = "google-client.json";
 const STAGED_CLEANUP_FILE = "google-staged-cleanup.json";
 
-/** Identity of one rejected staged Google client secret pending cleanup after unlock. */
+/** Identity of one rejected staged or retired Google secret pending cleanup after unlock. */
 export type StagedSecretEntry = {
   ref: string;
   version?: number;
   revision?: string;
+  corruptDigest?: string;
 };
 
 const stagedSecretEntrySchema = z.strictObject({
   ref: z.string().min(1).max(64),
   version: z.number().int().positive().optional(),
   revision: z.string().min(1).max(128).optional(),
+  corruptDigest: z.string().min(1).max(128).optional(),
 });
 
 const stagedCleanupSchema = z.array(stagedSecretEntrySchema);
 
 function sameStagedSecret(a: StagedSecretEntry, b: StagedSecretEntry): boolean {
-  return a.ref === b.ref && a.version === b.version && a.revision === b.revision;
+  return (
+    a.ref === b.ref &&
+    a.version === b.version &&
+    a.revision === b.revision &&
+    a.corruptDigest === b.corruptDigest
+  );
 }
 
 const recordSchema = z

@@ -185,6 +185,7 @@ export type RenewingClient = { own?: GoogleClientRecord };
 export type GoogleOtherSignIn = {
   account: string;
   key: string;
+  keyIdentity?: StagedSecretEntry;
   issued: GoogleIssued;
   own?: GoogleClientRecord;
 };
@@ -910,6 +911,11 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         const lookup = await options.keys.hiddenEntryIdentity?.(own.secret);
         if (lookup?.kind === "entry") {
           await shared.discardStagedSecret(lookup.identity);
+        } else if (lookup?.kind === "corrupt") {
+          await shared.discardStagedSecret({
+            ref: own.secret,
+            corruptDigest: lookup.corruptDigest,
+          });
         } else if (!lookup) {
           await shared.discardStagedSecret({ ref: own.secret });
         }
@@ -965,6 +971,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     const label = "Google client";
     const keepInput = {
       ...(inPlace && earlier ? { ref: earlier.secret } : {}),
+      ...(wantEarlierIdentity && earlier ? { avoidRef: earlier.secret } : {}),
       ...(wantEarlierIdentity && earlier && (!earlierLookup || earlierLookup.kind === "unavailable")
         ? { inspectRef: earlier.secret }
         : {}),
@@ -1037,6 +1044,11 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self)) {
       if (earlierLookup?.kind === "entry") {
         await shared.discardStagedSecret(earlierLookup.identity);
+      } else if (earlierLookup?.kind === "corrupt") {
+        await shared.discardStagedSecret({
+          ref: earlier.secret,
+          corruptDigest: earlierLookup.corruptDigest,
+        });
       } else if (!options.keys.hiddenEntryIdentity) {
         await options.keys.forgetHidden(earlier.secret);
       }
@@ -1100,11 +1112,25 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       ...(own ? { exchange: shared.exchangeAs(own) } : {}),
     });
     const earlier = store.read();
-    // A new sign-in keeps its key under a fresh reference, so the captain is asked again.
-    const key = await options.keys.keepHidden({
-      label: KEY_LABEL,
-      value: Buffer.from(issued.refreshToken, "utf8"),
-    });
+    // A new sign-in keeps its key under a fresh reference, capturing its exact identity
+    // so dismissal or stale-Add refusal across custody relock can still retire it on unlock.
+    const keyEntry = options.keys.keepHiddenEntry
+      ? await options.keys.keepHiddenEntry({
+          label: KEY_LABEL,
+          value: Buffer.from(issued.refreshToken, "utf8"),
+        })
+      : undefined;
+    const keyIdentity: StagedSecretEntry | undefined = keyEntry
+      ? { ref: keyEntry.ref, version: keyEntry.version, revision: keyEntry.revision }
+      : undefined;
+    const key = keyIdentity
+      ? keyIdentity.ref
+      : !options.keys.keepHiddenEntry
+        ? await options.keys.keepHidden({
+            label: KEY_LABEL,
+            value: Buffer.from(issued.refreshToken, "utf8"),
+          })
+        : undefined;
     /**
      * Whether a revoke of this grant would end a sign-in an account keeps;
      * before Gmail says whose it is, any account's on the same client.
@@ -1116,7 +1142,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     // forgetting it can end the earlier one's key too.
     const ended = async (account?: string): Promise<never> => {
       if (!earlier && !grantStands(account)) await shared.revoke(issued.accessToken);
-      if (key) await options.keys.forgetHidden(key);
+      if (key) await shared.discardStagedSecret(keyIdentity ?? { ref: key });
       throw new Error(m.integrationsSignInCancelled());
     };
     // A failure is final only once it takes the wait: then nothing ends the
@@ -1127,7 +1153,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     const forget = async (words: string): Promise<never> => {
       if (!settle()) return ended();
       if (!shared.grantKept(undefined, own?.id, self)) await shared.revoke(issued.accessToken);
-      if (key) await options.keys.forgetHidden(key);
+      if (key) await shared.discardStagedSecret(keyIdentity ?? { ref: key });
       // A failed sign-in leaves none, as a replaced key always did; nothing is renewed to revoke it.
       await forgetSignIn(earlier, undefined, false);
       options.changed();
@@ -1170,13 +1196,21 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       // Another account keeps this account's sign-in: it stays, and so does the grant it stands on.
       if (!settle()) return ended(account);
       if (!grantStands(account)) await shared.revoke(issued.accessToken);
-      await options.keys.forgetHidden(key);
+      await shared.discardStagedSecret(keyIdentity ?? { ref: key });
       throw new Error(decision.refuse);
     }
     if ("other" in decision) {
       // Held for the person's answer; this account's own sign-in stays as it was.
       if (!settle()) return ended(account);
-      return { other: { account, key, issued, ...(own ? { own } : {}) } };
+      return {
+        other: {
+          account,
+          key,
+          ...(keyIdentity ? { keyIdentity } : {}),
+          issued,
+          ...(own ? { own } : {}),
+        },
+      };
     }
     waits.clear();
     await letGo();

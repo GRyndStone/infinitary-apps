@@ -1382,6 +1382,30 @@ export class ProtectedSecrets implements SecretsBackend {
     });
   }
 
+  /**
+   * Removes a confirmed corrupt (malformed JSON or invalid metadata MAC) vault file
+   * strictly when live custody is open and the on-disk raw bytes still match
+   * `expectedCorruptDigest`. Never removes a valid entry, an I/O read failure, or
+   * a different corrupt file; answers `true` once that exact corrupt file is gone.
+   */
+  async forgetCorruptSecret(ref: string, expectedCorruptDigest: string): Promise<boolean> {
+    return this.change(async () => {
+      if (!(await this.custodyCurrent()) || !this.ready) return false;
+      const inspected = await this.ready.vault.inspectFile(ref);
+      if (inspected.kind === "io-error") return false;
+      if (inspected.kind === "missing" || inspected.kind === "entry") return true;
+      if (inspected.digest !== expectedCorruptDigest) return true;
+      this.materialEpoch += 1;
+      this.endReadAccess();
+      this.taskUses.end({ ref });
+      return this.secretWrites.write(ref, async () => {
+        await this.saveTaskUses();
+        await this.ready?.vault.remove(ref);
+        return true;
+      });
+    });
+  }
+
   backupRecovery(
     write: ((files: RecoveryFiles) => Promise<RecoverySave>) | RecoveryWindow,
   ): Promise<RecoveryBackup> {
@@ -1661,44 +1685,37 @@ export class ProtectedSecrets implements SecretsBackend {
 
   /**
    * Typed state of a single hidden entry under live open custody, distinguishing
-   * locked/unavailable custody or discoverable captain entries from confirmed
-   * `ENOENT` absence or unparseable JSON/MAC corruption.
+   * locked/unavailable custody, OS read errors, or discoverable captain entries from
+   * confirmed `ENOENT` absence or malformed JSON/metadata-MAC corruption.
    */
   async hiddenEntryIdentity(
     ref: string,
   ): Promise<
     | { kind: "entry"; identity: { ref: string; version: number; revision: string } }
     | { kind: "absent" }
-    | { kind: "corrupt" }
+    | { kind: "corrupt"; corruptDigest: string }
     | { kind: "unavailable" }
   > {
     if (this.recovering || this.retired || !this.ready) return { kind: "unavailable" };
     const liveBefore = await this.status().catch(() => "unavailable" as const);
     if (liveBefore !== "available") return { kind: "unavailable" };
-    const vault = this.ready.vault;
-    const current = await vault.entry(ref);
+    const inspected = await this.ready.vault.inspectFile(ref);
     const liveAfter = await this.status().catch(() => "unavailable" as const);
     if (liveAfter !== "available") return { kind: "unavailable" };
-    if (current) {
-      if (current.discoverable) return { kind: "unavailable" };
+    if (inspected.kind === "entry") {
+      if (inspected.entry.discoverable) return { kind: "unavailable" };
       return {
         kind: "entry",
-        identity: { ref: current.ref, version: current.version, revision: current.revision },
+        identity: {
+          ref: inspected.entry.ref,
+          version: inspected.entry.version,
+          revision: inspected.entry.revision,
+        },
       };
     }
-    const inspected = await vault.inspectEntries([ref]);
-    const liveAfterInspect = await this.status().catch(() => "unavailable" as const);
-    if (liveAfterInspect !== "available") return { kind: "unavailable" };
     if (inspected.kind === "missing") return { kind: "absent" };
-    if (inspected.kind === "unreadable") return { kind: "corrupt" };
-    const after = await vault.entry(ref);
-    const liveFinal = await this.status().catch(() => "unavailable" as const);
-    if (liveFinal !== "available") return { kind: "unavailable" };
-    if (after && !after.discoverable) {
-      return {
-        kind: "entry",
-        identity: { ref: after.ref, version: after.version, revision: after.revision },
-      };
+    if (inspected.kind === "corrupt") {
+      return { kind: "corrupt", corruptDigest: inspected.digest };
     }
     return { kind: "unavailable" };
   }
