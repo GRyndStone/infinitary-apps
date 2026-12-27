@@ -1,10 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
-import { lstat, mkdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { STANDBY_FILES_PER_ORDER, type StandbyChange } from "@shared/standby";
+import {
+  STANDBY_FILES_PER_ORDER,
+  STANDBY_PIECE_ORDER,
+  type StandbyChange,
+  standbyOrders,
+} from "@shared/standby";
 import { DATABASE_SIDECARS, hashFile } from "../homeMove/record";
-import type { Known } from "./known";
+import { privateCopyApart } from "../storage/privateCopyApart";
+import type { Endings, Known } from "./known";
 import { copyPinned, pinRead } from "./pinnedCopy";
 
 /**
@@ -193,25 +199,33 @@ export function looksLikeDatabase(abs: string): boolean {
 }
 
 /**
- * Tracks what a follower already holds, indexed by parent directory so leaf
- * deletions are O(1) and directory deletions visit only their own descendants
- * rather than scanning the entire follower cache on every `gone` entry.
+ * Tracks path-keyed state indexed by parent directory so leaf deletions are
+ * O(1) and directory deletions visit only their own descendants rather than
+ * scanning the entire map on every `gone` entry.
  */
-export class SentIndex {
-  private readonly files = new Map<string, Known>();
+export class PathIndex<T> {
+  private readonly files = new Map<string, T>();
   private readonly children = new Map<string, Set<string>>();
 
   get size(): number {
     return this.files.size;
   }
 
-  get(path: string): Known | undefined {
+  has(path: string): boolean {
+    return this.files.has(path);
+  }
+
+  get(path: string): T | undefined {
     return this.files.get(path);
   }
 
-  set(path: string, known: Known): void {
+  keys(): IterableIterator<string> {
+    return this.files.keys();
+  }
+
+  set(path: string, value: T): void {
     const had = this.files.has(path);
-    this.files.set(path, known);
+    this.files.set(path, value);
     if (had) return;
     let child = path;
     for (let slash = child.lastIndexOf("/"); slash > 0; slash = child.lastIndexOf("/")) {
@@ -227,7 +241,9 @@ export class SentIndex {
     }
   }
 
-  deleteSubtree(path: string): void {
+  /** Removes `path` and every descendant under `path`, returning how many entries were visited. */
+  deleteSubtree(path: string): number {
+    let visited = 1;
     const existed = this.files.delete(path);
     const direct = this.children.get(path);
     if (direct) {
@@ -236,6 +252,7 @@ export class SentIndex {
       while (stack.length > 0) {
         const current = stack.pop();
         if (!current) continue;
+        visited += 1;
         this.files.delete(current);
         const nested = this.children.get(current);
         if (nested) {
@@ -244,7 +261,7 @@ export class SentIndex {
         }
       }
     }
-    if (!existed && !direct) return;
+    if (!existed && !direct) return visited;
     let child = path;
     for (let slash = child.lastIndexOf("/"); slash > 0; slash = child.lastIndexOf("/")) {
       const parent = child.slice(0, slash);
@@ -255,13 +272,34 @@ export class SentIndex {
       this.children.delete(parent);
       child = parent;
     }
+    return visited;
+  }
+
+  /** Collects every stored key at or under `path` into `out`, returning visited entries. */
+  collectSubtreeKeys(path: string, out: Set<string>): number {
+    let visited = 1;
+    if (this.files.has(path)) out.add(path);
+    const direct = this.children.get(path);
+    if (!direct) return visited;
+    const stack = [...direct];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (!current) continue;
+      visited += 1;
+      if (this.files.has(current)) out.add(current);
+      const nested = this.children.get(current);
+      if (nested) for (const item of nested) stack.push(item);
+    }
+    return visited;
   }
 
   clear(): void {
     this.files.clear();
     this.children.clear();
   }
+}
 
+export class SentIndex extends PathIndex<Known> {
   static fromMap(entries: ReadonlyMap<string, Known>): SentIndex {
     const index = new SentIndex();
     for (const [path, known] of entries) index.set(path, known);
@@ -269,62 +307,118 @@ export class SentIndex {
   }
 }
 
+type BatchOp =
+  | { kind: "set"; path: string; known: Known }
+  | { kind: "gone"; path: string }
+  | { kind: "refused"; path: string; reason: string };
+
 /**
- * Tracks in-order updates during one `sendBatch` so lookups are O(path depth)
- * instead of scanning every earlier change in the batch.
+ * Tracks in-order successes, deletions, and snapshot refusals during one
+ * `sendBatch` so lookups are O(path depth), bulk deletions stay subtree-bounded
+ * for both cached snapshots and refused paths, and observed ordering (such as
+ * parent `gone` followed by child `refused`) is preserved.
  */
 export class BatchSent {
   private step = 0;
-  private readonly latest = new Map<string, { step: number; value: Known | null }>();
-  private readonly order: { path: string; value: Known | null }[] = [];
+  private readonly latest = new Map<string, { step: number; op: BatchOp }>();
+  private readonly order: BatchOp[] = [];
+  private refusedCount = 0;
+
+  get hasRefusals(): boolean {
+    return this.refusedCount > 0;
+  }
 
   markSet(path: string, known: Known): void {
     this.step += 1;
-    this.latest.set(path, { step: this.step, value: known });
-    this.order.push({ path, value: known });
+    const op: BatchOp = { kind: "set", path, known };
+    this.latest.set(path, { step: this.step, op });
+    this.order.push(op);
   }
 
   markGone(path: string): void {
     this.step += 1;
-    this.latest.set(path, { step: this.step, value: null });
-    this.order.push({ path, value: null });
+    const op: BatchOp = { kind: "gone", path };
+    this.latest.set(path, { step: this.step, op });
+    this.order.push(op);
   }
 
-  known(sent: SentIndex, path: string): Known | undefined {
+  markRefused(path: string, reason: string): void {
+    this.step += 1;
+    this.refusedCount += 1;
+    const op: BatchOp = { kind: "refused", path, reason };
+    this.latest.set(path, { step: this.step, op });
+    this.order.push(op);
+  }
+
+  known(sent: PathIndex<Known>, path: string): Known | undefined {
     let bestStep = 0;
-    let bestValue: Known | null | undefined;
+    let bestKnown: Known | undefined;
     const exact = this.latest.get(path);
-    if (exact) {
+    if (exact && exact.op.kind !== "refused") {
       bestStep = exact.step;
-      bestValue = exact.value;
+      bestKnown = exact.op.kind === "set" ? exact.op.known : undefined;
     }
     for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
       const ancestor = this.latest.get(path.slice(0, slash));
-      if (ancestor && ancestor.value === null && ancestor.step > bestStep) {
+      if (ancestor && ancestor.op.kind === "gone" && ancestor.step > bestStep) {
         bestStep = ancestor.step;
-        bestValue = null;
+        bestKnown = undefined;
       }
     }
-    if (bestStep > 0) return bestValue ?? undefined;
+    if (bestStep > 0) return bestKnown;
     return sent.get(path);
   }
 
-  applyTo(sent: SentIndex, refused?: Map<string, string>): void {
-    for (const { path, value } of this.order) {
-      if (value) {
-        sent.set(path, value);
-        refused?.delete(path);
+  /**
+   * Records refusals still active at the end of this batch before sending
+   * `APPLY` so a lost answer preserves them across reconnect without
+   * prematurely discarding earlier refusals.
+   */
+  recordRefusals(refused: PathIndex<string>): void {
+    const net = new PathIndex<string>();
+    for (const op of this.order) {
+      if (op.kind === "refused") net.set(op.path, op.reason);
+      else net.deleteSubtree(op.path);
+    }
+    for (const path of net.keys()) {
+      const reason = net.get(path);
+      if (reason !== undefined) refused.set(path, reason);
+    }
+  }
+
+  /** Whether `existingRefused` will still be non-empty after `applyTo` runs, in O(|batch| + |matched|). */
+  hasRemainingRefused(existingRefused: PathIndex<string>): boolean {
+    const net = new PathIndex<string>();
+    const cleared = new Set<string>();
+    for (const op of this.order) {
+      if (op.kind === "refused") {
+        net.set(op.path, op.reason);
       } else {
-        sent.deleteSubtree(path);
-        if (refused) {
-          refused.delete(path);
-          const prefix = `${path}/`;
-          for (const key of [...refused.keys()]) {
-            if (key.startsWith(prefix)) refused.delete(key);
-          }
-        }
+        net.deleteSubtree(op.path);
+        if (existingRefused.size > 0) existingRefused.collectSubtreeKeys(op.path, cleared);
       }
     }
+    return net.size > 0 || cleared.size < existingRefused.size;
+  }
+
+  applyTo(
+    sent: PathIndex<Known>,
+    refused?: PathIndex<string>,
+  ): { sentVisited: number; refusedVisited: number } {
+    let sentVisited = 0;
+    let refusedVisited = 0;
+    for (const op of this.order) {
+      if (op.kind === "set") {
+        sent.set(op.path, op.known);
+        if (refused) refusedVisited += refused.deleteSubtree(op.path);
+      } else if (op.kind === "gone") {
+        sentVisited += sent.deleteSubtree(op.path);
+        if (refused) refusedVisited += refused.deleteSubtree(op.path);
+      } else if (refused) {
+        refused.set(op.path, op.reason);
+      }
+    }
+    return { sentVisited, refusedVisited };
   }
 }
 
@@ -464,4 +558,121 @@ export function buildDatabaseChange(options: {
     await sendFileBlob(backup.copy, backup.sha256, backup.size);
     return { kind: "file", ...base, sha256: backup.sha256, size: backup.size } as StandbyChange;
   });
+}
+
+/** Sends a Buffer blob in `pieceBytes` slices over `STANDBY_PIECE_ORDER`, returning its SHA-256. */
+export async function sendBlobPieces(
+  ask: (channel: string, args: unknown) => Promise<unknown>,
+  data: Buffer,
+  pieceBytes: number,
+): Promise<string> {
+  const sha256 = createHash("sha256").update(data).digest("hex");
+  let offset = 0;
+  do {
+    const piece = data.subarray(offset, offset + pieceBytes);
+    const answer = standbyOrders[STANDBY_PIECE_ORDER].response.parse(
+      await ask(STANDBY_PIECE_ORDER, [
+        { sha256, size: data.length, offset, data: piece.toString("base64") },
+      ]),
+    );
+    offset += piece.length;
+    if (answer.complete) break;
+  } while (offset < data.length);
+  return sha256;
+}
+
+/** Streams a file on disk in `pieceBytes` slices over `STANDBY_PIECE_ORDER`. */
+export async function sendFileBlobPieces(
+  ask: (channel: string, args: unknown) => Promise<unknown>,
+  abs: string,
+  sha256: string,
+  size: number,
+  pieceBytes: number,
+): Promise<void> {
+  const handle = await open(abs, "r");
+  try {
+    let offset = 0;
+    do {
+      const buffer = Buffer.alloc(Math.min(pieceBytes, size - offset));
+      const { bytesRead } = buffer.length
+        ? await handle.read(buffer, 0, buffer.length, offset)
+        : { bytesRead: 0 };
+      const answer = standbyOrders[STANDBY_PIECE_ORDER].response.parse(
+        await ask(STANDBY_PIECE_ORDER, [
+          { sha256, size, offset, data: buffer.subarray(0, bytesRead).toString("base64") },
+        ]),
+      );
+      offset += bytesRead;
+      if (answer.complete || bytesRead === 0) break;
+    } while (offset < size);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Reads or stages a plain (non-database) record file for incremental apply,
+ * confirming source absence via `isConfirmedAbsent` before emitting `gone` so
+ * staging-destination errors raise `SnapshotRefused` instead.
+ */
+export async function buildPlainFileChange(options: {
+  abs: string;
+  size: number;
+  base: { seq: number; at: number; path: string };
+  before: Known | undefined;
+  sentNow: BatchSent;
+  endings: Endings;
+  stagingDir: string;
+  pieceBytes: number;
+  inlineChange: (data: Buffer, sha256: string) => Promise<StandbyChange>;
+  sendFileBlob: (copy: string, sha256: string, size: number) => Promise<void>;
+}): Promise<StandbyChange | null> {
+  const {
+    abs,
+    size,
+    base,
+    before,
+    sentNow,
+    endings,
+    stagingDir,
+    pieceBytes,
+    inlineChange,
+    sendFileBlob,
+  } = options;
+  if (size <= pieceBytes / 2) {
+    let data: Buffer;
+    try {
+      data = await readFile(abs);
+    } catch (error) {
+      if (await isConfirmedAbsent(abs)) {
+        sentNow.markGone(base.path);
+        return { kind: "gone", ...base };
+      }
+      throw new SnapshotRefused(base.path, error instanceof Error ? error.message : String(error));
+    }
+    const known = endings.of(data);
+    sentNow.markSet(base.path, known);
+    if (before?.sha256 === known.sha256) return null;
+    return inlineChange(data, known.sha256);
+  }
+  const own = join(stagingDir, "now", randomUUID());
+  try {
+    try {
+      await mkdir(dirname(own), { recursive: true, mode: 0o700 });
+      await privateCopyApart(abs, own);
+    } catch (error) {
+      if (await isConfirmedAbsent(abs)) {
+        sentNow.markGone(base.path);
+        return { kind: "gone", ...base };
+      }
+      throw new SnapshotRefused(base.path, error instanceof Error ? error.message : String(error));
+    }
+    const known = await endings.ofFile(own);
+    sentNow.markSet(base.path, known);
+    if (before?.sha256 === known.sha256) return null;
+    await sendFileBlob(own, known.sha256, known.size);
+    return { kind: "file", ...base, sha256: known.sha256, size: known.size };
+  } finally {
+    await rm(own, { force: true }).catch(() => {});
+  }
 }

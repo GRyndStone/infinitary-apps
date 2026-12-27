@@ -20,11 +20,14 @@ import {
   type StandbyOrderChannel,
   type StandbyView,
 } from "@shared/standby";
+import { COPY_WHERE_ORDER, copyOrders } from "@shared/standbyPeers";
 import { PLACED_COPY_CHUNK_BYTES } from "@shared/work";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { encodeClaudeProjectDir } from "../claude/claudeTranscript";
 import { DeviceOutOfReachError } from "../connection/connection";
+import { createKeyIdentity } from "../devices/identity";
 import { listRecordInTurns } from "../homeMove/record";
 import {
   BatchSent,
@@ -33,11 +36,14 @@ import {
   isConfirmedAbsent,
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
+  PathIndex,
   SentIndex,
   SharedDatabaseBackups,
 } from "./databaseChanges";
-import { readStandbyState, STANDBY_COPY, StandbyKeeper } from "./keeper";
+import { readStandbyState, readStandbyTransportState, STANDBY_COPY, StandbyKeeper } from "./keeper";
+import { StandbyPeers } from "./peers";
 import { StandbyStream, type StandbyStreamHost } from "./stream";
+import { readTakeOverAnswer, TakeOverHere, writeTakeOverAsk } from "./takeOver";
 
 /**
  * Non-pages SQLite databases in the standby stream (such as Antigravity's
@@ -134,7 +140,18 @@ function createStream(
   home: Home,
   computers: Computer[],
   overrides: Partial<
-    Pick<StandbyStreamHost, "dbDebounceMs" | "dbMaxWaitMs" | "watchApart" | "backupDatabase">
+    Pick<
+      StandbyStreamHost,
+      | "claudeDir"
+      | "dbDebounceMs"
+      | "dbMaxWaitMs"
+      | "watchApart"
+      | "backupDatabase"
+      | "speaksSealedProgress"
+      | "speaksTakeOver"
+      | "homeFacts"
+      | "nameOf"
+    >
   > = {},
 ) {
   const listeners = new Set<(deviceId: string) => void>();
@@ -143,12 +160,15 @@ function createStream(
   const stagingDir = join(scratchDir("infinitary-standby-db-staging-"), "standby-stream");
   const stream = new StandbyStream({
     userData: home.userData,
-    claudeDir: null,
+    claudeDir: overrides.claudeDir ?? null,
     stagingDir,
     watchApart: false,
     dbDebounceMs: overrides.dbDebounceMs ?? OTHER_DB_DEBOUNCE_MS,
     dbMaxWaitMs: overrides.dbMaxWaitMs ?? OTHER_DB_MAX_WAIT_MS,
     ...(overrides.backupDatabase ? { backupDatabase: overrides.backupDatabase } : {}),
+    ...(overrides.speaksTakeOver ? { speaksTakeOver: overrides.speaksTakeOver } : {}),
+    ...(overrides.homeFacts ? { homeFacts: overrides.homeFacts } : {}),
+    ...(overrides.nameOf ? { nameOf: overrides.nameOf } : {}),
     pagesDatabases: () => [
       { path: "firstmate.db", connection: () => home.db },
       { path: "knowledge/knowledge.db", connection: () => home.knowledge },
@@ -172,6 +192,7 @@ function createStream(
     inReach: (deviceId) => computers.find((each) => each.id === deviceId)?.reach ?? false,
     speaksCopy: (deviceId) => computers.find((each) => each.id === deviceId)?.reach ?? false,
     speaksPacks: () => true,
+    speaksSealedProgress: overrides.speaksSealedProgress ?? (() => true),
     onReach: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -711,6 +732,7 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     firstRun.stream.flush();
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(applyChangesOf(follower, markStagingFail).some((c) => c.kind === "gone")).toBe(false);
+    expect(readStandbyState(follower.workDir)).toEqual(beforeState);
     expect(readFileSync(copyBigPath).equals(bigPayload)).toBe(true);
     rmSync(nowStaging, { force: true });
     firstRun.reach(follower.id, true);
@@ -858,38 +880,525 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     ]);
   });
 
-  it("SentIndex invalidates large folders and thousands of leaf deletions in bounded time and handles same-batch recreation", () => {
+  it("PathIndex bounds bulk deletions across both SentIndex and refused paths, preserving unaffected refusals and later child refusals", () => {
     const index = new SentIndex();
+    const refused = new PathIndex<string>();
     const known = (tag: string) => ({ size: tag.length, sha256: tag });
     for (let dir = 0; dir < 200; dir += 1) {
       for (let file = 0; file < 100; file += 1) {
         index.set(`crewmates/t${dir}/f${file}.txt`, known(`h-${dir}-${file}`));
       }
     }
+    // 5,000 unrelated refused paths + 100 refused paths under deleted folder crewmates/t0.
+    for (let dir = 0; dir < 50; dir += 1) {
+      for (let file = 0; file < 100; file += 1) {
+        refused.set(`crewmates/r${dir}/f${file}.db`, "ENOSPC");
+      }
+    }
+    for (let file = 0; file < 100; file += 1) {
+      refused.set(`crewmates/t0/f${file}.txt`, "EACCES");
+    }
     expect(index.size).toBe(20_000);
+    expect(refused.size).toBe(5_100);
 
     const started = performance.now();
     const batch = new BatchSent();
-    // 2,000 leaf deletions across kept folders.
+    // 2,000 unrelated leaf deletions across kept folders.
     for (let dir = 1; dir <= 20; dir += 1) {
       for (let file = 0; file < 100; file += 1) {
         batch.markGone(`crewmates/t${dir}/f${file}.txt`);
       }
     }
-    // Whole 100-file folder deletion followed by same-batch recreation of one file inside it.
+    // Whole 100-file folder deletion followed by same-batch recreation and a later child refusal.
     batch.markGone("crewmates/t0");
     expect(batch.known(index, "crewmates/t0/f42.txt")).toBeUndefined();
     batch.markSet("crewmates/t0/f42.txt", known("h-0-42"));
+    batch.markRefused("crewmates/t0/f99.txt", "SQLITE_BUSY");
     expect(batch.known(index, "crewmates/t0/f42.txt")).toEqual(known("h-0-42"));
     expect(batch.known(index, "crewmates/t0/f43.txt")).toBeUndefined();
+    expect(batch.hasRemainingRefused(refused)).toBe(true);
 
-    batch.applyTo(index);
+    const { sentVisited, refusedVisited } = batch.applyTo(index, refused);
     const elapsedMs = performance.now() - started;
     expect(elapsedMs).toBeLessThan(500);
+    // Bounded by O(|deletions| + |matched subtree|), never O(|deletions| * |refused|).
+    expect(sentVisited).toBeLessThan(2_500);
+    expect(refusedVisited).toBeLessThan(2_500);
     expect(index.size).toBe(20_000 - 2_000 - 100 + 1);
     expect(index.get("crewmates/t0/f42.txt")).toEqual(known("h-0-42"));
     expect(index.get("crewmates/t0/f43.txt")).toBeUndefined();
     expect(index.get("crewmates/t199/f99.txt")).toEqual(known("h-199-99"));
+    // Unaffected refusals stay intact; old crewmates/t0/* refusals cleared while later f99 survived.
+    expect(refused.size).toBe(5_001);
+    expect(refused.get("crewmates/t0/f99.txt")).toBe("SQLITE_BUSY");
+    expect(refused.get("crewmates/t0/f43.txt")).toBeUndefined();
+    expect(refused.get("crewmates/r49/f99.db")).toBe("ENOSPC");
+  });
+
+  it("keeps sealed failover progress behind refused files during two-follower offline takeover and holds older keepers back", async () => {
+    const home = createHome();
+    let refuseAgy = false;
+    const one = createComputer("one");
+    const two = createComputer("two");
+    const { stream, reach, synced } = createStream(home, [one, two], {
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+      speaksTakeOver: () => true,
+      nameOf: (deviceId) => (deviceId === "one" ? "Mac mini" : "Mac Studio"),
+      homeFacts: async () => ({
+        name: "MacBook Pro",
+        from: { userData: home.userData, homeDir: "/Users/captain" },
+        projects: [],
+        signIns: { providers: [], forges: [] },
+        homeNumber: 1,
+      }),
+      backupDatabase: async (abs, dest) => {
+        if (refuseAgy && abs === home.agyDbPath) {
+          return { kind: "refused", transient: false, error: "ENOSPC: no space left on device" };
+        }
+        return backupDatabaseTo(abs, dest);
+      },
+    });
+    stream.start();
+    stream.name(one.id, true);
+    stream.name(two.id, true);
+    await Promise.all([synced(one.id), synced(two.id)]);
+    await vi.waitFor(
+      () => {
+        expect(existsSync(join(one.workDir, "standby", "home.json"))).toBe(true);
+        expect(existsSync(join(two.workDir, "standby", "home.json"))).toBe(true);
+      },
+      { timeout: 3_000, interval: 20 },
+    );
+    const sealedBefore = readStandbyState(two.workDir);
+
+    // Follower one receives the newer conversation turn and seals; then it goes offline.
+    reach(two.id, false);
+    home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "saved-on-one");
+    utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+    await stream.rescan();
+    stream.flush();
+    await synced(one.id);
+    expect(readCopyTurns(one)).toEqual([
+      { id: 1, body: "initial" },
+      { id: 2, body: "saved-on-one" },
+    ]);
+    const oneSealed = readStandbyState(one.workDir);
+    expect(oneSealed.seq).toBeGreaterThan(sealedBefore.seq);
+    reach(one.id, false);
+
+    // Follower two reconnects while c1.db refuses snapshot, then receives newer firstmate.db pages.
+    refuseAgy = true;
+    reach(two.id, true);
+    home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(1, "page-on-two");
+    home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(2, "page-two-on-two");
+    stream.flush();
+
+    const copyTwoMain = join(two.workDir, "standby", STANDBY_COPY, "firstmate.db");
+    await vi.waitFor(
+      () => {
+        const db = new Database(copyTwoMain, { readonly: true });
+        try {
+          expect(db.prepare("SELECT id FROM items ORDER BY id").all()).toEqual([
+            { id: 1 },
+            { id: 2 },
+          ]);
+        } finally {
+          db.close();
+        }
+      },
+      { timeout: 3_000, interval: 20 },
+    );
+
+    // Transport progressed past oneSealed.seq, but sealed failover state stayed at sealedBefore.seq.
+    const twoSealed = readStandbyState(two.workDir);
+    const twoTransport = readStandbyTransportState(two.workDir);
+    expect(twoSealed).toEqual(sealedBefore);
+    expect(twoSealed.seq).toBeLessThan(oneSealed.seq);
+    expect(twoTransport.appliedSeq).toBeGreaterThan(oneSealed.seq);
+    stream.dispose();
+
+    // Verify offline failover selection through real StandbyPeers + TakeOverHere.
+    const keyOne = createKeyIdentity("Mac mini");
+    const keyTwo = createKeyIdentity("Mac Studio");
+    const peersOne = new StandbyPeers({
+      workDir: one.workDir,
+      own: { deviceId: "one", key: keyOne.key, cert: keyOne.cert },
+      hosts: () => [],
+      port: 0,
+      homeNumber: () => 1,
+      log: () => {},
+    });
+    const peersTwo = new StandbyPeers({
+      workDir: two.workDir,
+      own: { deviceId: "two", key: keyTwo.key, cert: keyTwo.cert },
+      hosts: () => [],
+      port: 0,
+      homeNumber: () => 1,
+      log: () => {},
+    });
+    closers.push(() => {
+      peersOne.stop();
+      peersTwo.stop();
+    });
+
+    const whereTwo = copyOrders[COPY_WHERE_ORDER].response.parse(
+      await peersTwo.answerCopy(COPY_WHERE_ORDER, []),
+    );
+    expect(whereTwo.seq).toBe(sealedBefore.seq);
+
+    const runTakeOver = async (
+      target: Computer,
+      targetName: string,
+      peer?: { id: string; name: string; peers: StandbyPeers },
+    ) => {
+      const filesDir = scratchDir(`infinitary-standby-to-${target.id}-`);
+      const askId = `00000000-0000-4000-8000-${String(Date.now()).slice(-12).padStart(12, "0")}`;
+      const here = new TakeOverHere({
+        workDir: target.workDir,
+        own: async () => ({ deviceId: target.id, name: targetName }),
+        homeNumber: () => 1,
+        inReach: () => false,
+        firstMateHere: async () => false,
+        filesOf: (move) => join(filesDir, move, "files"),
+        arrive: async () => ({ addresses: ["127.0.0.1:7443"] }),
+        started: () => {},
+        ...(peer
+          ? {
+              copies: {
+                inReach: () => [{ deviceId: peer.id, name: peer.name, gathers: true }],
+                ask: async (_deviceId, channel, args) =>
+                  JSON.parse(
+                    JSON.stringify(
+                      await peer.peers.answerCopy(channel, JSON.parse(JSON.stringify(args))),
+                    ),
+                  ),
+              },
+            }
+          : {}),
+        log: () => {},
+      });
+      closers.push(() => here.dispose());
+      writeTakeOverAsk(target.workDir, { version: 1, id: askId, at: Date.now() });
+      here.start();
+      await vi.waitFor(
+        () => {
+          const answer = readTakeOverAnswer(target.workDir);
+          expect(answer?.id).toBe(askId);
+          expect(answer?.state).toBe("started");
+        },
+        { timeout: 4_000, interval: 20 },
+      );
+      here.dispose();
+      const laid = join(filesDir, askId, "files");
+      const db = new Database(join(laid, ...AGY_REL.split("/")), { readonly: true });
+      try {
+        return db.prepare("SELECT id, body FROM turns ORDER BY id").all();
+      } finally {
+        db.close();
+      }
+    };
+
+    // 1. Follower one taking over with follower two in reach keeps one's newer conversation.
+    expect(
+      await runTakeOver(one, "Mac mini", { id: "two", name: "Mac Studio", peers: peersTwo }),
+    ).toEqual([
+      { id: 1, body: "initial" },
+      { id: 2, body: "saved-on-one" },
+    ]);
+    // 2. Follower two taking over with follower one in reach imports one's newer sealed copy.
+    expect(
+      await runTakeOver(two, "Mac Studio", { id: "one", name: "Mac mini", peers: peersOne }),
+    ).toEqual([
+      { id: 1, body: "initial" },
+      { id: 2, body: "saved-on-one" },
+    ]);
+    // 3. Follower two taking over alone retains a usable sealed candidate with its last valid conversation.
+    expect(await runTakeOver(two, "Mac Studio")).toEqual([{ id: 1, body: "initial" }]);
+
+    // 4. An older keeper (`speaksSealedProgress: false`) never advances state.seq past a refused file.
+    let refuseOlder = false;
+    const older = createComputer("older");
+    const olderRun = createStream(home, [older], {
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+      speaksSealedProgress: () => false,
+      backupDatabase: async (abs, dest) => {
+        if (refuseOlder && abs === home.agyDbPath) {
+          return { kind: "refused", transient: false, error: "ENOSPC" };
+        }
+        return backupDatabaseTo(abs, dest);
+      },
+    });
+    olderRun.stream.start();
+    olderRun.stream.name(older.id, true);
+    await olderRun.synced(older.id);
+    const olderSealed = readStandbyState(older.workDir);
+    refuseOlder = true;
+    home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(3, "older-refused");
+    utimesSync(home.agyDbPath, new Date(Date.now() + 10_000), new Date(Date.now() + 10_000));
+    await olderRun.stream.rescan();
+    olderRun.stream.flush();
+    home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(3, "after-older-refusal");
+    olderRun.stream.flush();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(readStandbyState(older.workDir)).toEqual(olderSealed);
+  });
+
+  it("refuses full copy when Claude projects ancestor is unreadable, preserving seeded Claude transcript", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const home = createHome();
+    const claudeDir = scratchDir("infinitary-standby-claude-");
+    const projectsDir = join(claudeDir, "projects");
+    const encodedDir = join(projectsDir, encodeClaudeProjectDir(join(home.userData, "firstmate")));
+    mkdirSync(encodedDir, { recursive: true });
+    const transcriptRel = "claude/1/session-1.jsonl";
+    writeFileSync(join(encodedDir, "session-1.jsonl"), '{"turn":"kept-claude-history"}\n');
+
+    const follower = createComputer("mini");
+    const first = createStream(home, [follower], {
+      claudeDir,
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+    });
+    first.stream.start();
+    first.stream.name(follower.id, true);
+    await first.synced(follower.id);
+    const copyTranscript = join(
+      follower.workDir,
+      "standby",
+      STANDBY_COPY,
+      ...transcriptRel.split("/"),
+    );
+    expect(readFileSync(copyTranscript, "utf8")).toBe('{"turn":"kept-claude-history"}\n');
+    const stateBefore = readStandbyState(follower.workDir);
+    first.stream.dispose();
+
+    chmodSync(projectsDir, 0o000);
+    try {
+      await expect(
+        listRecordInTurns(home.userData, claudeDir, { kinds: false, strict: true }),
+      ).rejects.toThrow();
+
+      const mark = follower.orders.length;
+      const second = createStream(home, [follower], {
+        claudeDir,
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+      });
+      second.stream.start();
+      second.stream.name(follower.id, true);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(
+        follower.orders.slice(mark).filter((order) => order.channel === STANDBY_FULL_ORDER),
+      ).toEqual([]);
+      expect(readStandbyState(follower.workDir)).toEqual(stateBefore);
+      expect(readFileSync(copyTranscript, "utf8")).toBe('{"turn":"kept-claude-history"}\n');
+
+      chmodSync(projectsDir, 0o700);
+      second.reach(follower.id, true);
+      await second.synced(follower.id);
+      expect(readFileSync(copyTranscript, "utf8")).toBe('{"turn":"kept-claude-history"}\n');
+    } finally {
+      chmodSync(projectsDir, 0o700);
+    }
+  });
+
+  it("resolves a refused file replaced by a directory without spinning the main thread so later pages arrive", async () => {
+    const home = createHome();
+    let refuseAgy = false;
+    const follower = createComputer("mini");
+    const { stream, reach, synced } = createStream(home, [follower], {
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+      backupDatabase: async (abs, dest) => {
+        if (refuseAgy && abs === home.agyDbPath) {
+          return { kind: "refused", transient: false, error: "ENOSPC" };
+        }
+        return backupDatabaseTo(abs, dest);
+      },
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await synced(follower.id);
+
+    refuseAgy = true;
+    home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "will-become-dir");
+    utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+    await stream.rescan();
+    stream.flush();
+    await vi.waitFor(
+      () => {
+        expect(stream.view(follower.id)?.state).toBe("catching-up");
+      },
+      { timeout: 3_000, interval: 20 },
+    );
+
+    // Replace the refused file with a directory holding a child file.
+    home.agyDb.close();
+    rmSync(home.agyDbPath, { force: true });
+    rmSync(`${home.agyDbPath}-wal`, { force: true });
+    rmSync(`${home.agyDbPath}-shm`, { force: true });
+    mkdirSync(home.agyDbPath, { recursive: true });
+    writeFileSync(join(home.agyDbPath, "inside.txt"), "reborn-as-folder\n");
+
+    // Wake the retry and commit a later pages update: the loop must resolve cleanly with no spin.
+    reach(follower.id, true);
+    home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(99, "pages-after-dir-swap");
+    stream.flush();
+    await stream.settled();
+
+    const copyMain = join(follower.workDir, "standby", STANDBY_COPY, "firstmate.db");
+    const db = new Database(copyMain, { readonly: true });
+    try {
+      expect(db.prepare("SELECT id, text FROM items ORDER BY id").all()).toEqual([
+        { id: 99, text: "pages-after-dir-swap" },
+      ]);
+    } finally {
+      db.close();
+    }
+    const copyInside = join(
+      follower.workDir,
+      "standby",
+      STANDBY_COPY,
+      ...AGY_REL.split("/"),
+      "inside.txt",
+    );
+    await vi.waitFor(
+      () => {
+        expect(existsSync(copyInside)).toBe(true);
+        expect(readFileSync(copyInside, "utf8")).toBe("reborn-as-folder\n");
+      },
+      { timeout: 3_000, interval: 25 },
+    );
+  });
+
+  it("preserves a later child refusal after an earlier parent gone in the same batch and across lost answers", async () => {
+    for (const loseAnswer of [false, true]) {
+      const home = createHome();
+      const parentRel = "crewmates/t2";
+      const childRel = `${parentRel}/child.db`;
+      const helperRel = "crewmates/t1/trigger.db";
+      const parentAbs = join(home.userData, ...parentRel.split("/"));
+      const childAbs = join(home.userData, ...childRel.split("/"));
+      const helperAbs = join(home.userData, ...helperRel.split("/"));
+      mkdirSync(parentAbs, { recursive: true });
+
+      const makeSqlite = (path: string, body: string) => {
+        rmSync(path, { force: true });
+        const db = new Database(path);
+        db.pragma("journal_mode = DELETE");
+        db.exec("CREATE TABLE turns (id INTEGER PRIMARY KEY, body TEXT)");
+        db.prepare("INSERT INTO turns (id, body) VALUES (1, ?)").run(body);
+        db.close();
+      };
+      makeSqlite(childAbs, "before-delete");
+      makeSqlite(helperAbs, "helper-1");
+
+      let recreateOnHelper = false;
+      let refuseChild = false;
+      const follower = createComputer(loseAnswer ? "mini-lost" : "mini-ok");
+      const { stream, reach, synced } = createStream(home, [follower], {
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+        backupDatabase: async (abs, dest) => {
+          if (recreateOnHelper && abs === helperAbs) {
+            recreateOnHelper = false;
+            mkdirSync(parentAbs, { recursive: true });
+            makeSqlite(childAbs, "recreated-after-gone");
+          }
+          if (refuseChild && abs === childAbs) {
+            return { kind: "refused", transient: false, error: "ENOSPC" };
+          }
+          return backupDatabaseTo(abs, dest);
+        },
+      });
+      stream.start();
+      stream.name(follower.id, true);
+      await synced(follower.id);
+
+      const copyChild = join(follower.workDir, "standby", STANDBY_COPY, ...childRel.split("/"));
+      expect(existsSync(copyChild)).toBe(true);
+
+      // Pause delivery so one batch holds: (1) parent gone, (2) helper that recreates child, (3) child touch.
+      reach(follower.id, false);
+      await vi.waitFor(
+        () => {
+          expect(stream.view(follower.id)?.state).toBe("away");
+        },
+        { timeout: 3_000, interval: 15 },
+      );
+
+      // Rename parent out so fs.watch queues `crewmates/t2` (parent gone) first in the batch.
+      const parkedParent = join(scratchDir("infinitary-standby-parked-"), "t2");
+      renameSync(parentAbs, parkedParent);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      stream.flush();
+
+      // Rescan sees changed `t1/trigger.db` and missing `t2/child.db` in lexicographical order
+      // after `crewmates/t2` without touching `parentAbs` again.
+      makeSqlite(helperAbs, "helper-2");
+      utimesSync(helperAbs, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+      await stream.rescan();
+      stream.flush();
+
+      const mark = follower.orders.length;
+      recreateOnHelper = true;
+      refuseChild = true;
+      if (loseAnswer) follower.loseApplyAnswer = true;
+      reach(follower.id, true);
+
+      await vi.waitFor(
+        () => {
+          expect(existsSync(childAbs)).toBe(true);
+          expect(
+            applyChangesOf(follower, mark).some(
+              (change) => change.kind === "gone" && change.path === parentRel,
+            ),
+          ).toBe(true);
+          expect(existsSync(copyChild)).toBe(false);
+        },
+        { timeout: 4_000, interval: 20 },
+      );
+      if (loseAnswer) {
+        // Reconnect immediately after the lost apply answer; refusal must still hold settled().
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        reach(follower.id, true);
+        await vi.waitFor(
+          () => {
+            expect(stream.view(follower.id)?.state).toBe("catching-up");
+          },
+          { timeout: 3_000, interval: 20 },
+        );
+      } else {
+        expect(stream.view(follower.id)?.state).toBe("catching-up");
+      }
+
+      let settledDone = false;
+      const waitSettled = stream.settled().then(() => {
+        settledDone = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      // Keeper removed the old child on parent gone, while the later child refusal survived and held settled().
+      expect(existsSync(copyChild)).toBe(false);
+      expect(settledDone).toBe(false);
+
+      // Once the refusal clears, retry replicates the recreated child and releases settled().
+      refuseChild = false;
+      reach(follower.id, true);
+      await waitSettled;
+      expect(settledDone).toBe(true);
+      expect(existsSync(copyChild)).toBe(true);
+      const db = new Database(copyChild, { readonly: true });
+      try {
+        expect(db.prepare("SELECT id, body FROM turns ORDER BY id").all()).toEqual([
+          { id: 1, body: "recreated-after-gone" },
+        ]);
+      } finally {
+        db.close();
+      }
+      stream.dispose();
+    }
   });
 
   it("bounded lost-ack state check: A -> B with loss before/after apply followed by revert-to-A, same-B, or new-C converges keeper to home across all 9 orders", async () => {

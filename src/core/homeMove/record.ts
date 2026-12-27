@@ -326,7 +326,14 @@ function* recordEntries(
   if (claudeDir)
     for (const [index, folder] of CLAUDE_FOLDERS.entries()) {
       const dir = join(claudeDir, "projects", encodeClaudeProjectDir(join(userData, folder)));
-      if (existsSync(dir)) yield* walk(dir, `${CLAUDE_PREFIX}/${index}`);
+      let facts: ReturnType<typeof lstatSync>;
+      try {
+        facts = lstatSync(dir);
+      } catch (error) {
+        if (strict && !isMissingWalkError(error)) throw error;
+        continue;
+      }
+      if (facts.isDirectory()) yield* walk(dir, `${CLAUDE_PREFIX}/${index}`);
     }
 }
 
