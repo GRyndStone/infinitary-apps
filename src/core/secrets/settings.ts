@@ -303,8 +303,9 @@ export class SecretsSettings {
       },
       ready: () => this.ready(),
       offerUse: (owner, request) => this.useOffers.offerUse(owner, request),
-      keepHidden: (input) => this.appServices.keepHidden(input),
-      forgetHidden: (ref) => this.appServices.forgetHidden(ref),
+      keepHiddenEntry: (input) => this.keepHiddenEntry(input),
+      forgetHidden: (ref, expected) => this.forgetHidden(ref, expected),
+      onAvailable: (listener) => this.onAvailable(listener),
       requesters: this.requesters,
     });
     this.appServices.registerBroker(this.gives.broker());

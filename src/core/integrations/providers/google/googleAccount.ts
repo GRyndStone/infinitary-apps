@@ -1000,7 +1000,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     if (lookupUnresolved(earlierLookup) && stagedResult?.inspected) {
       earlierLookup = stagedResult.inspected;
     }
-    let staged: StagedSecretEntry | undefined = stagedResult
+    const staged: StagedSecretEntry | undefined = stagedResult
       ? {
           ref: stagedResult.ref,
           version: stagedResult.version,
@@ -1015,10 +1015,6 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
           ? await options.keys.keepHidden(keepInput)
           : undefined;
     if (!ref) throw new Error(SECRETS_LOCKED);
-    if (keepCopy && !staged && options.keys.hiddenEntryIdentity) {
-      const copyLookup = await options.keys.hiddenEntryIdentity(ref);
-      if (copyLookup.kind === "entry") staged = copyLookup.identity;
-    }
     if (
       wantEarlierIdentity &&
       earlier &&
@@ -1031,15 +1027,17 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     // Enforce target validity synchronously immediately before publication: zero `await`
     // between `canPublish()` and `clients.write()` on both recovery and Give (`keepCopy`)
     // paths so a concurrent account removal or replacement never recreates a removed folder
-    // or overwrites a newer client.
+    // or overwrites a newer client. On the Give (`keepCopy`) path, `SecretGives` owns refusal
+    // cleanup for the exact written copy identity, so Google does not double-delete it here.
     if (canPublish && !canPublish()) {
-      await shared.discardStagedSecret(staged ?? { ref });
+      if (!keepCopy) await shared.discardStagedSecret(staged ?? { ref });
       options.changed();
       throw new Error(m.integrationsMcpEditChanged());
     }
     // Never publish a replacement when a known unshared old entry's identity read remained
     // unavailable (locked custody) or failed with an open-vault OS I/O error: discard the
-    // staged secret and refuse publication with wording that matches live custody state.
+    // staged secret (when owned by Google rather than `SecretGives`) and refuse publication
+    // with wording that matches live custody state.
     if (
       wantEarlierIdentity &&
       earlier &&
@@ -1048,7 +1046,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       options.keys.hiddenEntryIdentity &&
       lookupUnresolved(earlierLookup)
     ) {
-      await shared.discardStagedSecret(staged ?? { ref });
+      if (!keepCopy) await shared.discardStagedSecret(staged ?? { ref });
       options.changed();
       throw new Error(
         earlierLookup?.kind === "io-error" ? m.integrationsMcpKeyUnreadable() : SECRETS_LOCKED,
