@@ -99,7 +99,7 @@ export async function removePurgedFolders(
       },
     );
     if (removed) {
-      if (close) holds?.release(folder.taskId);
+      holds?.release(folder.taskId);
     } else if (!close) {
       // An idle task's folder that refused removal (such as EACCES or EBUSY)
       // stays held so the next start's `removeLeftPurgedFolders` cleans it up.
