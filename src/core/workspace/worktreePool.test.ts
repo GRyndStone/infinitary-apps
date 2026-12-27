@@ -7,10 +7,12 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { gitStops } from "../../../tests/helpers/gitStops";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
@@ -430,7 +432,12 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
     expect(await git(repo, ["worktree", "list"])).toContain(realpathSync(slot));
 
     // 3. Stripping `node_modules` for an unreachable slot also refuses a tree containing a device boundary.
-    const stripped = await stripSlotDependencyTrees(slot, trackingDiscard, boundaryIo);
+    const stripped = await stripSlotDependencyTrees(
+      slot,
+      trackingDiscard,
+      boundaryIo,
+      paths.worktreePoolDir,
+    );
     expect(stripped).toEqual([]);
     expect(discarded).toEqual([]);
     expect(existsSync(sentinel)).toBe(true);
@@ -445,6 +452,176 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
     await unreadablePool.sweep();
     expect(discarded).toEqual([]);
     expect(existsSync(sentinel)).toBe(true);
+  });
+
+  it("preserves protected HEAD, worktree-local proof ref, checkout, and git metadata when warm acquire move fails", async () => {
+    const repo = await project();
+    const { paths, workspace } = service();
+    const first = await workspace.createTaskWorktree("ef011111", repo);
+    const unreachableSha = await commitFile(first.cwd, "protected.txt", "only in parked slot\n");
+    mkdirSync(join(first.cwd, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(first.cwd, "node_modules", "dep", "index.js"), "module.exports = 1;\n");
+    await closeTask(workspace, first);
+
+    const [slot] = workspace.pooledTrees();
+    if (!slot) throw new Error("expected parked slot");
+    // Drop the kept ref and attach a custom proof ref while leaving the slot pristine.
+    await git(repo, ["update-ref", "-d", keptRefFor("ef011111")]);
+    await git(slot, ["update-ref", "refs/worktree/proof-1", unreachableSha]);
+    expect(await slotHasUnreachableHistory(slot)).toBe(true);
+
+    // Block target with a regular file so `git worktree move` fails after `HANDOVER_REF` is written while `slot` still exists.
+    const blockedTarget = join(paths.worktreesDir, "ef022222");
+    mkdirSync(dirname(blockedTarget), { recursive: true });
+    writeFileSync(blockedTarget, "blocking file\n");
+
+    const discarded: string[] = [];
+    const pool = new WorktreePool(paths.worktreePoolDir, async (dir) => {
+      discarded.push(dir);
+      await rm(dir, { recursive: true, force: true });
+    });
+    expect(await pool.acquire(repo, blockedTarget)).toBe(false);
+
+    // Checkout, unreachable HEAD, proof ref, and git worktree registration survive; only node_modules stripped.
+    expect(existsSync(slot)).toBe(true);
+    expect(existsSync(join(slot, "protected.txt"))).toBe(true);
+    expect(existsSync(join(slot, "node_modules"))).toBe(false);
+    expect(discarded).toEqual([join(resolve(slot), "node_modules")]);
+    expect(await git(slot, ["rev-parse", "HEAD"])).toBe(unreachableSha);
+    expect(await git(repo, ["cat-file", "-t", unreachableSha])).toBe("commit");
+    expect(await git(slot, ["rev-parse", "refs/worktree/proof-1"])).toBe(unreachableSha);
+    expect(await git(repo, ["worktree", "list"])).toContain(realpathSync(slot));
+  });
+
+  it("refuses retirement and stripping across a mounted or symlinked per-repo ancestor below the trusted pool root", async () => {
+    // 1. Mounted per-repo directory: slot shares dev with `<pool>/<repoKey>`, differing only from `<pool>`.
+    const repoMounted = await project();
+    const mountedEnv = service({
+      pool: { idlePerRepo: 4, idleTotal: 8, maxIdleBytes: 10 * 1024 * 1024 },
+    });
+    const ws1 = await mountedEnv.workspace.createTaskWorktree("eg011111", repoMounted);
+    mkdirSync(join(ws1.cwd, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(ws1.cwd, "node_modules", "dep", "sentinel.txt"), "mounted-repo-sentinel\n");
+    await closeTask(mountedEnv.workspace, ws1);
+    const [mountedSlot] = mountedEnv.workspace.pooledTrees();
+    if (!mountedSlot) throw new Error("expected parked slot for mount fixture");
+    const mountedRepoDir = dirname(resolve(mountedSlot));
+    const mountedSentinel = join(mountedSlot, "node_modules", "dep", "sentinel.txt");
+
+    const mountedAncestorIo: DirectoryScanIo = {
+      readdir: (p) => readdir(p),
+      lstat: async (p, opts) => {
+        const real = await lstat(p, opts);
+        const abs = resolve(p);
+        if (abs === mountedRepoDir || abs.startsWith(`${mountedRepoDir}/`)) {
+          return Object.assign(Object.create(Object.getPrototypeOf(real)), real, {
+            dev: real.dev + 99n,
+          });
+        }
+        return real;
+      },
+    };
+    const discardedMounted: string[] = [];
+    const trackMounted = async (dir: string) => {
+      discardedMounted.push(dir);
+      await rm(dir, { recursive: true, force: true });
+    };
+
+    const mountedBudgetPool = new WorktreePool(mountedEnv.paths.worktreePoolDir, trackMounted, {
+      idlePerRepo: 4,
+      idleTotal: 8,
+      maxIdleBytes: 1,
+      scanIo: mountedAncestorIo,
+    });
+    await mountedBudgetPool.sweep();
+    const mountedAgePool = new WorktreePool(mountedEnv.paths.worktreePoolDir, trackMounted, {
+      idlePerRepo: 0,
+      idleTotal: 0,
+      maxIdleAgeMs: 0,
+      scanIo: mountedAncestorIo,
+    });
+    await mountedAgePool.sweep();
+    expect(
+      await mountedAgePool.acquire(repoMounted, join(mountedEnv.paths.worktreesDir, "eg022222")),
+    ).toBe(false);
+    expect(
+      await stripSlotDependencyTrees(
+        mountedSlot,
+        trackMounted,
+        mountedAncestorIo,
+        mountedEnv.paths.worktreePoolDir,
+      ),
+    ).toEqual([]);
+    expect(discardedMounted).toEqual([]);
+    expect(existsSync(mountedSentinel)).toBe(true);
+    expect(await git(repoMounted, ["worktree", "list"])).toContain(realpathSync(mountedSlot));
+
+    // 2. Symlinked per-repo directory on the same device pointing to an outside checkout.
+    if (process.platform !== "win32") {
+      const repoLinked = await project();
+      const linkedEnv = service({
+        pool: { idlePerRepo: 4, idleTotal: 8, maxIdleBytes: 10 * 1024 * 1024 },
+      });
+      const ws2 = await linkedEnv.workspace.createTaskWorktree("eh011111", repoLinked);
+      mkdirSync(join(ws2.cwd, "node_modules", "dep"), { recursive: true });
+      writeFileSync(
+        join(ws2.cwd, "node_modules", "dep", "sentinel.txt"),
+        "symlink-repo-sentinel\n",
+      );
+      await closeTask(linkedEnv.workspace, ws2);
+      const [origSlot] = linkedEnv.workspace.pooledTrees();
+      if (!origSlot) throw new Error("expected parked slot for symlink fixture");
+      const repoKeyDir = dirname(origSlot);
+      const slotName = basename(origSlot);
+      const outsideParent = join(tmp("infinitary-pool-outside-"), "outside-repo-pool");
+      mkdirSync(outsideParent, { recursive: true });
+      const outsideSlot = join(outsideParent, slotName);
+      // Move the real git worktree outside the pool, then symlink `<pool>/<repoKey>` to it.
+      await git(repoLinked, ["worktree", "move", origSlot, outsideSlot]);
+      renameSync(outsideParent, `${outsideParent}-moved`);
+      const realOutsideDir = `${outsideParent}-moved`;
+      const realOutsideSlot = join(realOutsideDir, slotName);
+      await git(repoLinked, ["worktree", "repair", realOutsideSlot]);
+      await rm(repoKeyDir, { recursive: true, force: true });
+      symlinkSync(realOutsideDir, repoKeyDir);
+
+      const linkedSlotPath = join(repoKeyDir, slotName);
+      const outsideSentinel = join(realOutsideSlot, "node_modules", "dep", "sentinel.txt");
+      expect(existsSync(outsideSentinel)).toBe(true);
+
+      const discardedLinked: string[] = [];
+      const trackLinked = async (dir: string) => {
+        discardedLinked.push(dir);
+        await rm(dir, { recursive: true, force: true });
+      };
+      const linkedBudgetPool = new WorktreePool(linkedEnv.paths.worktreePoolDir, trackLinked, {
+        idlePerRepo: 4,
+        idleTotal: 8,
+        maxIdleBytes: 1,
+      });
+      await linkedBudgetPool.sweep();
+      const linkedAgePool = new WorktreePool(linkedEnv.paths.worktreePoolDir, trackLinked, {
+        idlePerRepo: 0,
+        idleTotal: 0,
+        maxIdleAgeMs: 0,
+      });
+      await linkedAgePool.sweep();
+      expect(
+        await linkedAgePool.acquire(repoLinked, join(linkedEnv.paths.worktreesDir, "eh022222")),
+      ).toBe(false);
+      expect(
+        await stripSlotDependencyTrees(
+          linkedSlotPath,
+          trackLinked,
+          undefined,
+          linkedEnv.paths.worktreePoolDir,
+        ),
+      ).toEqual([]);
+      expect(discardedLinked).toEqual([]);
+      expect(existsSync(outsideSentinel)).toBe(true);
+      expect(readFileSync(outsideSentinel, "utf8")).toBe("symlink-repo-sentinel\n");
+      expect(await git(repoLinked, ["worktree", "list"])).toContain(realpathSync(realOutsideSlot));
+    }
   });
 
   it("retires a tree idle past the age limit instead of handing it out", async () => {
