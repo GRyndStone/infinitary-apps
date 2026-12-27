@@ -1158,8 +1158,10 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
     const home = createHome();
     const ancestorRel = "crewmates/t1/staged-swap";
     const childRel = `${ancestorRel}/child.txt`;
+    const otherStagedRel = "crewmates/t1/other-staged.txt";
     const ancestorAbs = join(home.userData, ...ancestorRel.split("/"));
     const childAbs = join(home.userData, ...childRel.split("/"));
+    const otherStagedAbs = join(home.userData, ...otherStagedRel.split("/"));
     let refuseAgy = false;
     const follower = createComputer("staged-dir-swap");
     const { stream, reach, synced } = createStream(home, [follower], {
@@ -1206,6 +1208,7 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
     );
 
     writeFileSync(ancestorAbs, "staged-regular-file\n");
+    writeFileSync(otherStagedAbs, "unrelated-staged-file\n");
     await stream.rescan();
     stream.flush();
 
@@ -1215,10 +1218,18 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       STANDBY_UNSEALED,
       ...ancestorRel.split("/"),
     );
+    const stagedOther = join(
+      follower.workDir,
+      "standby",
+      STANDBY_UNSEALED,
+      ...otherStagedRel.split("/"),
+    );
     await vi.waitFor(
       () => {
         expect(existsSync(stagedAncestor)).toBe(true);
         expect(readFileSync(stagedAncestor, "utf8")).toBe("staged-regular-file\n");
+        expect(existsSync(stagedOther)).toBe(true);
+        expect(readFileSync(stagedOther, "utf8")).toBe("unrelated-staged-file\n");
       },
       { timeout: 3_000, interval: 20 },
     );
@@ -1238,12 +1249,15 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
     });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
-    // Must NOT emit recursive gone(P), must NOT drop the sealed copy, and sole-keeper takeover recovers intact seal.
+    // Must reconcile BEFORE applying childRel: never send recursive gone(P), never send a doomed APPLY(childRel)
+    // that hits EEXIST and aborts the unsealed overlay, and keep sealed copy selectable on sole-keeper takeover.
+    const sentAfterSwap = applyChangesOf(follower, mark);
     expect(
-      applyChangesOf(follower, mark).some(
-        (change) => change.kind === "gone" && change.path === ancestorRel,
-      ),
+      sentAfterSwap.some((change) => change.kind === "gone" && change.path === ancestorRel),
     ).toBe(false);
+    expect(sentAfterSwap.some((change) => change.path === childRel)).toBe(false);
+    expect(existsSync(stagedOther)).toBe(true);
+    expect(readFileSync(stagedOther, "utf8")).toBe("unrelated-staged-file\n");
     expect(readStandbyState(follower.workDir)).toEqual(sealedBefore);
     expect(readCopyTurns(follower)).toEqual([{ id: 1, body: "initial" }]);
     expect(settledDone).toBe(false);
@@ -1294,11 +1308,60 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
     expect(
       readFileSync(join(follower.workDir, "standby", STANDBY_COPY, ...childRel.split("/")), "utf8"),
     ).toBe("child-under-replaced-staged-file\n");
+    expect(
+      readFileSync(
+        join(follower.workDir, "standby", STANDBY_COPY, ...otherStagedRel.split("/")),
+        "utf8",
+      ),
+    ).toBe("unrelated-staged-file\n");
     expect(readCopyTurns(follower)).toEqual([
       { id: 1, body: "initial" },
       { id: 2, body: "refused-turn" },
     ]);
     expect(existsSync(join(follower.workDir, "standby", STANDBY_UNSEALED))).toBe(false);
+
+    // 4. Sealed regular file replaced by directory with NO open refusal: reconciles via fullCopy directly
+    // without sending a doomed APPLY(nested) that would hit EEXIST on sealed copy/ and dropCopy() to NO_COPY.
+    const sealedSwapRel = "crewmates/t1/sealed-swap";
+    const sealedChildRel = `${sealedSwapRel}/nested.txt`;
+    const sealedSwapAbs = join(home.userData, ...sealedSwapRel.split("/"));
+    const sealedChildAbs = join(home.userData, ...sealedChildRel.split("/"));
+    writeFileSync(sealedSwapAbs, "sealed-regular-file\n");
+    await stream.rescan();
+    stream.flush();
+    await stream.settled();
+    expect(
+      readFileSync(
+        join(follower.workDir, "standby", STANDBY_COPY, ...sealedSwapRel.split("/")),
+        "utf8",
+      ),
+    ).toBe("sealed-regular-file\n");
+
+    const sealedMark = follower.orders.length;
+    rmSync(sealedSwapAbs, { force: true });
+    mkdirSync(sealedSwapAbs, { recursive: true });
+    writeFileSync(sealedChildAbs, "child-under-replaced-sealed-file\n");
+    await stream.rescan();
+    stream.flush();
+    await vi.waitFor(
+      () => {
+        expect(
+          existsSync(join(follower.workDir, "standby", STANDBY_COPY, ...sealedChildRel.split("/"))),
+        ).toBe(true);
+      },
+      { timeout: 4_000, interval: 20 },
+    );
+    await synced(follower.id);
+
+    expect(
+      applyChangesOf(follower, sealedMark).some((change) => change.path === sealedChildRel),
+    ).toBe(false);
+    expect(
+      readFileSync(
+        join(follower.workDir, "standby", STANDBY_COPY, ...sealedChildRel.split("/")),
+        "utf8",
+      ),
+    ).toBe("child-under-replaced-sealed-file\n");
     stream.dispose();
   });
 });
