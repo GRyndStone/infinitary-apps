@@ -215,6 +215,7 @@ type PendingTouch = { firstAt: number; lastAt: number };
 export class DatabaseDebounce {
   private readonly pending = new Map<string, PendingTouch>();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private armedDeadline: number | null = null;
 
   constructor(
     private readonly options: {
@@ -226,17 +227,52 @@ export class DatabaseDebounce {
   ) {}
 
   touch(path: string): void {
+    this.touchMany([path]);
+  }
+
+  /**
+   * Registers a batch of touched paths in O(K) with at most one timer arming,
+   * tracking `armedDeadline` incrementally so bulk scan or watch chunks never
+   * rescan all pending entries per path.
+   */
+  touchMany(paths: Iterable<string>): void {
     const now = this.options.now();
-    const existing = this.pending.get(path);
-    if (existing) existing.lastAt = now;
-    else this.pending.set(path, { firstAt: now, lastAt: now });
-    this.arm(now);
+    const oldMin = this.armedDeadline;
+    let needsRescan = false;
+    let candidateMin: number | null = null;
+    for (const path of paths) {
+      const existing = this.pending.get(path);
+      if (existing) {
+        const prev = this.deadlineOf(existing);
+        existing.lastAt = now;
+        const next = this.deadlineOf(existing);
+        if (oldMin !== null && prev <= oldMin && next > prev) {
+          needsRescan = true;
+        } else if (next < prev && (candidateMin === null || next < candidateMin)) {
+          candidateMin = next;
+        }
+      } else {
+        const entry = { firstAt: now, lastAt: now };
+        this.pending.set(path, entry);
+        const deadline = this.deadlineOf(entry);
+        if (candidateMin === null || deadline < candidateMin) candidateMin = deadline;
+      }
+    }
+    if (this.pending.size === 0) return;
+    if (needsRescan) {
+      this.arm(now);
+      return;
+    }
+    if (candidateMin !== null && (oldMin === null || candidateMin < oldMin)) {
+      this.armAt(now, candidateMin);
+    }
   }
 
   /** Drains every pending path immediately, e.g. before `settled()` or a full copy. */
   drainAll(): string[] {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.armedDeadline = null;
     if (this.pending.size === 0) return [];
     const paths = [...this.pending.keys()];
     this.pending.clear();
@@ -246,6 +282,7 @@ export class DatabaseDebounce {
   clear(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.armedDeadline = null;
     this.pending.clear();
   }
 
@@ -257,23 +294,31 @@ export class DatabaseDebounce {
     return Math.min(entry.lastAt + this.options.debounceMs, entry.firstAt + this.options.maxWaitMs);
   }
 
+  private armAt(now: number, earliest: number): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.armedDeadline = earliest;
+    const wait = Math.max(0, earliest - now);
+    const timer = setTimeout(() => {
+      if (this.timer !== timer) return;
+      this.timer = null;
+      this.armedDeadline = null;
+      this.flushDue();
+    }, wait);
+    timer.unref?.();
+    this.timer = timer;
+  }
+
   private arm(now: number): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.armedDeadline = null;
     if (this.pending.size === 0) return;
     let earliest = Number.POSITIVE_INFINITY;
     for (const entry of this.pending.values()) {
       const deadline = this.deadlineOf(entry);
       if (deadline < earliest) earliest = deadline;
     }
-    const wait = Math.max(0, earliest - now);
-    const timer = setTimeout(() => {
-      if (this.timer !== timer) return;
-      this.timer = null;
-      this.flushDue();
-    }, wait);
-    timer.unref?.();
-    this.timer = timer;
+    this.armAt(now, earliest);
   }
 
   private flushDue(): void {

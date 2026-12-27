@@ -1153,12 +1153,23 @@ export class StandbyStream {
   /** Files a look found appeared, changed or gone: each is the next change. */
   private changed(paths: readonly string[]): void {
     const pages = new Set(this.pagesPaths());
+    const debounce = (this.host.dbDebounceMs ?? OTHER_DB_DEBOUNCE_MS) > 0;
+    const debounced: string[] = [];
     for (const path of paths) {
       const dbAbs = this.abs(path);
-      if (!pages.has(path) && looksLikeDatabase(dbAbs)) this.enqueueExternalDb(path, dbAbs);
-      else this.dirty.add(path);
+      if (!pages.has(path) && looksLikeDatabase(dbAbs)) {
+        this.externalWals.ensure(path, dbAbs);
+        if (debounce) debounced.push(path);
+        else this.dirty.add(path);
+      } else this.dirty.add(path);
     }
+    if (debounced.length) this.dbDebounce.touchMany(debounced);
     if (this.dirty.size) this.schedule();
+  }
+
+  /** Number of active direct `-wal` watchers held for non-pages SQLite databases. */
+  externalWalWatcherCount(): number {
+    return this.externalWals.size();
   }
 
   private follow(deviceId: string, copyAt: number | null): void {
@@ -1517,7 +1528,7 @@ export class StandbyStream {
     // change the watch missed, a file would match the listing at every look,
     // and this copy would never get the change.
     await this.snapshotted;
-    const stopped = () => follower.stopped || this.disposed;
+    const stopped = () => follower.stopped || !this.active || this.disposed;
     if (stopped()) return;
     // Reading and hashing a large record takes minutes: a copy stopped meanwhile reads no more of it.
     const going = () => {
@@ -1612,10 +1623,11 @@ export class StandbyStream {
         if (looksLikeDatabase(entry.abs)) {
           const abs = join(dir, `${files.length}.file`);
           const backup = await backupDb(entry.abs, abs);
+          going();
           if (backup.kind === "gone") continue;
           if (backup.kind === "refused") throw new SnapshotRefused(entry.path, backup.error);
           if (backup.kind === "ok") {
-            this.externalWals.ensure(entry.path, entry.abs);
+            if (this.active && !this.disposed) this.externalWals.ensure(entry.path, entry.abs);
             files.push({
               path: entry.path,
               abs,
