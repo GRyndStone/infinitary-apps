@@ -242,6 +242,7 @@ export class ProtectedSecrets implements SecretsBackend {
   private readonly checks: UseChecks;
   private readonly confirmations: UseConfirmations;
   private skipReplaceCopy: ((entry: VaultEntry) => boolean | Promise<boolean>) | undefined;
+  private beforeReplaceCopies: (() => Promise<boolean>) | undefined;
 
   private constructor(
     private readonly options: ProtectedSecretsOptions,
@@ -300,8 +301,12 @@ export class ProtectedSecrets implements SecretsBackend {
   }
 
   /** Excludes unpublished or pending-cleanup Give copies from `putWithCopies` advancement. */
-  setSkipReplaceCopy(skip: (entry: VaultEntry) => boolean | Promise<boolean>): void {
+  setSkipReplaceCopy(
+    skip: (entry: VaultEntry) => boolean | Promise<boolean>,
+    beforeReplace?: () => Promise<boolean>,
+  ): void {
     this.skipReplaceCopy = skip;
+    this.beforeReplaceCopies = beforeReplace;
   }
 
   /**
@@ -1356,6 +1361,12 @@ export class ProtectedSecrets implements SecretsBackend {
       )
         return undefined;
       if (!(await sourceCurrent(vault, options.source))) return undefined;
+      if (
+        previous?.discoverable &&
+        this.beforeReplaceCopies &&
+        (!(await this.beforeReplaceCopies()) || !(await this.custodyCurrent()))
+      )
+        return undefined;
       // The epoch voids an approval being saved; secretWrites ends uses of this secret, even at a reused version.
       this.materialEpoch += 1;
       this.endReadAccess();
