@@ -197,6 +197,8 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
   };
   const recoveries = new Map<string, GoogleClientRecovery>();
   const recoveriesByAccount = new Map<string, GoogleClientRecovery>();
+  /** Accounts whose guarded recovery save is currently awaiting Secrets staging. */
+  const savingSlots = new Set<string>();
   const deleteRecovery = (token: string) => {
     const entry = recoveries.get(token);
     if (!entry) return;
@@ -223,7 +225,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     return account.needsClientRecovery();
   };
   const recoveryFor = (account: GoogleAccount): string | undefined => {
-    if (!account.needsClientRecovery()) {
+    if (!account.needsClientRecovery() || savingSlots.has(account.id)) {
       clearRecovery(account.id);
       return undefined;
     }
@@ -647,19 +649,40 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       if (target && "recovery" in target) {
         const bound = recoveries.get(target.recovery);
         const account = bound ? all().find((entry) => entry.id === bound.accountId) : undefined;
-        if (!bound || !account || !recoveryMatches(bound, account)) {
+        if (!bound || !account || savingSlots.has(account.id) || !recoveryMatches(bound, account)) {
           if (bound) deleteRecovery(bound.token);
           options.changed();
           throw new Error(m.integrationsMcpEditChanged());
         }
-        // Consume the binding before awaiting Secrets so a concurrent or delayed second save
-        // cannot overwrite the replacement client.
+        // Reserve the slot and claim a write generation before awaiting Secrets so another
+        // window cannot mint a second recovery token or race credential publication.
         deleteRecovery(bound.token);
+        savingSlots.add(account.id);
+        shared.bumpClientGeneration();
+        const writeGen = shared.clientGeneration();
         try {
-          await account.keepClient({ id, secret: Buffer.from(secret, "utf8") });
+          await account.keepClient(
+            { id, secret: Buffer.from(secret, "utf8") },
+            {
+              freshSecret: true,
+              canPublish: () => {
+                if (clientGeneration !== writeGen) return false;
+                if (all().find((entry) => entry.id === bound.accountId) !== account) return false;
+                if (bound.pending !== !account.store.present()) return false;
+                const current = account.clients.read();
+                if (bound.clientId !== current?.id || bound.secretRef !== current?.secret)
+                  return false;
+                if (bound.unreadable !== account.isClientUnreadable()) return false;
+                return account.needsClientRecovery();
+              },
+            },
+          );
         } catch (error) {
+          savingSlots.delete(account.id);
           if (account.needsClientRecovery()) options.changed();
           throw error;
+        } finally {
+          savingSlots.delete(account.id);
         }
         return;
       }
