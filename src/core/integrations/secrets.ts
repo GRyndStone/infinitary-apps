@@ -28,13 +28,16 @@ export type HiddenSecretIdentity = {
  * - `absent`: custody is open and the vault entry is confirmed `ENOENT`.
  * - `corrupt`: custody is open and the vault file bytes were read cleanly on disk but failed
  *   JSON, schema, or metadata-MAC authentication, tagged with the raw file's SHA-256 digest.
- * - `unavailable`: custody is locked/uninitialized/unavailable, an OS read error occurred, or
- *   the entry is discoverable, never mistaken for confirmed absence or file corruption.
+ * - `io-error`: custody is open, but reading the vault file failed with a non-`ENOENT` OS I/O
+ *   error (such as `EACCES` or `EIO`), never mistaken for locked custody or file corruption.
+ * - `unavailable`: custody is locked/uninitialized/unavailable or the entry is discoverable,
+ *   never mistaken for confirmed absence or file corruption.
  */
 export type HiddenEntryIdentityResult =
   | { kind: "entry"; identity: HiddenSecretIdentity }
   | { kind: "absent" }
   | { kind: "corrupt"; corruptDigest: string }
+  | { kind: "io-error" }
   | { kind: "unavailable" };
 
 /** Optional version/revision or corrupt-file digest guard for `forgetHidden`. */
