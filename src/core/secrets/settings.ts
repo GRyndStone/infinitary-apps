@@ -442,6 +442,7 @@ export class SecretsSettings {
       if (still && still.protected.availability === opened.protected.availability) return still;
       for (const broker of this.appServices.brokers.values())
         opened.protected.registerBroker(broker);
+      opened.protected.setSkipReplaceCopy((entry) => this.gives.skipReplaceCopy(entry));
       this.owner = opened;
       // Only Linux supplies the password probe, even when its store answers no.
       if (this.lockedStart === undefined) {
@@ -1538,7 +1539,15 @@ export class SecretsSettings {
     return this.appServices.keepHidden(input);
   }
 
-  keepHiddenEntry(input: HiddenEntryInput & { inspectRef?: string; avoidRef?: string }): Promise<
+  keepHiddenEntry(
+    input: HiddenEntryInput & {
+      inspectRef?: string;
+      avoidRef?: string;
+      onPick?: (ref: string) => void;
+      onWritten?: (identity: { ref: string; version: number; revision: string }) => void;
+      onAbort?: (ref: string) => void;
+    },
+  ): Promise<
     | {
         ref: string;
         version: number;

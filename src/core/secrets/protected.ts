@@ -64,7 +64,7 @@ import {
 } from "./requests";
 import { SavedTaskUses } from "./savedTaskUses";
 import { SecretCopies } from "./secretCopies";
-import { putWithCopies, sourceCurrent } from "./secretGiveCopies";
+import { putWithCopies, sourceCurrent, syncCopyFromSource } from "./secretGiveCopies";
 import { SecretWrites } from "./secretWrites";
 import { checkSignedUses } from "./signedUses";
 import { type TaskUse, type TaskUseSecret, TaskUses } from "./taskUses";
@@ -236,6 +236,7 @@ export class ProtectedSecrets implements SecretsBackend {
   private readonly sealing: RecoverySealing;
   private readonly checks: UseChecks;
   private readonly confirmations: UseConfirmations;
+  private skipReplaceCopy: ((entry: VaultEntry) => boolean | Promise<boolean>) | undefined;
 
   private constructor(
     private readonly options: ProtectedSecretsOptions,
@@ -291,6 +292,11 @@ export class ProtectedSecrets implements SecretsBackend {
 
   registerBroker(broker: SecretBroker): void {
     this.brokered.registerBroker(broker);
+  }
+
+  /** Excludes unpublished or pending-cleanup Give copies from `putWithCopies` advancement. */
+  setSkipReplaceCopy(skip: (entry: VaultEntry) => boolean | Promise<boolean>): void {
+    this.skipReplaceCopy = skip;
   }
 
   /**
@@ -1353,8 +1359,39 @@ export class ProtectedSecrets implements SecretsBackend {
       return this.secretWrites.write(ref, async () => {
         await this.saveTaskUses();
         const put = { ref, label, value, options, previous };
-        return putWithCopies(vault, put, this.secretWrites, this.options.copiesReplaced);
+        return putWithCopies(
+          vault,
+          put,
+          this.secretWrites,
+          this.options.copiesReplaced,
+          this.skipReplaceCopy,
+        );
       });
+    });
+  }
+
+  /** Syncs a newly published Give copy if its source secret was replaced while it was unpublished. */
+  async syncCopyFromSource(
+    copy: { ref: string; version: number; revision: string },
+    sourceRef: string,
+    fromSourceVersion: number,
+  ): Promise<boolean> {
+    return this.change(async () => {
+      const vault = this.ready?.vault;
+      if (!(await this.custodyCurrent()) || !vault) return false;
+      return syncCopyFromSource(
+        vault,
+        copy,
+        sourceRef,
+        fromSourceVersion,
+        this.secretWrites,
+        () => {
+          this.materialEpoch += 1;
+          this.endReadAccess();
+          this.taskUses.end({ ref: copy.ref });
+          return this.saveTaskUses().then(() => undefined);
+        },
+      );
     });
   }
 

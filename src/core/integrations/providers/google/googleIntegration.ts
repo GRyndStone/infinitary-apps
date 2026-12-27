@@ -365,7 +365,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         hasStagedCleanup = true;
         for (const entry of pending) {
           if (secretOwned(entry.ref)) {
-            await stagedCleanup.remove(entry);
+            await stagedCleanup.remove(entry).catch(() => undefined);
             continue;
           }
           if (secretHeld(entry.ref)) continue;
@@ -375,11 +375,12 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
             const forgotten = await options.keys
               .forgetHidden(entry.ref, expected)
               .catch(() => false);
-            if (forgotten) await stagedCleanup.remove(entry);
+            if (forgotten) await stagedCleanup.remove(entry).catch(() => undefined);
           } finally {
             unmarkDeleting(entry.ref);
           }
         }
+        await stagedCleanup.persist().catch(() => undefined);
         const remaining = await stagedCleanup.read();
         hasStagedCleanup = remaining.length > 0 || stagedCleanupVersion !== version;
         if (stagedCleanupVersion === version) return;
@@ -452,10 +453,12 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       if (secretOwned(staged.ref)) return;
       stagedCleanupVersion += 1;
       hasStagedCleanup = true;
-      await stagedCleanup.add(staged);
+      // Ledger persistence failure keeps `staged` in `stagedCleanup`'s in-memory fallback
+      // so live retirement still runs when open and safe retry state stays intact across lock.
+      await stagedCleanup.add(staged).catch(() => undefined);
       if (secretOwned(staged.ref)) {
         const version = stagedCleanupVersion;
-        await stagedCleanup.remove(staged);
+        await stagedCleanup.remove(staged).catch(() => undefined);
         const remaining = await stagedCleanup.read();
         if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
         return;
@@ -468,7 +471,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
           .catch(() => false);
         if (forgotten) {
           const version = stagedCleanupVersion;
-          await stagedCleanup.remove(staged);
+          await stagedCleanup.remove(staged).catch(() => undefined);
           const remaining = await stagedCleanup.read();
           if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
         }
