@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
@@ -21,6 +21,7 @@ import { SecretsSettings } from "../../../secrets/settings";
 import { cardOfUse, fixture as secretsFixture } from "../../../secrets/settingsTestKit";
 import { IntegrationSettingsStore, IntegrationsService } from "../..";
 import type { HiddenSecretIdentity } from "../../secrets";
+import { GOOGLE_BROKER } from "./googleAccount";
 import { googleIntegration } from "./googleIntegration";
 import { GoogleClientStore } from "./store";
 
@@ -460,6 +461,427 @@ describe("Secrets Give relock source-sync and restart cleanup-ledger load orderi
       expect(new GoogleClientStore(world.dir).read()).toEqual(newer);
     } finally {
       releaseLedgerRead();
+    }
+  }, 30_000);
+
+  it("refuses to spend a stale Give copy when Google sign-in joins an in-flight locked drainPendingSync during unlock, catching up and renewing without a second Replace", async () => {
+    const asksFile = join(scratchDir("give-join-unlock-asks-"), "secret-asks.json");
+    const syncFile = join(dirname(asksFile), "secret-gives-sync.json");
+    const { world, f, custody, entries, heard, sourceEntry, service } =
+      await setupGoogleGiveWorld(asksFile);
+
+    await service.keepClient("google", DESKTOP_FILE);
+    await service.signIn("google", NOTICE_ACCEPTED);
+    const earlier = new GoogleClientStore(world.dir).read();
+    if (!earlier) throw new Error("expected primary client");
+
+    const originalKeepHiddenEntry = f.settings.keepHiddenEntry.bind(f.settings);
+    let giveCopy: HiddenSecretIdentity | undefined;
+    f.settings.keepHiddenEntry = async (input) => {
+      const kept = await originalKeepHiddenEntry(input);
+      if (kept && input.source?.ref === sourceEntry.ref) {
+        giveCopy = { ref: kept.ref, version: kept.version, revision: kept.revision };
+      }
+      return kept;
+    };
+
+    const originalIdentity = f.settings.hiddenEntryIdentity.bind(f.settings);
+    let callsForEarlier = 0;
+    let fallbackReached!: () => void;
+    const onFallback = new Promise<void>((resolve) => {
+      fallbackReached = resolve;
+    });
+    let releaseFallback!: () => void;
+    const fallbackGate = new Promise<void>((resolve) => {
+      releaseFallback = resolve;
+    });
+    f.settings.hiddenEntryIdentity = async (ref) => {
+      if (ref === earlier.secret) {
+        callsForEarlier += 1;
+        if (callsForEarlier === 1) return { kind: "unavailable" };
+        if (callsForEarlier === 2) {
+          fallbackReached();
+          await fallbackGate;
+        }
+      }
+      return originalIdentity(ref);
+    };
+
+    const originalForgetHidden = f.settings.forgetHidden.bind(f.settings);
+    let relockedOnRetire = false;
+    f.settings.forgetHidden = async (ref, expected) => {
+      if (ref === earlier.secret && !relockedOnRetire) {
+        relockedOnRetire = true;
+        custody.state = "locked";
+      }
+      return originalForgetHidden(ref, expected);
+    };
+
+    const askAnswer = await f.settings.commandFor({ task: "task-join-unlock" }).give?.({
+      id: "give-join-unlock",
+      reason: "Replace primary Google client secret before relock and unlock join race",
+      secret: sourceEntry.ref,
+      to: { place: "google-client", name: "Google", with: { client: SECOND_CLIENT_ID } },
+    });
+    expect(askAnswer).toEqual({ give: "give-join-unlock", state: "waiting" });
+
+    const card = f.up().find((one) => one.id === cardOfUse(f));
+    if (!card) throw new Error("expected Give approval card");
+    const clickPromise = f.click(SECRET_GIVE_WORDS.allow, card);
+    await within(onFallback, "Give fallback before Replace and retirement relock");
+
+    const beforeSource = (await entries()).find((entry) => entry.ref === sourceEntry.ref);
+    if (!beforeSource || !giveCopy) throw new Error("expected source & staged Give copy");
+
+    const rotatedSecret = "GOCSPX-rotated-join-unlock-v2";
+    world.google.knobs.clients.set(SECOND_CLIENT_ID, rotatedSecret);
+    const replaceV2 = await f.settings.put({
+      ref: sourceEntry.ref,
+      label: beforeSource.label,
+      value: rotatedSecret,
+      environment: "",
+      alwaysAllowed: false,
+      expectedVersion: beforeSource.version,
+      expectedRevision: beforeSource.revision,
+    });
+    expect(replaceV2.saved).toEqual({ ref: sourceEntry.ref, version: 2 });
+
+    releaseFallback();
+    await clickPromise;
+    await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+    expect(heard[0]?.state).toBe("given");
+    expect(existsSync(syncFile)).toBe(true);
+
+    // Hold the locked `"root"` custody read reply inside `syncCopyFromSource`.
+    const realCustodyRead = custody.read.bind(custody);
+    let lockedRootEntered!: () => void;
+    const onLockedRootEntered = new Promise<void>((resolve) => {
+      lockedRootEntered = resolve;
+    });
+    let releaseLockedRoot!: () => void;
+    const lockedRootGate = new Promise<void>((resolve) => {
+      releaseLockedRoot = resolve;
+    });
+    let heldLockedRoot = false;
+    custody.read = async (slot) => {
+      const reply = await realCustodyRead(slot);
+      if (!heldLockedRoot && slot === "root" && reply.kind === "locked") {
+        heldLockedRoot = true;
+        lockedRootEntered();
+        await lockedRootGate;
+      }
+      return reply;
+    };
+
+    // Detect when Google Sign in enters `f.settings.use` to join the in-flight drain.
+    const originalUse = f.settings.use.bind(f.settings);
+    let signInUseEntered!: () => void;
+    const onSignInUseEntered = new Promise<void>((resolve) => {
+      signInUseEntered = resolve;
+    });
+    f.settings.use = (input, opts) => {
+      if (
+        input.broker === GOOGLE_BROKER &&
+        typeof input.input === "object" &&
+        input.input !== null &&
+        "exchange" in input.input
+      ) {
+        signInUseEntered();
+      }
+      return originalUse(input, opts);
+    };
+
+    try {
+      // Caller 1 starts while locked, entering `drainPendingSync` -> held locked root read.
+      const lockedUsePromise = originalUse({
+        id: "probe-while-locked",
+        reason: "Probe Google while custody is locked",
+        broker: GOOGLE_BROKER,
+        input: { ref: "probe-while-locked" },
+      });
+      await within(onLockedRootEntered, "held locked root read inside syncCopyFromSource");
+
+      // Unlock custody and start Google Sign in again BEFORE releasing the held locked reply.
+      custody.state = "open";
+      const tokensBeforeSignIn = world.google.tokens.length;
+      const signInPromise = service.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+      await within(onSignInUseEntered, "Google Sign in joining in-flight drainPendingSync");
+      // Yield one tick so `ensureSyncedForUse` attaches to the in-flight `drainingSync` promise.
+      await Promise.resolve();
+
+      releaseLockedRoot();
+      await Promise.all([signInPromise, lockedUsePromise.catch(() => undefined)]);
+
+      // Assert NO stale pre-Replace secret was ever sent to Google's token endpoint.
+      const sentTokens = world.google.tokens.slice(tokensBeforeSignIn);
+      expect(sentTokens.length).toBeGreaterThan(0);
+      expect(sentTokens.some((form) => form.client_secret === SECOND_CLIENT_SECRET)).toBe(false);
+      expect(sentTokens.every((form) => form.client_secret === rotatedSecret)).toBe(true);
+
+      expect(existsSync(syncFile)).toBe(false);
+      const syncedMeta = (await entries()).find((entry) => entry.ref === giveCopy?.ref);
+      expect(syncedMeta?.source).toEqual({ ref: sourceEntry.ref, version: 2 });
+
+      world.clock.now += 4_000_000;
+      await expect(service.check("google")).resolves.toBeDefined();
+      expect(service.view().integrations.find((row) => row.id === "google")?.health).toBe("ok");
+    } finally {
+      releaseLockedRoot();
+      custody.read = realCustodyRead;
+      f.settings.use = originalUse;
+    }
+  }, 30_000);
+
+  it("preserves and retries pending Give source sync across transient OS EIO on secret-gives-sync.json and on source metadata without losing the sync", async () => {
+    const prepareRelockedSync = async (label: string) => {
+      const asksFile = join(scratchDir(`give-eio-${label}-`), "secret-asks.json");
+      const syncFile = join(dirname(asksFile), "secret-gives-sync.json");
+      const { world, f, custody, secretsDir, entries, heard, sourceEntry, service } =
+        await setupGoogleGiveWorld(asksFile);
+
+      await service.keepClient("google", DESKTOP_FILE);
+      await service.signIn("google", NOTICE_ACCEPTED);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected primary client");
+
+      const originalKeepHiddenEntry = f.settings.keepHiddenEntry.bind(f.settings);
+      let giveCopy: HiddenSecretIdentity | undefined;
+      f.settings.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (kept && input.source?.ref === sourceEntry.ref) {
+          giveCopy = { ref: kept.ref, version: kept.version, revision: kept.revision };
+        }
+        return kept;
+      };
+
+      const originalIdentity = f.settings.hiddenEntryIdentity.bind(f.settings);
+      let callsForEarlier = 0;
+      let fallbackReached!: () => void;
+      const onFallback = new Promise<void>((resolve) => {
+        fallbackReached = resolve;
+      });
+      let releaseFallback!: () => void;
+      const fallbackGate = new Promise<void>((resolve) => {
+        releaseFallback = resolve;
+      });
+      f.settings.hiddenEntryIdentity = async (ref) => {
+        if (ref === earlier.secret) {
+          callsForEarlier += 1;
+          if (callsForEarlier === 1) return { kind: "unavailable" };
+          if (callsForEarlier === 2) {
+            fallbackReached();
+            await fallbackGate;
+          }
+        }
+        return originalIdentity(ref);
+      };
+
+      const originalForgetHidden = f.settings.forgetHidden.bind(f.settings);
+      let relockedOnRetire = false;
+      f.settings.forgetHidden = async (ref, expected) => {
+        if (ref === earlier.secret && !relockedOnRetire) {
+          relockedOnRetire = true;
+          custody.state = "locked";
+        }
+        return originalForgetHidden(ref, expected);
+      };
+
+      const askAnswer = await f.settings.commandFor({ task: `task-eio-${label}` }).give?.({
+        id: `give-eio-${label}`,
+        reason: `Replace Google client secret for ${label} EIO test`,
+        secret: sourceEntry.ref,
+        to: { place: "google-client", name: "Google", with: { client: SECOND_CLIENT_ID } },
+      });
+      expect(askAnswer).toEqual({ give: `give-eio-${label}`, state: "waiting" });
+
+      const card = f.up().find((one) => one.id === cardOfUse(f));
+      if (!card) throw new Error("expected Give approval card");
+      const clickPromise = f.click(SECRET_GIVE_WORDS.allow, card);
+      await within(onFallback, `Give fallback for ${label} EIO test`);
+
+      const beforeSource = (await entries()).find((entry) => entry.ref === sourceEntry.ref);
+      if (!beforeSource || !giveCopy) throw new Error("expected source & staged Give copy");
+
+      const rotatedSecret = `GOCSPX-rotated-eio-${label}-v2`;
+      world.google.knobs.clients.set(SECOND_CLIENT_ID, rotatedSecret);
+      const replaceV2 = await f.settings.put({
+        ref: sourceEntry.ref,
+        label: beforeSource.label,
+        value: rotatedSecret,
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: beforeSource.version,
+        expectedRevision: beforeSource.revision,
+      });
+      expect(replaceV2.saved).toEqual({ ref: sourceEntry.ref, version: 2 });
+
+      releaseFallback();
+      await clickPromise;
+      await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+      expect(heard[0]?.state).toBe("given");
+      expect(existsSync(syncFile)).toBe(true);
+
+      return {
+        asksFile,
+        syncFile,
+        world,
+        f,
+        custody,
+        secretsDir,
+        entries,
+        sourceEntry,
+        service,
+        giveCopy,
+        rotatedSecret,
+      };
+    };
+
+    // 1. Transient OS EIO reading `secret-gives-sync.json` on restart: does NOT set `syncLoaded`,
+    //    refuses brokered use/broker rather than spending stale copy, preserves the ledger on disk,
+    //    and catches up cleanly on the next ordinary Google use once readability returns.
+    {
+      const {
+        asksFile,
+        syncFile,
+        world,
+        custody,
+        secretsDir,
+        sourceEntry,
+        giveCopy,
+        rotatedSecret,
+      } = await prepareRelockedSync("ledger");
+      const originalSyncJson = readFileSync(syncFile, "utf8");
+
+      let failSyncRead = true;
+      let reopenedOwner: ProtectedSecrets | undefined;
+      const reopened = new SecretsSettings({
+        open: async (initialize) => {
+          reopenedOwner = await ProtectedSecrets.open({
+            dir: secretsDir,
+            custody,
+            initialize,
+            environment: () => ({}),
+            authentication: { available: async () => true, confirm: async () => true },
+            copiesReplaced: (refs) => reopened.copiesReplaced(refs),
+          });
+          return reopenedOwner;
+        },
+        asksFile,
+        readGiveLedger: async (path) => {
+          if (failSyncRead && path === syncFile) {
+            throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+          }
+          return readFile(path, "utf8");
+        },
+        raise: () => {},
+        withdraw: () => {},
+        changed: () => {},
+      });
+      let reopenedService: IntegrationsService | undefined;
+      const reopenedBinding = googleIntegration({
+        root: world.dir,
+        keys: reopened,
+        endpoints: world.setup.endpoints,
+        open: async (url) => {
+          await (await fetch(url)).text();
+        },
+        now: () => world.clock.now,
+        changed: () => reopenedService?.changed(),
+        mcpPolicy: () => NO_MCP_POLICY,
+      });
+      cleanup.push(() => reopenedBinding.close?.());
+      reopenedService = new IntegrationsService({
+        store: new IntegrationSettingsStore(world.dir),
+        bindings: [reopenedBinding],
+      });
+      cleanup.push(() => reopenedService?.dispose());
+      for (const place of reopenedService.keyHandOver.places()) reopened.registerPlace(place);
+
+      custody.state = "open";
+      const tokensBefore = world.google.tokens.length;
+      await expect(
+        reopenedService.signIn("google", NOTICE_ACCEPTED, { connection: "google" }),
+      ).rejects.toThrow();
+      expect(
+        await reopened.broker({
+          id: "req-eio-broker",
+          reason: "Brokered Google call while sync ledger is unreadable",
+          broker: GOOGLE_BROKER,
+          input: {},
+        }),
+      ).toEqual({
+        request: "req-eio-broker",
+        state: "unavailable",
+      });
+      expect(world.google.tokens.slice(tokensBefore)).toEqual([]);
+      expect(readFileSync(syncFile, "utf8")).toBe(originalSyncJson);
+
+      // Restore ledger readability: next ordinary Google use catches up with NO Replace or restart.
+      failSyncRead = false;
+      await reopenedService.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+      world.clock.now += 4_000_000;
+      await expect(reopenedService.check("google")).resolves.toBeDefined();
+      expect(reopenedService.view().integrations.find((row) => row.id === "google")?.health).toBe(
+        "ok",
+      );
+      const sentTokens = world.google.tokens.slice(tokensBefore);
+      expect(sentTokens.length).toBeGreaterThan(0);
+      expect(sentTokens.some((form) => form.client_secret === SECOND_CLIENT_SECRET)).toBe(false);
+      expect(sentTokens.every((form) => form.client_secret === rotatedSecret)).toBe(true);
+      expect(existsSync(syncFile)).toBe(false);
+      const afterMeta = reopenedOwner ? await reopenedOwner.metadata() : [];
+      expect(afterMeta.find((entry) => entry.ref === giveCopy.ref)?.source).toEqual({
+        ref: sourceEntry.ref,
+        version: 2,
+      });
+    }
+
+    // 2. Transient OS read error on source vault metadata: `syncCopyFromSource` uses
+    //    `vault.inspectFile()` and returns `"unavailable"` (preserving `secret-gives-sync.json`)
+    //    instead of dropping the job as `"current"`, and catches up once source is readable again.
+    {
+      const {
+        syncFile,
+        world,
+        custody,
+        secretsDir,
+        entries,
+        sourceEntry,
+        service,
+        giveCopy,
+        rotatedSecret,
+      } = await prepareRelockedSync("source-meta");
+      const sourcePath = vaultValuePath(secretsDir, sourceEntry.ref);
+
+      custody.state = "open";
+      chmodSync(sourcePath, 0o000);
+      try {
+        const tokensBefore = world.google.tokens.length;
+        await expect(
+          service.signIn("google", NOTICE_ACCEPTED, { connection: "google" }),
+        ).rejects.toThrow();
+        expect(world.google.tokens.slice(tokensBefore)).toEqual([]);
+        expect(existsSync(syncFile)).toBe(true);
+
+        // Restore source metadata readability: next ordinary Google use catches up and renews.
+        chmodSync(sourcePath, 0o600);
+        await service.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+        world.clock.now += 4_000_000;
+        await expect(service.check("google")).resolves.toBeDefined();
+        expect(service.view().integrations.find((row) => row.id === "google")?.health).toBe("ok");
+        const sentTokens = world.google.tokens.slice(tokensBefore);
+        expect(sentTokens.length).toBeGreaterThan(0);
+        expect(sentTokens.some((form) => form.client_secret === SECOND_CLIENT_SECRET)).toBe(false);
+        expect(sentTokens.every((form) => form.client_secret === rotatedSecret)).toBe(true);
+        expect(existsSync(syncFile)).toBe(false);
+        const afterMeta = await entries();
+        expect(afterMeta.find((entry) => entry.ref === giveCopy.ref)?.source).toEqual({
+          ref: sourceEntry.ref,
+          version: 2,
+        });
+      } finally {
+        chmodSync(sourcePath, 0o600);
+      }
     }
   }, 30_000);
 });

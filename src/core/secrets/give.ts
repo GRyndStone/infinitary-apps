@@ -22,6 +22,7 @@ import {
   placeStands,
   validKeyPlaceNamed,
 } from "./keyPlaces";
+import type { SecretsAvailability } from "./protected";
 import { giveIntent, intentGive, type UseRequesters } from "./requesters";
 import { type EndedUseReceipt, mayHoldKey, type UseReceipt } from "./requests";
 import type { CopySyncResult } from "./secretGiveCopies";
@@ -250,14 +251,16 @@ export class SecretGives {
   private readonly pendingCleanup: HiddenSecretIdentity[] = [];
   private readonly cleanupFile: string | undefined;
   private cleanupLoaded: boolean;
-  private cleanupLoad: Promise<void> | undefined;
+  private cleanupDirty = false;
+  private cleanupLoad: Promise<boolean> | undefined;
   private cleanupQueue: Promise<void> = Promise.resolve();
   private cleanupVersion = 0;
   private drainingCleanup: Promise<void> | undefined;
   private readonly pendingSync: PendingCopySync[] = [];
   private readonly syncFile: string | undefined;
   private syncLoaded: boolean;
-  private syncLoad: Promise<void> | undefined;
+  private syncDirty = false;
+  private syncLoad: Promise<boolean> | undefined;
   private syncQueue: Promise<void> = Promise.resolve();
   private syncVersion = 0;
   private drainingSync: Promise<void> | undefined;
@@ -534,7 +537,10 @@ export class SecretGives {
     if (this.stagingRefs.has(entry.ref)) return true;
     if (this.inFlightCopies.some((copy) => sameCopy(copy, entry))) return true;
     await this.cleanupQueue.catch(() => undefined);
-    await this.loadCleanup();
+    // An unreadable cleanup ledger is treated conservatively as unavailable so
+    // `putWithCopies` never advances a potentially refused copy past it.
+    const loaded = await this.loadCleanup();
+    if (!loaded) return true;
     return this.pendingCleanup.some((copy) => sameCopy(copy, entry));
   }
 
@@ -552,6 +558,16 @@ export class SecretGives {
     }
   }
 
+  private async liveStatus(): Promise<SecretsAvailability> {
+    try {
+      const owner = await this.host.ready();
+      if (!owner) return "unavailable";
+      return await owner.protected.status();
+    } catch {
+      return "unavailable";
+    }
+  }
+
   private async liveMetadata(): Promise<VaultEntry[] | undefined> {
     try {
       const owner = await this.host.ready();
@@ -562,26 +578,42 @@ export class SecretGives {
     }
   }
 
-  private loadCleanup(): Promise<void> {
+  private loadCleanup(): Promise<boolean> {
     const file = this.cleanupFile;
-    if (!file) return Promise.resolve();
+    if (!file || this.cleanupLoaded) return Promise.resolve(true);
     this.cleanupLoad ??= (async () => {
       try {
         const read = this.host.options.readGiveLedger ?? ((path: string) => readFile(path, "utf8"));
-        const parsed = JSON.parse(await read(file)) as unknown;
-        if (!Array.isArray(parsed)) return;
-        for (const item of parsed) {
-          if (
-            isWrittenCopy(item) &&
-            !this.pendingCleanup.some((existing) => sameCopy(existing, item))
-          ) {
-            this.pendingCleanup.push(item);
+        let raw: string;
+        try {
+          raw = await read(file);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+            this.cleanupLoaded = true;
+            return true;
           }
+          // Non-ENOENT OS read error: keep unread so the next call retries and never overwrites disk.
+          return false;
         }
-      } catch {
-        // Missing or unreadable cleanup ledger leaves no entries to sweep blindly.
-      } finally {
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (
+                isWrittenCopy(item) &&
+                !this.pendingCleanup.some((existing) => sameCopy(existing, item))
+              ) {
+                this.pendingCleanup.push(item);
+              }
+            }
+          }
+        } catch {
+          // Malformed cleanup ledger leaves no entries to sweep blindly.
+        }
         this.cleanupLoaded = true;
+        return true;
+      } finally {
+        if (!this.cleanupLoaded) this.cleanupLoad = undefined;
       }
     })();
     return this.cleanupLoad;
@@ -609,10 +641,15 @@ export class SecretGives {
     const next = this.cleanupQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.loadCleanup();
+        const loaded = await this.loadCleanup();
         if (!this.pendingCleanup.some((existing) => sameCopy(existing, copy))) {
           this.pendingCleanup.push(copy);
+        }
+        if (loaded) {
           await this.saveCleanup();
+          this.cleanupDirty = false;
+        } else {
+          this.cleanupDirty = true;
         }
       });
     this.cleanupQueue = next;
@@ -623,11 +660,16 @@ export class SecretGives {
     const next = this.cleanupQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.loadCleanup();
+        const loaded = await this.loadCleanup();
         const index = this.pendingCleanup.findIndex((existing) => sameCopy(existing, copy));
         if (index === -1) return;
         this.pendingCleanup.splice(index, 1);
-        await this.saveCleanup();
+        if (loaded) {
+          await this.saveCleanup();
+          this.cleanupDirty = false;
+        } else {
+          this.cleanupDirty = true;
+        }
       });
     this.cleanupQueue = next;
     return next;
@@ -646,12 +688,21 @@ export class SecretGives {
   }
 
   private drainPendingCleanup(): Promise<void> {
-    if (this.cleanupLoaded && this.pendingCleanup.length === 0) return Promise.resolve();
+    if (this.cleanupLoaded && !this.cleanupDirty && this.pendingCleanup.length === 0)
+      return Promise.resolve();
     const run = async () => {
       for (;;) {
         const version = this.cleanupVersion;
         await this.cleanupQueue.catch(() => undefined);
-        await this.loadCleanup();
+        const loaded = await this.loadCleanup();
+        if (loaded && this.cleanupDirty) {
+          try {
+            await this.saveCleanup();
+            this.cleanupDirty = false;
+          } catch {
+            // Retain dirty flag for a later writable pass.
+          }
+        }
         const snapshot = [...this.pendingCleanup];
         if (snapshot.length === 0) {
           if (this.cleanupVersion === version) return;
@@ -672,26 +723,42 @@ export class SecretGives {
     return this.drainingCleanup;
   }
 
-  private loadSync(): Promise<void> {
+  private loadSync(): Promise<boolean> {
     const file = this.syncFile;
-    if (!file) return Promise.resolve();
+    if (!file || this.syncLoaded) return Promise.resolve(true);
     this.syncLoad ??= (async () => {
       try {
         const read = this.host.options.readGiveLedger ?? ((path: string) => readFile(path, "utf8"));
-        const parsed = JSON.parse(await read(file)) as unknown;
-        if (!Array.isArray(parsed)) return;
-        for (const item of parsed) {
-          if (
-            isPendingCopySync(item) &&
-            !this.pendingSync.some((existing) => samePendingSync(existing, item))
-          ) {
-            this.pendingSync.push(item);
+        let raw: string;
+        try {
+          raw = await read(file);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+            this.syncLoaded = true;
+            return true;
           }
+          // Non-ENOENT OS read error: keep unread so the next call retries and never overwrites disk.
+          return false;
         }
-      } catch {
-        // Missing or unreadable sync ledger leaves no entries to rewrite blindly.
-      } finally {
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (
+                isPendingCopySync(item) &&
+                !this.pendingSync.some((existing) => samePendingSync(existing, item))
+              ) {
+                this.pendingSync.push(item);
+              }
+            }
+          }
+        } catch {
+          // Malformed sync ledger leaves no entries to rewrite blindly.
+        }
         this.syncLoaded = true;
+        return true;
+      } finally {
+        if (!this.syncLoaded) this.syncLoad = undefined;
       }
     })();
     return this.syncLoad;
@@ -719,10 +786,15 @@ export class SecretGives {
     const next = this.syncQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.loadSync();
+        const loaded = await this.loadSync();
         if (!this.pendingSync.some((existing) => samePendingSync(existing, entry))) {
           this.pendingSync.push(entry);
+        }
+        if (loaded) {
           await this.saveSync();
+          this.syncDirty = false;
+        } else {
+          this.syncDirty = true;
         }
       });
     this.syncQueue = next;
@@ -733,11 +805,16 @@ export class SecretGives {
     const next = this.syncQueue
       .catch(() => undefined)
       .then(async () => {
-        await this.loadSync();
+        const loaded = await this.loadSync();
         const index = this.pendingSync.findIndex((existing) => samePendingSync(existing, entry));
         if (index === -1) return;
         this.pendingSync.splice(index, 1);
-        await this.saveSync();
+        if (loaded) {
+          await this.saveSync();
+          this.syncDirty = false;
+        } else {
+          this.syncDirty = true;
+        }
       });
     this.syncQueue = next;
     return next;
@@ -749,13 +826,22 @@ export class SecretGives {
    * advancing each copy before consumers open it and notifying targets once synced.
    */
   drainPendingSync(): Promise<void> {
-    if (this.syncLoaded && this.pendingSync.length === 0) return Promise.resolve();
+    if (this.syncLoaded && !this.syncDirty && this.pendingSync.length === 0)
+      return Promise.resolve();
     const run = async () => {
       const syncedRefs: string[] = [];
       for (;;) {
         const version = this.syncVersion;
         await this.syncQueue.catch(() => undefined);
-        await this.loadSync();
+        const loaded = await this.loadSync();
+        if (loaded && this.syncDirty) {
+          try {
+            await this.saveSync();
+            this.syncDirty = false;
+          } catch {
+            // Retain dirty flag for a later writable pass.
+          }
+        }
         const snapshot = [...this.pendingSync];
         if (snapshot.length === 0) {
           if (this.syncVersion === version) break;
@@ -787,6 +873,25 @@ export class SecretGives {
         this.drainingSync = undefined;
       });
     return this.drainingSync;
+  }
+
+  /**
+   * Gates brokered `use()`/`broker()` calls so a stale pre-Replace copy is never
+   * opened while any pending source sync remains unresolved or the sync ledger is
+   * unread. Retries once if an in-flight drain completed on stale locked/transient
+   * state while custody is now open; otherwise refuses as `"locked"` or `"unreadable"`.
+   */
+  async ensureSyncedForUse(): Promise<"ready" | "locked" | "unreadable"> {
+    if (this.syncLoaded && !this.syncDirty && this.pendingSync.length === 0) return "ready";
+    const joinedExisting = this.drainingSync !== undefined;
+    await this.drainPendingSync();
+    if (this.syncLoaded && this.pendingSync.length === 0) return "ready";
+    const status = await this.liveStatus();
+    if (joinedExisting || status === "available") {
+      await this.drainPendingSync();
+      if (this.syncLoaded && this.pendingSync.length === 0) return "ready";
+    }
+    return (await this.liveStatus()) === "locked" ? "locked" : "unreadable";
   }
 
   /** What holds any of these copies, by name. */
