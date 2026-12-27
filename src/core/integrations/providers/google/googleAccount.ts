@@ -223,6 +223,11 @@ export type GoogleShared = {
    * custody and every required secret have confirmed the absence, guarded by `clientGeneration`.
    */
   clearMissingClient: (own: GoogleClientRecord, expectedClientGen: number) => boolean;
+  /**
+   * Records in memory that live open custody confirmed `own`'s hidden client secret is unreadable,
+   * preserving `google-client.json` so Settings offers setup replacement for its intended target.
+   */
+  markClientUnreadable: (own: GoogleClientRecord, expectedClientGen: number) => boolean;
 };
 
 /** The person's own Desktop app client, as they give it: its id and its secret. */
@@ -274,6 +279,8 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
   let followUps: (() => void) | undefined;
   /** Typed per-connection cause of the current `unavailable` state, kept in memory so older builds still read `google.json`. */
   let unavailableCause: IntegrationUnavailableCause | undefined;
+  /** Live open custody confirmed this account's kept client entry is unreadable; in memory only so `google-client.json` stays untouched. */
+  let clientUnreadable = false;
   const stopFollowUps = () => {
     followUps?.();
     followUps = undefined;
@@ -283,6 +290,8 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     const nextCause = health === "unavailable" ? cause : undefined;
     const causeChanged = unavailableCause !== nextCause;
     unavailableCause = nextCause;
+    if (health === "ok") clientUnreadable = false;
+    else if (nextCause === "client-unreadable") clientUnreadable = true;
     const record = store.read();
     if (!record) return;
     const healthChanged = record.health !== health;
@@ -483,6 +492,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         throw new Error(`Google did not renew the sign-in (status ${response.status}).`);
       }
       access = { token: issued.accessToken, expiresAt: issued.expiresAt };
+      clientUnreadable = false;
       // Google may hand a new lasting key: it replaces the old one in place, under its reference.
       if (issued.refreshToken)
         await options.keys.keepHidden({
@@ -836,6 +846,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     store.remove();
     if (withClient) {
       clients.remove();
+      clientUnreadable = false;
       shared.bumpClientGeneration();
     }
     access = undefined;
@@ -909,6 +920,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     shared.bumpClientGeneration();
     if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self))
       await options.keys.forgetHidden(earlier.secret);
+    clientUnreadable = false;
     if (unavailableCause === "client-unreadable") unavailableCause = undefined;
     // A sign-in made with the client just replaced can no longer renew: say so
     // now, as its next renewal would, so the row offers Sign in again.
@@ -929,6 +941,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     }
     access = { token: other.issued.accessToken, expiresAt: other.issued.expiresAt };
     unavailableCause = undefined;
+    clientUnreadable = false;
     store.write({
       account: other.account,
       scopes: other.issued.scopes,
@@ -1053,6 +1066,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     if (!settle()) return ended();
     access = { token: issued.accessToken, expiresAt: issued.expiresAt };
     unavailableCause = undefined;
+    clientUnreadable = false;
     store.write({
       account,
       scopes: issued.scopes,
@@ -1108,6 +1122,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       return {
         kept: own !== undefined,
         ...(own?.refused ? { refused: own.refused.error } : {}),
+        ...(own && clientUnreadable ? { unreadable: true as const } : {}),
         ...(record?.endsAt !== undefined ? { endsAt: record.endsAt } : {}),
         ...(options.client ? { runClient: true as const } : {}),
         ...(record && mcp ? { mcp } : {}),
@@ -1117,9 +1132,18 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     /** Marks this account as needing re-auth after its orphaned client record was cleared. */
     markClientMissing: () => {
       unavailableCause = undefined;
+      clientUnreadable = false;
       const signed = store.read();
       if (signed && signed.health !== "needs_reauth")
         store.write({ ...signed, health: "needs_reauth" });
+    },
+    /** Marks this account's kept client entry confirmed unreadable while preserving `google-client.json`. */
+    markClientUnreadable: (own: GoogleClientRecord): boolean => {
+      const current = clients.read();
+      if (current?.id !== own.id || current.secret !== own.secret) return false;
+      if (clientUnreadable) return false;
+      clientUnreadable = true;
+      return true;
     },
     /** This account's row, when it is signed in. */
     connection: (): IntegrationConnection | undefined => {
