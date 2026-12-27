@@ -559,18 +559,18 @@ export class StandbyStream {
     }
     const target = this.seq;
     const stream = this.stream;
-    const holds = () =>
-      this.active &&
-      !this.disposed &&
-      this.stream === stream &&
-      [...this.followers.values()].some(
+    const holds = () => {
+      if (!this.active || this.disposed) return false;
+      const sameStream = this.stream === stream;
+      return [...this.followers.values()].some(
         (follower) =>
           !follower.stopped &&
-          ((follower.ack !== null && follower.ack < target) || follower.resyncing) &&
+          ((sameStream && follower.ack !== null && follower.ack < target) || follower.resyncing) &&
           follower.phase !== "away" &&
           follower.phase !== "needs-update" &&
           this.host.inReach(follower.deviceId),
       );
+    };
     if (!holds()) return Promise.resolve();
     return new Promise((resolve) => {
       const check = () => {
@@ -815,8 +815,13 @@ export class StandbyStream {
 
   /** A log read part way was lost: a new stream, and every copy takes a full copy. */
   private restartStream(): void {
-    for (const entry of this.entries)
-      rmSync(join(this.host.stagingDir, "log", `${entry.seq}`), { force: true });
+    for (const entry of this.entries) {
+      try {
+        rmSync(join(this.host.stagingDir, "log", `${entry.seq}`), { force: true });
+      } catch {
+        // Best-effort cleanup when the log staging directory itself refused writes.
+      }
+    }
     this.entries = [];
     this.keptBytes = 0;
     this.stream = randomUUID();
@@ -824,9 +829,15 @@ export class StandbyStream {
     this.logs.forgetPlaces();
     for (const db of this.host.pagesDatabases()) this.readLog(db, false);
     for (const follower of this.followers.values()) {
+      const wasFollowing = follower.ack !== null || follower.resyncing;
       follower.ack = null;
-      follower.resyncing = false;
+      follower.resyncing =
+        wasFollowing &&
+        follower.phase !== "away" &&
+        follower.phase !== "needs-update" &&
+        this.host.inReach(follower.deviceId);
       follower.lastRefusedPath = null;
+      follower.sent.clear();
       follower.phase = "hello";
       follower.wake?.();
     }
@@ -1279,7 +1290,8 @@ export class StandbyStream {
         this.setPhase(follower, "idle");
         this.emit();
         await this.tellHome(follower);
-        if (follower.ack !== null && follower.ack < this.seq) continue;
+        if (follower.ack === null) return;
+        if (follower.ack < this.seq) continue;
         await this.sleep(follower, null);
         if (!this.host.inReach(follower.deviceId)) {
           follower.ack = null;
@@ -1303,22 +1315,34 @@ export class StandbyStream {
   }
 
   private async sendBatch(follower: Follower, ack: number): Promise<void> {
-    const batch = await resolveBatchPrefix({
-      entries: this.entries,
-      ack,
-      initialAt: follower.ackAt ?? this.now(),
-      pieceBytes: PIECE,
-      ...(this.host.maxStagingBytes !== undefined
-        ? { maxStagingBytes: this.host.maxStagingBytes }
-        : {}),
-      preferFirstPath: follower.lastRefusedPath,
-      readPages: (entry) => readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`)),
-      fileChange: (entry, batchSent, onRelease) =>
-        this.fileChange(follower, entry, batchSent, onRelease),
-    });
+    const stream = this.stream;
+    let batch: Awaited<ReturnType<typeof resolveBatchPrefix>>;
+    try {
+      batch = await resolveBatchPrefix({
+        entries: this.entries,
+        ack,
+        initialAt: follower.ackAt ?? this.now(),
+        pieceBytes: PIECE,
+        ...(this.host.maxStagingBytes !== undefined
+          ? { maxStagingBytes: this.host.maxStagingBytes }
+          : {}),
+        preferFirstPath: follower.lastRefusedPath,
+        readPages: (entry) => readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`)),
+        fileChange: (entry, batchSent, onRelease) =>
+          this.fileChange(follower, entry, batchSent, onRelease),
+      });
+    } catch (error) {
+      if (stream !== this.stream) return;
+      throw error;
+    }
+    if (stream !== this.stream) {
+      await batch.releaseAll();
+      return;
+    }
     try {
       const sentBlobs = new Set<string>();
       for (const blob of batch.pendingBlobs) {
+        if (stream !== this.stream) return;
         if (sentBlobs.has(blob.sha256)) continue;
         sentBlobs.add(blob.sha256);
         if (blob.kind === "buffer") await this.sendBlob(follower, blob.data);
@@ -1327,10 +1351,11 @@ export class StandbyStream {
     } finally {
       await batch.releaseAll();
     }
+    if (stream !== this.stream) return;
     const answer = standbyOrders[STANDBY_APPLY_ORDER].response.parse(
       await this.ask(follower, STANDBY_APPLY_ORDER, [
         {
-          stream: this.stream,
+          stream,
           from: ack,
           through: batch.last,
           at: batch.lastAt,
@@ -1338,6 +1363,9 @@ export class StandbyStream {
         },
       ]),
     );
+    // Ignore old-generation APPLY replies after a stream rotation so stale ack/sent
+    // state can never be installed on the new stream.
+    if (stream !== this.stream) return;
     if (!answer.ok) {
       follower.resyncing = true;
       follower.ack = null;
@@ -1645,7 +1673,6 @@ export class StandbyStream {
       going();
       if (stream !== this.stream) {
         follower.ack = null;
-        follower.resyncing = false;
         return;
       }
       follower.ack = seq;
