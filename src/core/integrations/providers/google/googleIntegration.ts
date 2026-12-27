@@ -317,9 +317,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     );
 
   const expectedFor = (entry: StagedSecretEntry) =>
-    entry.version !== undefined ||
-    entry.revision !== undefined ||
-    entry.corruptDigest !== undefined
+    entry.version !== undefined || entry.revision !== undefined || entry.corruptDigest !== undefined
       ? {
           ...(entry.version !== undefined ? { version: entry.version } : {}),
           ...(entry.revision !== undefined ? { revision: entry.revision } : {}),
