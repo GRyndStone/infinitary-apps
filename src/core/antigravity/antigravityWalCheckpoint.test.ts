@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { freshDatabase } from "../../../tests/helpers/database";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { appPathsFor, crewmateSessionsDir } from "../paths";
@@ -14,6 +14,7 @@ import {
   checkpointAntigravityWals,
   checkpointCrewWals,
 } from "./antigravityHomes";
+import { scheduleIdleCrewHomeCheckpoint, WAL_CHECKPOINT_RETRY_MAX } from "./antigravitySession";
 
 /**
  * Antigravity WAL checkpointing on exit and task close.
@@ -135,8 +136,9 @@ describe("checkpointAntigravityWals bounded check", () => {
             protectedDbs.push(target);
           }
 
-          const checkpointed = await checkpointAntigravityWals(crewHome);
-          expect(checkpointed.sort()).toEqual(realDbs.map((db) => db.path).sort());
+          const result = await checkpointAntigravityWals(crewHome);
+          expect(result.checkpointed.sort()).toEqual(realDbs.map((db) => db.path).sort());
+          expect(result.busy).toEqual([]);
 
           for (const db of realDbs) {
             expect(walBytes(db.path)).toBe(0);
@@ -149,7 +151,10 @@ describe("checkpointAntigravityWals bounded check", () => {
           expect(existsSync(join(realCliDir, "notes.txt-wal"))).toBe(true);
 
           // Second call is idempotent and does nothing once WALs are gone.
-          expect(await checkpointAntigravityWals(crewHome)).toEqual([]);
+          expect(await checkpointAntigravityWals(crewHome)).toEqual({
+            checkpointed: [],
+            busy: [],
+          });
           checked += 1;
         }
       }
@@ -191,10 +196,127 @@ describe("checkpointAntigravityWals bounded check", () => {
     makeWalDb(directDb, [[7, "direct"]]);
     expect(walBytes(directDb)).toBeGreaterThan(0);
     const folded = await sqliteThread().truncateLog(directDb);
+    expect(folded.busy).toBe(false);
     expect(folded.frames).toBe(0);
     expect(folded.folded).toBe(0);
     expect(walBytes(directDb)).toBe(0);
     expect(readRows(directDb)).toEqual([{ id: 7, val: "direct" }]);
-    expect(await checkpointCrewWals(recordDir)).toEqual([]);
+    expect(await checkpointCrewWals(recordDir)).toEqual({ checkpointed: [], busy: [] });
+  });
+
+  it("refuses symlinked task, sessions, and antigravity ancestors under the trusted crewmates root", async () => {
+    const cases = ["linked-task", "linked-sessions", "linked-antigravity"] as const;
+    for (const kind of cases) {
+      const root = scratchDir(`infinitary-agy-wal-ancestor-${kind}-`);
+      const paths = appPathsFor(join(root, "app"));
+      mkdirSync(paths.crewmatesDir, { recursive: true });
+      const outside = join(root, "outside");
+      const outsideConv = join(
+        outside,
+        ...(kind === "linked-task"
+          ? ["sessions", "antigravity", "antigravity-cli", "conversations"]
+          : kind === "linked-sessions"
+            ? ["antigravity", "antigravity-cli", "conversations"]
+            : ["antigravity-cli", "conversations"]),
+      );
+      mkdirSync(outsideConv, { recursive: true });
+      const outsideDb = join(outsideConv, "secret.db");
+      makeWalDb(outsideDb, [[1, "untouched".repeat(300)]]);
+      const beforeWal = walBytes(outsideDb);
+      expect(beforeWal).toBeGreaterThan(0);
+
+      const taskId = `task-${kind}`;
+      if (kind === "linked-task") {
+        symlinkSync(outside, join(paths.crewmatesDir, taskId));
+      } else if (kind === "linked-sessions") {
+        mkdirSync(join(paths.crewmatesDir, taskId), { recursive: true });
+        symlinkSync(outside, join(paths.crewmatesDir, taskId, "sessions"));
+      } else {
+        mkdirSync(join(paths.crewmatesDir, taskId, "sessions"), { recursive: true });
+        symlinkSync(outside, join(paths.crewmatesDir, taskId, "sessions", "antigravity"));
+      }
+
+      const sessionsDir = crewmateSessionsDir(paths, taskId);
+      // Both explicit trustedRoot and derived crewRecordTrustedRoot refuse the link chain.
+      expect(await checkpointCrewWals(sessionsDir, { trustedRoot: paths.crewmatesDir })).toEqual({
+        checkpointed: [],
+        busy: [],
+      });
+      expect(await checkpointCrewWals(sessionsDir)).toEqual({ checkpointed: [], busy: [] });
+
+      // TaskTempFiles on task close also refuses the symlinked ancestor chain.
+      const tasks = new TaskService({ db: freshDatabase(), now: () => 1_000, strict: true });
+      seedTask(tasks, { id: taskId, title: taskId, status: "cancelled" });
+      const temp = new TaskTempFiles({
+        paths,
+        tasks,
+        deleteInBackground: () => {},
+        now: () => 2_000,
+      });
+      await temp.sweep();
+      expect(walBytes(outsideDb)).toBe(beforeWal);
+    }
+  });
+
+  it("keeps SQLite TRUNCATE busy rows distinct from success and retries with a bound after the reader clears", async () => {
+    const base = scratchDir("infinitary-agy-wal-busy-");
+    const crewHome = join(base, "antigravity");
+    const convDir = join(crewHome, "antigravity-cli", "conversations");
+    mkdirSync(convDir, { recursive: true });
+    const dbPath = join(convDir, "locked.db");
+    makeWalDb(dbPath, [
+      [1, "held-a"],
+      [2, "held-b".repeat(400)],
+    ]);
+    expect(walBytes(dbPath)).toBeGreaterThan(0);
+
+    // Hold a real SQLite read transaction so PRAGMA wal_checkpoint(TRUNCATE) reports busy = 1.
+    const reader = new Database(dbPath, { readonly: true });
+    try {
+      reader.exec("BEGIN");
+      reader.prepare("SELECT COUNT(*) FROM items").get();
+
+      const raw = await sqliteThread().truncateLog(dbPath);
+      expect(raw.busy).toBe(true);
+      expect(walBytes(dbPath)).toBeGreaterThan(0);
+
+      const direct = await checkpointAntigravityWals(crewHome);
+      expect(direct).toEqual({ checkpointed: [], busy: [dbPath] });
+
+      // Schedule through the shared idle-home gate: initial attempt sees busy, then retry folds once reader clears.
+      await scheduleIdleCrewHomeCheckpoint(crewHome, { retryBaseMs: 40 });
+      expect(walBytes(dbPath)).toBeGreaterThan(0);
+      reader.exec("ROLLBACK");
+    } finally {
+      reader.close();
+    }
+
+    await vi.waitFor(() => expect(walBytes(dbPath)).toBe(0), { timeout: 2_000, interval: 20 });
+    expect(readRows(dbPath)).toEqual([
+      { id: 1, val: "held-a" },
+      { id: 2, val: "held-b".repeat(400) },
+    ]);
+
+    // Bounded retries: a permanently busy checkpoint stops after 1 + WAL_CHECKPOINT_RETRY_MAX attempts.
+    const boundBase = scratchDir("infinitary-agy-wal-busy-bound-");
+    const boundHome = join(boundBase, "antigravity");
+    const boundConv = join(boundHome, "antigravity-cli", "conversations");
+    mkdirSync(boundConv, { recursive: true });
+    const boundDb = join(boundConv, "stuck.db");
+    makeWalDb(boundDb, [[1, "stuck"]]);
+    let calls = 0;
+    await scheduleIdleCrewHomeCheckpoint(boundHome, {
+      retryBaseMs: 10,
+      truncate: async () => {
+        calls += 1;
+        return { busy: true, frames: 2, folded: 0 };
+      },
+    });
+    await vi.waitFor(() => expect(calls).toBe(1 + WAL_CHECKPOINT_RETRY_MAX), {
+      timeout: 2_000,
+      interval: 15,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(calls).toBe(1 + WAL_CHECKPOINT_RETRY_MAX);
   });
 });

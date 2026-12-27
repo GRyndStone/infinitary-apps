@@ -367,6 +367,11 @@ export const LIMITS: Record<string, Record<string, LimitEntry>> = {
       "bounds one saved account row and its request; a longer list is refused whole, and All projects covers every project",
     ),
   },
+  "src/core/antigravity/antigravitySession.ts": {
+    WAL_CHECKPOINT_RETRY_MAX: physical(
+      "stops exponential retries after three busy attempts so a persistently held reader never spins; the next exit or task close folds the WAL",
+    ),
+  },
   "src/core/antigravity/antigravityUsage.ts": {
     REPORT_OUTPUT_MAX_BYTES: physical("the read stops and counts as unreadable; the last reading is kept"),
   },

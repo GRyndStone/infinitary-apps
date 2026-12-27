@@ -74,11 +74,14 @@ export type LogTruncating = {
    * external writer (such as `agy`) exits so stale `-wal` files do not linger
    * on disk or trigger repeated standby backups.
    */
-  truncateLog(path: string): Promise<FoldedLog>;
+  truncateLog(path: string): Promise<TruncatedLog>;
 };
 
 /** A write-ahead log's length in frames, and how many of them, from its first, are in the database's file. */
 export type FoldedLog = { frames: number; folded: number };
+
+/** Result of `PRAGMA wal_checkpoint(TRUNCATE)`: `busy` is true when a live reader/writer blocked full truncation. */
+export type TruncatedLog = FoldedLog & { busy: boolean };
 
 type Ask =
   | { kind: "open"; path: string; setup: string; mustExist: boolean }
@@ -186,8 +189,8 @@ function answer(ask) {
       // Short busy timeout so an unexpected live reader/writer yields without stalling the shared thread.
       const db = new Database(ask.path, { fileMustExist: true, timeout: 250 });
       try {
-        const [{ log, checkpointed }] = db.pragma("wal_checkpoint(TRUNCATE)");
-        return { frames: log, folded: checkpointed };
+        const [{ busy, log, checkpointed }] = db.pragma("wal_checkpoint(TRUNCATE)");
+        return { busy: busy !== 0, frames: log, folded: checkpointed };
       } finally {
         db.close();
       }
@@ -253,8 +256,8 @@ class SqliteWorker implements SqliteThread, LogFolding, LogTruncating {
     return this.ask({ kind: "foldLog", path, from }) as Promise<FoldedLog>;
   }
 
-  truncateLog(path: string): Promise<FoldedLog> {
-    return this.ask({ kind: "truncateLog", path }) as Promise<FoldedLog>;
+  truncateLog(path: string): Promise<TruncatedLog> {
+    return this.ask({ kind: "truncateLog", path }) as Promise<TruncatedLog>;
   }
 
   private ask(ask: Ask): Promise<unknown> {

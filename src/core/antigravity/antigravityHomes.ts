@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { chmod, lstat, mkdir, readdir, rename, rm } from "../plainFs";
-import { sqliteThread } from "../storage/sqliteThread";
+import { sqliteThread, type TruncatedLog } from "../storage/sqliteThread";
 import { AGY_OWN_TOKEN_FILE_NAMES, ANTIGRAVITY_APP_DATA_DIR_NAME } from "./antigravityFolder";
 
 /** The crewmate's own program folder, at the top of its record folder. */
@@ -93,26 +94,55 @@ export async function removeStore(store: string, trashDir?: string): Promise<boo
   return true;
 }
 
+export type WalCheckpointResult = {
+  checkpointed: string[];
+  busy: string[];
+};
+
+export type WalCheckpointOptions = {
+  /**
+   * Trusted app-owned ancestor directory (such as `paths.crewmatesDir`): every
+   * segment strictly below it up to `antigravity-cli` must be a real directory
+   * (never a symbolic link) before any writable SQLite path is opened.
+   */
+  trustedRoot?: string;
+  truncate?: (path: string) => Promise<TruncatedLog>;
+};
+
+/**
+ * Derives the trusted ancestor directory for a task session record folder
+ * (`<crewmatesDir>/<taskId>/sessions` -> `<crewmatesDir>`, otherwise `dirname(recordDir)`).
+ */
+export function crewRecordTrustedRoot(recordDir: string): string {
+  const full = resolve(recordDir);
+  return basename(full) === "sessions" ? dirname(dirname(full)) : dirname(full);
+}
+
 /**
  * Folds and truncates SQLite write-ahead logs `agy` left inside a program
  * folder (`antigravity-cli/*.db` and `antigravity-cli/conversations/*.db`)
  * once no `agy` process runs in that folder. Runs off the main thread on the
  * shared SQLite worker so idle `-wal` files do not linger on disk or churn
- * standby copies. Never follows symlinks (a symlinked `antigravity-cli`
- * points to an account's shared folder) and never throws.
+ * standby copies. Never follows symlinks across the validated ancestor chain
+ * or leaf paths, keeps busy checkpoints distinct from successes, and never throws.
  */
 export async function checkpointAntigravityWals(
   crewHome: string,
-  truncate: (path: string) => Promise<unknown> = (path) => sqliteThread().truncateLog(path),
-): Promise<string[]> {
+  options: WalCheckpointOptions = {},
+): Promise<WalCheckpointResult> {
+  const truncate = options.truncate ?? ((path: string) => sqliteThread().truncateLog(path));
   const folder = join(crewHome, ANTIGRAVITY_APP_DATA_DIR_NAME);
   try {
-    if (!(await realFolder(crewHome)) || !(await realFolder(folder))) return [];
+    const validAncestors = options.trustedRoot
+      ? await realSubdir(options.trustedRoot, folder)
+      : (await realFolder(crewHome)) && (await realFolder(folder));
+    if (!validAncestors) return { checkpointed: [], busy: [] };
   } catch (caught) {
     if (!isGone(caught)) console.warn(`[antigravity] could not read ${folder}:`, caught);
-    return [];
+    return { checkpointed: [], busy: [] };
   }
   const checkpointed: string[] = [];
+  const busy: string[] = [];
   for (const dir of [folder, join(folder, "conversations")]) {
     let names: string[];
     try {
@@ -134,27 +164,67 @@ export async function checkpointAntigravityWals(
         if (!(await lstat(dbPath)).isFile()) continue;
         const walStat = await lstat(walPath);
         if (!walStat.isFile() || walStat.size === 0) continue;
-        await truncate(dbPath);
-        checkpointed.push(dbPath);
+        const result = await truncate(dbPath);
+        if (result.busy) busy.push(dbPath);
+        else checkpointed.push(dbPath);
       } catch (caught) {
-        if (!isGone(caught)) console.warn(`[antigravity] could not checkpoint ${dbPath}:`, caught);
+        if (isBusySqliteError(caught)) {
+          busy.push(dbPath);
+        } else if (!isGone(caught)) {
+          console.warn(`[antigravity] could not checkpoint ${dbPath}:`, caught);
+        }
       }
     }
   }
-  return checkpointed;
+  return { checkpointed, busy };
 }
 
 /** Checkpoints any Antigravity WAL files under a task's session record folder (`antigravity/`). */
 export function checkpointCrewWals(
   recordDir: string,
-  truncate?: (path: string) => Promise<unknown>,
-): Promise<string[]> {
-  return checkpointAntigravityWals(join(recordDir, CREW_HOME_NAME), truncate);
+  options: WalCheckpointOptions = {},
+): Promise<WalCheckpointResult> {
+  return checkpointAntigravityWals(join(recordDir, CREW_HOME_NAME), {
+    ...options,
+    trustedRoot: options.trustedRoot ?? crewRecordTrustedRoot(recordDir),
+  });
+}
+
+/**
+ * True when `target` is strictly inside `trustedRoot` and every segment below
+ * `trustedRoot` up to and including `target` is a real directory (`lstat`),
+ * never a symbolic link.
+ */
+async function realSubdir(trustedRoot: string, target: string): Promise<boolean> {
+  const base = resolve(trustedRoot);
+  const full = resolve(target);
+  const rel = relative(base, full);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  if (!(await stat(base)).isDirectory()) return false;
+  let current = base;
+  for (const part of rel.split(sep)) {
+    if (!part || part === ".") continue;
+    current = join(current, part);
+    if (!(await realFolder(current))) return false;
+  }
+  return true;
 }
 
 /** A folder as it stands, never through a link: `lstat` reads a link as no folder. */
 async function realFolder(path: string): Promise<boolean> {
   return (await lstat(path)).isDirectory();
+}
+
+function isBusySqliteError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  if (
+    typeof code === "string" &&
+    (code === "SQLITE_BUSY" || code.startsWith("SQLITE_BUSY_") || code === "SQLITE_LOCKED")
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /database (?:is|table is) locked/i.test(message);
 }
 
 function isGone(error: unknown): boolean {
