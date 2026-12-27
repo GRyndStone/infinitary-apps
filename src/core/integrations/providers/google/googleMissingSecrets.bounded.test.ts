@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import * as m from "@shared/i18n/messages.generated";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
+import { NO_MCP_POLICY } from "@shared/mcpPolicy";
 import { secretsViewSchema } from "@shared/secrets";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -15,8 +16,10 @@ import {
 import { googleWorld, probeArrived } from "../../../../../tests/helpers/googleWorld";
 import { allowIntegrationReads } from "../../../../../tests/helpers/integrationApprovals";
 import { sha256 } from "../../../secrets/custody";
+import { lateSecretKeys } from "../../../secrets/lateSecretKeys";
 import { GOOGLE_SCOPES } from "./client";
 import { GOOGLE_BROKER, SECRETS_LOCKED, SIGN_IN_AGAIN } from "./googleAccount";
+import { googleIntegration } from "./googleIntegration";
 import {
   GOOGLE_ACCOUNTS_FOLDER,
   GoogleClientStore,
@@ -1250,8 +1253,37 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       },
     });
 
+    const holdNextClientKeepHidden = (world: Awaited<ReturnType<typeof googleWorld>>) => {
+      const originalKeepHidden = world.keys.keys.keepHidden.bind(world.keys.keys);
+      let arrived!: () => void;
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        arrived = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let held = false;
+      let ref: string | undefined;
+      world.keys.keys.keepHidden = async (input) => {
+        const keptRef = await originalKeepHidden(input);
+        if (!held && input.label === "Google client") {
+          held = true;
+          ref = keptRef;
+          arrived();
+          await gate;
+        }
+        return keptRef;
+      };
+      return {
+        paused,
+        release,
+        stagedRef: () => ref,
+      };
+    };
+
     // 1. Overlapping save while Window A is suspended inside keepHidden():
-    //    - While reserved, listing the still-damaged slot mints NO new recovery token.
+    //    - While reserved, listing the still-damaged slot keeps recovery bound with a busy token.
     //    - Even if another writer replaces the client (without recovery) and completes sign-in
     //      before Window A resumes, Window A declines publication, leaves Window B's client &
     //      healthy sign-in intact, and deletes its unused staged hidden entry (zero leaks).
@@ -1270,30 +1302,11 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
         ?.client?.recovery;
       if (!recoveryA) throw new Error("expected recovery token for Window A");
 
-      const originalKeepHidden = world.keys.keys.keepHidden.bind(world.keys.keys);
-      let arrived!: () => void;
-      let release!: () => void;
-      const pausedAtKeepHidden = new Promise<void>((resolve) => {
-        arrived = resolve;
-      });
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let heldOnce = false;
-      world.keys.keys.keepHidden = async (input) => {
-        const ref = await originalKeepHidden(input);
-        if (!heldOnce && input.label === "Google client") {
-          heldOnce = true;
-          arrived();
-          await gate;
-        }
-        return ref;
-      };
-
+      const hold = holdNextClientKeepHidden(world);
       const windowASave = world.integrations
         .keepClient("google", CLIENT_A_FILE, { recovery: recoveryA })
         .catch((error: unknown) => error);
-      await pausedAtKeepHidden;
+      await hold.paused;
 
       // Slot is reserved: listing the still-damaged account keeps recovery bound with a distinct
       // non-redeemable busy token (never suppressing recovery into an unbound ordinary write).
@@ -1326,7 +1339,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
         "utf8",
       );
 
-      release();
+      hold.release();
       const err = await windowASave;
       expect(err).toBeInstanceOf(Error);
       expect((err as Error).message).toBe(m.integrationsMcpEditChanged());
@@ -1380,30 +1393,11 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
           redirect_uris: ["http://localhost"],
         },
       });
-      const originalKeepHidden = world.keys.keys.keepHidden.bind(world.keys.keys);
-      let arrived!: () => void;
-      let release!: () => void;
-      const pausedAtKeepHidden = new Promise<void>((resolve) => {
-        arrived = resolve;
-      });
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let heldOnce = false;
-      world.keys.keys.keepHidden = async (input) => {
-        const ref = await originalKeepHidden(input);
-        if (!heldOnce && input.label === "Google client") {
-          heldOnce = true;
-          arrived();
-          await gate;
-        }
-        return ref;
-      };
-
+      const hold = holdNextClientKeepHidden(world);
       const windowASave = world.integrations
         .keepClient("google", WRONG_SECRET_SAME_ID, { recovery: recoveryA })
         .catch((error: unknown) => error);
-      await pausedAtKeepHidden;
+      await hold.paused;
 
       // Window B repairs OWN_CLIENT_ID in place with the real secret and signs in.
       await world.integrations.keepClient("google", DESKTOP_FILE);
@@ -1416,7 +1410,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
         "utf8",
       );
 
-      release();
+      hold.release();
       const err = await windowASave;
       expect(err).toBeInstanceOf(Error);
       expect((err as Error).message).toBe(m.integrationsMcpEditChanged());
@@ -1437,7 +1431,6 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     //    recreate client metadata or the deleted slot folder, and deletes the staged hidden entry.
     {
       const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
-      // Connect primary account + second account so we test removing a further slot folder too.
       await world.integrations.keepClient("google", DESKTOP_FILE);
       await world.integrations.signIn("google", NOTICE_ACCEPTED);
       await probeArrived(world);
@@ -1451,7 +1444,6 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       const secondClient = new GoogleClientStore(secondFolder).read();
       if (!secondClient) throw new Error("expected second account client record");
 
-      // Corrupt both accounts' client secrets and trigger client-unreadable on each.
       const primaryClient = new GoogleClientStore(world.dir).read();
       if (!primaryClient) throw new Error("expected primary client record");
       mutateVaultEntry(world.keys.dir, primaryClient.secret, "corrupt-sealed");
@@ -1469,31 +1461,8 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
         .integrations.find((row) => row.id === secondId)?.client?.recovery;
       if (!secondRecovery) throw new Error("expected recovery token for second account");
 
-      const originalKeepHidden = world.keys.keys.keepHidden.bind(world.keys.keys);
-      const holdNextKeepHidden = () => {
-        let arrived!: () => void;
-        let release!: () => void;
-        const paused = new Promise<void>((resolve) => {
-          arrived = resolve;
-        });
-        const gate = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        let held = false;
-        world.keys.keys.keepHidden = async (input) => {
-          const ref = await originalKeepHidden(input);
-          if (!held && input.label === "Google client") {
-            held = true;
-            arrived();
-            await gate;
-          }
-          return ref;
-        };
-        return { paused, release };
-      };
-
       // 3a. Remove further slot while its recovery save is suspended in keepHidden().
-      const holdSecond = holdNextKeepHidden();
+      const holdSecond = holdNextClientKeepHidden(world);
       const staleSecondSave = world.integrations
         .keepClient("google", CLIENT_A_FILE, { recovery: secondRecovery })
         .catch((error: unknown) => error);
@@ -1514,7 +1483,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
         .view()
         .integrations.find((row) => row.id === "google")?.client?.recovery;
       if (!primaryRecovery) throw new Error("expected recovery token for primary account");
-      const holdPrimary = holdNextKeepHidden();
+      const holdPrimary = holdNextClientKeepHidden(world);
       const stalePrimarySave = world.integrations
         .keepClient("google", CLIENT_A_FILE, { recovery: primaryRecovery })
         .catch((error: unknown) => error);
@@ -1530,7 +1499,6 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       expect(new GoogleClientStore(world.dir).read()).toBeUndefined();
       expect(new GoogleSignInStore(world.dir).read()).toBeUndefined();
       expect(world.integrations.view().integrations).toHaveLength(0);
-      // Zero hidden entries and zero vault value files remain after both accounts removed.
       expect(await world.keys.entries()).toHaveLength(0);
       expect(vaultFiles(world.keys.dir)).toHaveLength(0);
     }
@@ -1554,30 +1522,11 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
         ?.client?.recovery;
       if (!recoveryA) throw new Error("expected recovery token for Window A");
 
-      const originalKeepHidden = world.keys.keys.keepHidden.bind(world.keys.keys);
-      let arrived!: () => void;
-      let release!: () => void;
-      const pausedAtKeepHidden = new Promise<void>((resolve) => {
-        arrived = resolve;
-      });
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let heldOnce = false;
-      world.keys.keys.keepHidden = async (input) => {
-        const ref = await originalKeepHidden(input);
-        if (!heldOnce && input.label === "Google client") {
-          heldOnce = true;
-          arrived();
-          await gate;
-        }
-        return ref;
-      };
-
+      const hold = holdNextClientKeepHidden(world);
       const windowASave = world.integrations.keepClient("google", CLIENT_B_FILE, {
         recovery: recoveryA,
       });
-      await pausedAtKeepHidden;
+      await hold.paused;
 
       // Window B reopens Integrations while A is staging: sees unreadable + bound busy token.
       const windowBClient = world.integrations
@@ -1593,7 +1542,7 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       expect(windowBToken).not.toBe(recoveryA);
 
       // Window A finishes staging, publishes SECOND_CLIENT_ID, and completes first sign-in.
-      release();
+      hold.release();
       await expect(windowASave).resolves.toBeDefined();
       await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).resolves.toBeDefined();
       await probeArrived(world);
@@ -1625,14 +1574,13 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     //    - forgetHidden(ref) returns false without bypassing custody.
     //    - ONLY the known rejected staged ref is tracked in GoogleStagedCleanupStore (unrelated
     //      hidden entries are never tracked or swept).
-    //    - Once custody unlocks (in-process view/unlock), the tracked staged ref is deleted and
-    //      the unrelated hidden entry stays intact.
-    {
+    //    - Covers both (5a) in-process unlock via SecretsSettings.view() and (5b) locked restart
+    //      through production lateSecretKeys wiring + moveKeys() while locked + unlock via view().
+    const stageLockedRejectedSecret = async (unrelatedValue: string) => {
       const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
-      // Keep an unrelated hidden entry in Secrets to prove cleanup never sweeps other entries.
       const unrelatedRef = await world.keys.keys.keepHidden({
         label: "Other service token",
-        value: Buffer.from("unrelated-secret-value", "utf8"),
+        value: Buffer.from(unrelatedValue, "utf8"),
       });
       if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
 
@@ -1649,38 +1597,17 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       const recovery = world.integrations.view().integrations[0]?.client?.recovery;
       if (!recovery) throw new Error("expected connected recovery token");
 
-      const originalKeepHidden = world.keys.keys.keepHidden.bind(world.keys.keys);
-      let arrived!: () => void;
-      let release!: () => void;
-      const pausedAtKeepHidden = new Promise<void>((resolve) => {
-        arrived = resolve;
-      });
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let stagedRef: string | undefined;
-      let heldOnce = false;
-      world.keys.keys.keepHidden = async (input) => {
-        const ref = await originalKeepHidden(input);
-        if (!heldOnce && input.label === "Google client") {
-          heldOnce = true;
-          stagedRef = ref;
-          arrived();
-          await gate;
-        }
-        return ref;
-      };
-
+      const hold = holdNextClientKeepHidden(world);
       const windowASave = world.integrations
         .keepClient("google", CLIENT_A_FILE, { recovery })
         .catch((error: unknown) => error);
-      await pausedAtKeepHidden;
+      await hold.paused;
+      const stagedRef = hold.stagedRef();
       if (!stagedRef) throw new Error("expected staged hidden ref from keepHidden");
 
-      // Window B removes the account, then custody locks BEFORE Window A resumes.
       await world.integrations.remove("google");
       world.keys.custody.state = "locked";
-      release();
+      hold.release();
 
       const err = await windowASave;
       expect(err).toBeInstanceOf(Error);
@@ -1688,17 +1615,62 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
       expect(new GoogleClientStore(world.dir).read()).toBeUndefined();
       expect(new GoogleSignInStore(world.dir).read()).toBeUndefined();
 
-      // While custody stays locked: custody was NOT bypassed (staged entry still on disk) and
-      // ONLY stagedRef is recorded in GoogleStagedCleanupStore.
       const cleanupStore = new GoogleStagedCleanupStore(world.dir);
       expect(await cleanupStore.read()).toEqual([stagedRef]);
       expect(existsSync(vaultValuePath(world.keys.dir, stagedRef))).toBe(true);
       expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+      return { world, cleanupStore, stagedRef, unrelatedRef };
+    };
 
-      // Unlocking custody and reading Secrets view immediately deletes ONLY stagedRef while
-      // keeping the unrelated hidden entry completely untouched.
+    // 5a. In-process unlock via SecretsSettings.view() drains ONLY stagedRef.
+    {
+      const { world, cleanupStore, stagedRef, unrelatedRef } =
+        await stageLockedRejectedSecret("unrelated-secret-value");
       world.keys.custody.state = "open";
       const unlockedView = await world.keys.keys.view();
+      expect(unlockedView.availability).toBe("available");
+      expect(await cleanupStore.read()).toEqual([]);
+      expect(existsSync(vaultValuePath(world.keys.dir, stagedRef))).toBe(false);
+      expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+      expect((await world.keys.entries()).map((entry) => entry.ref)).toEqual([unrelatedRef]);
+      expect(vaultFiles(world.keys.dir)).toHaveLength(1);
+    }
+
+    // 5b. Locked restart via production lateSecretKeys wiring preserves stagedRef while locked
+    //     and drains ONLY stagedRef once custody unlocks and view() runs.
+    {
+      const { world, cleanupStore, stagedRef, unrelatedRef } = await stageLockedRejectedSecret(
+        "unrelated-secret-value-restart",
+      );
+      await world.binding.close?.();
+
+      const late = lateSecretKeys(() => true);
+      if (!world.setup) throw new Error("expected google setup");
+      const restarted = googleIntegration({
+        root: world.dir,
+        keys: late.keys,
+        ...world.setup,
+        open: async () => {},
+        now: () => world.clock.now,
+        changed: () => {},
+        version: "0.0.0-test",
+        mcpPolicy: () => NO_MCP_POLICY,
+      });
+      cleanup.push(() => restarted.close?.());
+      const restartedSecrets = world.keys.restart();
+      late.attach(restartedSecrets);
+
+      // Startup moveKeys() under locked custody must NOT falsely treat stagedRef as absent.
+      await restarted.moveKeys();
+      expect(await restartedSecrets.forgetHidden(stagedRef)).toBe(false);
+      expect(await cleanupStore.read()).toEqual([stagedRef]);
+      expect(existsSync(vaultValuePath(world.keys.dir, stagedRef))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+
+      // Unlocking custody and reading Secrets view fires the lateSecretKeys onAvailable listener
+      // and deletes ONLY stagedRef while keeping unrelatedRef intact.
+      world.keys.custody.state = "open";
+      const unlockedView = await restartedSecrets.view();
       expect(unlockedView.availability).toBe("available");
       expect(await cleanupStore.read()).toEqual([]);
       expect(existsSync(vaultValuePath(world.keys.dir, stagedRef))).toBe(false);

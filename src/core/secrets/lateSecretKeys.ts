@@ -17,6 +17,8 @@ export function lateSecretKeys(shown: () => boolean): {
   let attached: SecretsSettings | undefined;
   const brokers: SecretBroker[] = [];
   const places: KeyPlace[] = [];
+  const availableListeners = new Set<() => Promise<void> | void>();
+  const availableUnsubs = new Map<() => Promise<void> | void, () => void>();
   return {
     keys: {
       shown,
@@ -41,11 +43,27 @@ export function lateSecretKeys(shown: () => boolean): {
         (await attached?.confirmAbsence(expectedGenerations, expectedMissing)) ?? "unreadable",
       inspectEntries: async (refs) =>
         (await attached?.inspectEntries(refs)) ?? { kind: "custody-unavailable" },
+      onAvailable: (listener) => {
+        if (attached) return attached.onAvailable(listener);
+        availableListeners.add(listener);
+        return () => {
+          availableListeners.delete(listener);
+          const unsub = availableUnsubs.get(listener);
+          if (unsub) {
+            availableUnsubs.delete(listener);
+            unsub();
+          }
+        };
+      },
     },
     attach: (secrets) => {
       attached = secrets;
       for (const broker of brokers.splice(0)) secrets.registerBroker(broker);
       for (const place of places.splice(0)) secrets.registerPlace(place);
+      for (const listener of availableListeners) {
+        availableUnsubs.set(listener, secrets.onAvailable(listener));
+      }
+      availableListeners.clear();
     },
   };
 }

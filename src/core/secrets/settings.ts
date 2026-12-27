@@ -1541,17 +1541,24 @@ export class SecretsSettings {
   }
 
   private readonly availableListeners = new Set<() => Promise<void> | void>();
-  private notifyingAvailable = false;
+  private notifyingAvailable: Promise<void> | undefined;
 
   private async notifyAvailable(): Promise<void> {
-    if (this.notifyingAvailable || this.availableListeners.size === 0) return;
-    this.notifyingAvailable = true;
-    try {
+    if (this.availableListeners.size === 0) return;
+    if (this.notifyingAvailable) {
+      await this.notifyingAvailable;
+      return;
+    }
+    const run = (async () => {
       for (const listener of [...this.availableListeners]) {
         await Promise.resolve(listener()).catch(() => undefined);
       }
+    })();
+    this.notifyingAvailable = run;
+    try {
+      await run;
     } finally {
-      this.notifyingAvailable = false;
+      if (this.notifyingAvailable === run) this.notifyingAvailable = undefined;
     }
   }
 

@@ -292,7 +292,7 @@ export class SecretAppServices {
   async forgetHidden(ref: string): Promise<boolean> {
     try {
       const owner = await this.host.ready();
-      if (!owner) return false;
+      if (!owner || (await owner.protected.status()) !== "available") return false;
       const current = (await owner.protected.metadata()).find((entry) => entry.ref === ref);
       if (!current) return true;
       if (current.discoverable) return false;
