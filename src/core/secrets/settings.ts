@@ -1542,6 +1542,12 @@ export class SecretsSettings {
     return this.appServices.keepHiddenEntry(input);
   }
 
+  hiddenEntryIdentity(
+    ref: string,
+  ): Promise<{ ref: string; version: number; revision: string } | undefined> {
+    return this.appServices.hiddenEntryIdentity(ref);
+  }
+
   reference(label: string): Promise<string | undefined> {
     return this.appServices.reference(label);
   }

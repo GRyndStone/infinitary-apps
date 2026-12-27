@@ -302,6 +302,25 @@ export class SecretAppServices {
   }
 
   /**
+   * Current `{ ref, version, revision }` identity of one hidden entry under open custody,
+   * or undefined when custody is unavailable, the entry is absent/discoverable, or its
+   * metadata cannot be authenticated.
+   */
+  async hiddenEntryIdentity(
+    ref: string,
+  ): Promise<{ ref: string; version: number; revision: string } | undefined> {
+    try {
+      const owner = await this.host.ready();
+      if (!owner || (await owner.protected.status()) !== "available") return undefined;
+      const current = (await owner.protected.metadata()).find((entry) => entry.ref === ref);
+      if (!current || current.discoverable) return undefined;
+      return { ref: current.ref, version: current.version, revision: current.revision };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Forget a host consumer's hidden entry; the captain's own entries are never touched.
    * When `expected` is provided, deletion is conditioned on that exact version/revision:
    * if custody is open and `ref` is already absent or now holds a different entry, nothing

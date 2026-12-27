@@ -57,6 +57,11 @@ export interface IntegrationKeys {
     forProgram?: true;
     consumer?: SecretConsumer;
   }): Promise<HiddenSecretIdentity | undefined>;
+  /**
+   * Reads the current `{ ref, version, revision }` identity of one hidden entry under
+   * open custody so a caller can retire a replaced entry safely across a custody relock.
+   */
+  hiddenEntryIdentity?(ref: string): Promise<HiddenSecretIdentity | undefined>;
   /** Every key kept for a program, so the binding can forget one nothing names; undefined when Secrets cannot answer now. */
   programKeys(): Promise<string[] | undefined>;
   /**

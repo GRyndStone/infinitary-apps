@@ -940,6 +940,13 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       !guard?.freshSecret &&
       earlier?.id === id &&
       !shared.secretKept(earlier.secret, self);
+    // Capture the replaced unshared entry's exact identity before staging so if live custody
+    // relocks after publication and before forgetHidden runs, only that retired version/revision
+    // is tracked for cleanup on unlock without undoing publication or touching a reused ref.
+    const earlierIdentity =
+      earlier && !inPlace && !shared.secretKept(earlier.secret, self)
+        ? await options.keys.hiddenEntryIdentity?.(earlier.secret)
+        : undefined;
     // i18n-exempt: the Secrets entry's name, kept with the entry, as the sign-in's is
     const label = "Google client";
     const keepInput = {
@@ -974,8 +981,10 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     // now, as its next renewal would, so the row offers Sign in again.
     const signedIn = store.read();
     if (signedIn && !renewingClient(signedIn)) setHealth("needs_reauth");
-    if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self))
-      await options.keys.forgetHidden(earlier.secret);
+    if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self)) {
+      if (earlierIdentity) await shared.discardStagedSecret(earlierIdentity);
+      else await options.keys.forgetHidden(earlier.secret);
+    }
     options.changed();
   };
 
