@@ -638,4 +638,44 @@ test("Google row renders per-connection unavailableCause, Set up again on missin
   expect(document.querySelector('[data-integration-failed-setup="google"]')).toBeNull();
   await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
   expect(googleRow()?.textContent).toContain("window-b@example.com");
+
+  //     (iii) Busy-slot Window B: Window B opens Integrations via the + Google chip while
+  //           Window A is staging (home returns client.unreadable=true with a busy recovery token);
+  //           Window B's setup form stays bound to that busy token (never unbound), and submitting
+  //           after Window A connects declines cleanly and refreshes to Window A's signed-in row.
+  googleRowState = null;
+  addableClient = { kept: true, unreadable: true, recovery: "recovery-busy-slot" };
+  staleRecoveryToken = "recovery-busy-slot";
+  bridge.push("inf:integrations", currentList());
+  await expect.poll(googleRow).toBeNull();
+
+  await userEvent.click(page.elementLocator(googleChip() as HTMLButtonElement));
+  await expect
+    .poll(() => document.querySelector('[data-integration-setup="google"]'))
+    .not.toBeNull();
+  const busySetupEl = document.querySelector('[data-integration-setup="google"]') as HTMLElement;
+  const busyField = busySetupEl.querySelector<HTMLInputElement>("input[type='password'], textarea");
+  if (!busyField) throw new Error("expected client file input for busy-slot setup");
+  await userEvent.fill(
+    page.elementLocator(busyField),
+    JSON.stringify({
+      installed: {
+        client_id: "841269553028-window-b-busy.apps.googleusercontent.com",
+        client_secret: "GOCSPX-window-b-busy-secret",
+        redirect_uris: ["http://localhost"],
+      },
+    }),
+  );
+  await userEvent.click(
+    page
+      .elementLocator(busySetupEl)
+      .getByRole("button", { name: m.integrationsGoogleSetupKeep(), exact: true }),
+  );
+  await expect.poll(() => keepCalls).toBe(3);
+  expect(lastKeepTarget).toEqual({ recovery: "recovery-busy-slot" });
+  await expect.poll(() => document.querySelector('[data-integration-setup="google"]')).toBeNull();
+  await expect
+    .poll(() => document.querySelector('[role="alert"]')?.textContent)
+    .toContain(m.integrationsMcpEditChanged());
+  await expect.poll(() => googleRow()?.getAttribute("data-integration-state")).toBe("ok");
 });

@@ -235,6 +235,12 @@ export type GoogleShared = {
   recoveryFor: (account: GoogleAccount) => string | undefined;
   /** Invalidates any active client-recovery binding held for `accountId`. */
   clearRecovery: (accountId: string) => void;
+  /**
+   * Forgets a rejected staged client secret; if custody is currently locked and
+   * `forgetHidden` returns false, tracks only that known ref for cleanup once
+   * custody unlocks.
+   */
+  discardStagedSecret: (ref: string) => Promise<void>;
 };
 
 /** The person's own Desktop app client, as they give it: its id and its secret. */
@@ -944,7 +950,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         });
     if (!ref) throw new Error(SECRETS_LOCKED);
     if (guard && !guard.canPublish()) {
-      await options.keys.forgetHidden(ref);
+      await shared.discardStagedSecret(ref);
       options.changed();
       throw new Error(m.integrationsMcpEditChanged());
     }

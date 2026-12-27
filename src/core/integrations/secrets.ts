@@ -74,6 +74,12 @@ export interface IntegrationKeys {
    * custody is open, keeping custody outages separate from per-entry damage.
    */
   inspectEntries?(refs: readonly string[]): Promise<SecretEntriesInspection>;
+  /**
+   * Runs `listener` once live custody is observed open (`available`), so a
+   * consumer can finish deleting a specifically tracked rejected staged entry
+   * that could not be forgotten while custody was locked.
+   */
+  onAvailable?(listener: () => Promise<void> | void): () => void;
 }
 
 /** The words a key is replaced with wherever it might leave. */

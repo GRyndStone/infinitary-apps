@@ -461,6 +461,7 @@ export class SecretsSettings {
         );
       this.gives.cutOff(opened.protected.cutOff());
       await this.appServices.sweepUnnamed(opened);
+      if (opened.protected.availability === "available") await this.notifyAvailable();
       return this.owner;
     } finally {
       if (this.opening === opening) this.opening = undefined;
@@ -573,9 +574,10 @@ export class SecretsSettings {
       message: this.message,
     };
     if (!owner) return empty;
+    const availability = await owner.protected.status();
+    if (availability === "available") await this.notifyAvailable();
     const authority = owner.protected.authority();
     const metadata = await owner.protected.metadata();
-    const availability = await owner.protected.status();
     // What the store lacks before Secrets can keep anything (`ProtectedSecrets.setup`).
     const setup = await owner.protected.setup(availability);
     const allows = await secretAllowsWhere(owner.protected);
@@ -1536,6 +1538,28 @@ export class SecretsSettings {
 
   programKeys(): Promise<string[] | undefined> {
     return this.appServices.programKeys();
+  }
+
+  private readonly availableListeners = new Set<() => Promise<void> | void>();
+  private notifyingAvailable = false;
+
+  private async notifyAvailable(): Promise<void> {
+    if (this.notifyingAvailable || this.availableListeners.size === 0) return;
+    this.notifyingAvailable = true;
+    try {
+      for (const listener of [...this.availableListeners]) {
+        await Promise.resolve(listener()).catch(() => undefined);
+      }
+    } finally {
+      this.notifyingAvailable = false;
+    }
+  }
+
+  onAvailable(listener: () => Promise<void> | void): () => void {
+    this.availableListeners.add(listener);
+    return () => {
+      this.availableListeners.delete(listener);
+    };
   }
 
   forgetHidden(ref: string): Promise<boolean> {
