@@ -59,10 +59,11 @@ import {
   unlinkAntigravityToken,
 } from "./antigravityFolder";
 import {
+  acquireCrewHome,
   antigravityCrewHome,
-  checkpointAntigravityWals,
   crewRecordTrustedRoot,
-  type WalCheckpointOptions,
+  releaseCrewHome,
+  waitForCrewHomeCheckpoint,
 } from "./antigravityHomes";
 import { antigravityInstructionsText } from "./antigravityInstructions";
 import { currentModelOf, promptBlocks, updatedModelChoice } from "./antigravityPrompts";
@@ -506,7 +507,7 @@ export class AntigravitySession implements ModelSession {
     const live = this.live;
     this.live = undefined;
     await live?.acp.close();
-    if (this.lastCrewHome) await checkpointsByHome.get(this.lastCrewHome);
+    if (this.lastCrewHome) await waitForCrewHomeCheckpoint(this.lastCrewHome);
   }
 
   dispose(): void {
@@ -521,7 +522,7 @@ export class AntigravitySession implements ModelSession {
     void (async () => {
       await this.attaching?.catch(() => undefined);
       await Promise.all([live?.acp.close(), this.live?.acp.close(), this.toolServer.stop()]);
-      if (this.lastCrewHome) await checkpointsByHome.get(this.lastCrewHome);
+      if (this.lastCrewHome) await waitForCrewHomeCheckpoint(this.lastCrewHome);
       this.retirement.resolve();
     })();
   }
@@ -575,14 +576,9 @@ export class AntigravitySession implements ModelSession {
       } else unlinkAntigravityToken(crewHome);
       launch = { ...found, args: [...found.args, "--gemini-dir", crewHome] };
     }
-    // Cancel any pending busy retry and wait for any prior exit's WAL checkpoint
-    // in this folder before spawning a new `agy`.
-    cancelCrewHomeCheckpointRetry(crewHome);
-    while (checkpointsByHome.has(crewHome)) await checkpointsByHome.get(crewHome);
-    cancelCrewHomeCheckpointRetry(crewHome);
+    await acquireCrewHome(crewHome);
     this.lastCrewHome = crewHome;
     const crewTrustedRoot = crewRecordTrustedRoot(this.recordDir);
-    programsInCrewHome.set(crewHome, (programsInCrewHome.get(crewHome) ?? 0) + 1);
     if (ownSignInLink)
       programsOnLink.set(ownSignInLink, (programsOnLink.get(ownSignInLink) ?? 0) + 1);
     let acp: AcpConnection;
@@ -1380,79 +1376,6 @@ function releaseLink(folder: string): void {
   }
   programsOnLink.delete(folder);
   dropAgyOwnSignInLink(folder);
-}
-
-/** Maximum bounded retries when an exited `agy` home's WAL checkpoint meets a live reader (`busy`). */
-export const WAL_CHECKPOINT_RETRY_MAX = 3;
-const WAL_CHECKPOINT_RETRY_BASE_MS = 250;
-
-/**
- * Active `agy` processes per task `crewHome`, and any WAL checkpoint running
- * or retry scheduled after the last one exited. Renewal can overlap two
- * processes in the same folder, so checkpointing runs only when the count hits zero.
- */
-const programsInCrewHome = new Map<string, number>();
-const checkpointsByHome = new Map<string, Promise<void>>();
-const retryTimersByHome = new Map<string, ReturnType<typeof setTimeout>>();
-
-function cancelCrewHomeCheckpointRetry(folder: string): void {
-  const timer = retryTimersByHome.get(folder);
-  if (!timer) return;
-  clearTimeout(timer);
-  retryTimersByHome.delete(folder);
-}
-
-function releaseCrewHome(folder: string, checkpoint: boolean, trustedRoot?: string): void {
-  const left = (programsInCrewHome.get(folder) ?? 1) - 1;
-  if (left > 0) {
-    programsInCrewHome.set(folder, left);
-    return;
-  }
-  programsInCrewHome.delete(folder);
-  if (!checkpoint) return;
-  void scheduleIdleCrewHomeCheckpoint(folder, { trustedRoot });
-}
-
-/**
- * Runs one idle-home WAL checkpoint pass through the shared `programsInCrewHome`
- * / `checkpointsByHome` gate and schedules up to `WAL_CHECKPOINT_RETRY_MAX`
- * exponential-backoff retries when SQLite reports `busy` (a transient reader).
- */
-export function scheduleIdleCrewHomeCheckpoint(
-  folder: string,
-  options: WalCheckpointOptions & { retryBaseMs?: number } = {},
-  attempt = 0,
-): Promise<void> {
-  cancelCrewHomeCheckpointRetry(folder);
-  const previous = checkpointsByHome.get(folder);
-  const baseMs = options.retryBaseMs ?? WAL_CHECKPOINT_RETRY_BASE_MS;
-  const run = (previous ?? Promise.resolve())
-    .then(async () => {
-      if ((programsInCrewHome.get(folder) ?? 0) > 0) return;
-      const result = await checkpointAntigravityWals(folder, options).catch(() => ({
-        checkpointed: [],
-        busy: [],
-      }));
-      if (
-        result.busy.length > 0 &&
-        attempt < WAL_CHECKPOINT_RETRY_MAX &&
-        (programsInCrewHome.get(folder) ?? 0) === 0
-      ) {
-        const delay = baseMs * 2 ** attempt;
-        const timer = setTimeout(() => {
-          if (retryTimersByHome.get(folder) === timer) retryTimersByHome.delete(folder);
-          if ((programsInCrewHome.get(folder) ?? 0) > 0) return;
-          void scheduleIdleCrewHomeCheckpoint(folder, options, attempt + 1);
-        }, delay);
-        timer.unref?.();
-        retryTimersByHome.set(folder, timer);
-      }
-    })
-    .finally(() => {
-      if (checkpointsByHome.get(folder) === run) checkpointsByHome.delete(folder);
-    });
-  checkpointsByHome.set(folder, run);
-  return run;
 }
 
 function signedOut(): AntigravityRefusal {

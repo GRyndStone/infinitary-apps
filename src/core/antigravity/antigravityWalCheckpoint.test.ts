@@ -13,8 +13,9 @@ import {
   antigravityCrewHome,
   checkpointAntigravityWals,
   checkpointCrewWals,
+  scheduleIdleCrewHomeCheckpoint,
+  WAL_CHECKPOINT_RETRY_MAX,
 } from "./antigravityHomes";
-import { scheduleIdleCrewHomeCheckpoint, WAL_CHECKPOINT_RETRY_MAX } from "./antigravitySession";
 
 /**
  * Antigravity WAL checkpointing on exit and task close.
@@ -162,7 +163,7 @@ describe("checkpointAntigravityWals bounded check", () => {
     expect(checked).toBe(24);
   });
 
-  it("folds Antigravity WALs via sqliteThread().truncateLog and TaskTempFiles on task close", async () => {
+  it("folds Antigravity WALs via sqliteThread().truncateLog and removes closed-task stores without following symlinks", async () => {
     const paths = appPathsFor(scratchDir("infinitary-agy-wal-close-"));
     const tasks = new TaskService({ db: freshDatabase(), now: () => 1_000, strict: true });
     seedTask(tasks, { id: "closed-agy", title: "closed-agy", status: "cancelled" });
@@ -177,6 +178,16 @@ describe("checkpointAntigravityWals bounded check", () => {
     ]);
     expect(walBytes(dbPath)).toBeGreaterThan(0);
 
+    // Direct crew checkpoint folds open/idle task WALs without removing the store.
+    const crewResult = await checkpointCrewWals(recordDir, { trustedRoot: paths.crewmatesDir });
+    expect(crewResult).toEqual({ checkpointed: [dbPath], busy: [] });
+    expect(walBytes(dbPath)).toBe(0);
+    expect(readRows(dbPath)).toEqual([
+      { id: 1, val: "first" },
+      { id: 2, val: "second".repeat(600) },
+    ]);
+
+    // TaskTempFiles removes the whole antigravity program store on task close.
     const temp = new TaskTempFiles({
       paths,
       tasks,
@@ -184,14 +195,9 @@ describe("checkpointAntigravityWals bounded check", () => {
       now: () => 2_000,
     });
     await temp.sweep();
+    expect(existsSync(home)).toBe(false);
 
-    expect(walBytes(dbPath)).toBe(0);
-    expect(readRows(dbPath)).toEqual([
-      { id: 1, val: "first" },
-      { id: 2, val: "second".repeat(600) },
-    ]);
-
-    // Direct sqliteThread().truncateLog + checkpointCrewWals sanity check on a fresh DB.
+    // Direct sqliteThread().truncateLog sanity check on a fresh DB.
     const directDb = join(scratchDir("infinitary-sqlite-truncate-"), "direct.db");
     makeWalDb(directDb, [[7, "direct"]]);
     expect(walBytes(directDb)).toBeGreaterThan(0);
@@ -237,23 +243,17 @@ describe("checkpointAntigravityWals bounded check", () => {
       }
 
       const sessionsDir = crewmateSessionsDir(paths, taskId);
-      // Both explicit trustedRoot and derived crewRecordTrustedRoot refuse the link chain.
+      // Explicit trustedRoot, derived crewRecordTrustedRoot, and the shared idle-home gate
+      // all refuse the symlinked ancestor chain without touching outsideDb.
       expect(await checkpointCrewWals(sessionsDir, { trustedRoot: paths.crewmatesDir })).toEqual({
         checkpointed: [],
         busy: [],
       });
       expect(await checkpointCrewWals(sessionsDir)).toEqual({ checkpointed: [], busy: [] });
-
-      // TaskTempFiles on task close also refuses the symlinked ancestor chain.
-      const tasks = new TaskService({ db: freshDatabase(), now: () => 1_000, strict: true });
-      seedTask(tasks, { id: taskId, title: taskId, status: "cancelled" });
-      const temp = new TaskTempFiles({
-        paths,
-        tasks,
-        deleteInBackground: () => {},
-        now: () => 2_000,
+      await scheduleIdleCrewHomeCheckpoint(join(sessionsDir, "antigravity"), {
+        trustedRoot: paths.crewmatesDir,
+        retryBaseMs: 10,
       });
-      await temp.sweep();
       expect(walBytes(outsideDb)).toBe(beforeWal);
     }
   });
