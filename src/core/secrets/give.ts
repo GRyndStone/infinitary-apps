@@ -1,5 +1,9 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { SECRET_USE_CARD, type SecretConsumer } from "@shared/secrets";
 import type { KeyHandOver } from "../integrations/keyHandOver";
+import type { ForgetHiddenExpected, HiddenSecretIdentity } from "../integrations/secrets";
 import { secretAllowsWhere } from "./approvalCard";
 import type { AppServicesHost, HiddenEntryInput } from "./appServices";
 import {
@@ -20,7 +24,7 @@ import {
 } from "./keyPlaces";
 import { giveIntent, intentGive, type UseRequesters } from "./requesters";
 import { type EndedUseReceipt, mayHoldKey, type UseReceipt } from "./requests";
-import type { SecretSource } from "./vault";
+import type { SecretSource, VaultEntry } from "./vault";
 
 /**
  * Handing a kept secret to a connection (docs/secrets.md, "Handing a kept
@@ -168,6 +172,44 @@ const ENDED: Record<EndedUseReceipt["state"], SecretGiveEnded["state"]> = {
 
 type Owner = NonNullable<Awaited<ReturnType<AppServicesHost["ready"]>>>;
 
+function sameCopy(a: HiddenSecretIdentity, b: HiddenSecretIdentity): boolean {
+  return a.ref === b.ref && a.version === b.version && a.revision === b.revision;
+}
+
+function isWrittenCopy(value: unknown): value is HiddenSecretIdentity {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.ref === "string" &&
+    candidate.ref.length > 0 &&
+    typeof candidate.version === "number" &&
+    Number.isInteger(candidate.version) &&
+    candidate.version > 0 &&
+    typeof candidate.revision === "string" &&
+    candidate.revision.length > 0
+  );
+}
+
+/**
+ * Verifies that the vault entry currently at `copy.ref` is still this Give run's
+ * written copy (either its exact `{ version, revision }` or an in-place `putWithCopies`
+ * update advancing both entry version and source version for the same discoverable secret).
+ * A reused ref written by another client starts at `version === copy.version` with a
+ * different `revision` (and no matching source), so it never passes as `Given`.
+ */
+function entryMatchesWrittenCopy(
+  entry: VaultEntry | undefined,
+  copy: HiddenSecretIdentity,
+  secret: string,
+  version: number,
+): boolean {
+  if (!entry || entry.discoverable) return false;
+  if (entry.version === copy.version && entry.revision === copy.revision) return true;
+  return (
+    entry.version > copy.version && entry.source?.ref === secret && entry.source.version > version
+  );
+}
+
 /**
  * Gives for Settings' controller (`SecretsSettings`): each is a brokered use
  * whose adapter hands the opened secret to the integrations side
@@ -177,21 +219,39 @@ type Owner = NonNullable<Awaited<ReturnType<AppServicesHost["ready"]>>>;
  */
 export class SecretGives {
   private readonly gives = new Map<string, Kept>();
+  private readonly pendingCleanup: HiddenSecretIdentity[] = [];
+  private readonly cleanupFile: string | undefined;
+  private cleanupLoaded: boolean;
+  private cleanupQueue: Promise<void> = Promise.resolve();
+  private cleanupVersion = 0;
+  private drainingCleanup: Promise<void> | undefined;
+  private availableCount = 0;
 
   constructor(
     private readonly host: Pick<AppServicesHost, "ready" | "offerUse"> & {
       options: {
+        asksFile?: string;
         connections?: () => GiveConnections | undefined;
         listening?: (connection: string) => string[];
         gave?: (task: string | null, ended: SecretGiveEnded) => void;
         notGiven?: (secret: string, connection: string, place?: string) => void;
         taskOpen?: (task: string) => boolean;
       };
-      keepHidden: (input: HiddenEntryInput) => Promise<string | undefined>;
-      forgetHidden: (ref: string) => Promise<boolean>;
+      keepHiddenEntry: (input: HiddenEntryInput) => Promise<HiddenSecretIdentity | undefined>;
+      forgetHidden: (ref: string, expected?: ForgetHiddenExpected) => Promise<boolean>;
+      onAvailable?: (listener: () => Promise<void> | void) => () => void;
       requesters: UseRequesters;
     },
-  ) {}
+  ) {
+    this.cleanupFile = host.options.asksFile
+      ? join(dirname(host.options.asksFile), "secret-gives-cleanup.json")
+      : undefined;
+    this.cleanupLoaded = this.cleanupFile === undefined;
+    host.onAvailable?.(() => {
+      this.availableCount += 1;
+      return this.drainPendingCleanup();
+    });
+  }
 
   /** The other places that take a key; each service registers its own (`KeyPlace`). */
   readonly places = new KeyPlaces();
@@ -318,27 +378,165 @@ export class SecretGives {
         const version = versions?.[secret];
         if (!value || version === undefined) throw new NothingChanged();
         const source: SecretSource = { ref: secret, version };
-        const copies: string[] = [];
-        // What was saved, never an error or its absence, says whether the place
-        // has it: a stop of the earlier program can fail once the new line is
-        // saved, and a place can go while its key is on the way.
+        const copies: HiddenSecretIdentity[] = [];
+        let threw = false;
+        // What was saved, never an error or its absence, says whether a program
+        // connection has it: a stop of the earlier program can fail once the new
+        // line is saved. A key place throws only when nothing changed, and
+        // `Given` success is always bound to this run's exact written copy identity.
         await target
           .give(value, async (copy) => {
-            const ref = await this.host.keepHidden({ ...copy, value: Buffer.from(value), source });
-            if (ref) copies.push(ref);
-            return ref;
+            const kept = await this.host.keepHiddenEntry({
+              ...copy,
+              value: Buffer.from(value),
+              source,
+            });
+            if (kept)
+              copies.push({ ref: kept.ref, version: kept.version, revision: kept.revision });
+            return kept?.ref;
           })
-          .catch(() => undefined);
-        const held = copies.filter((copy) => target.holds(copy));
-        for (const copy of copies)
-          if (!held.includes(copy)) await this.host.forgetHidden(copy).catch(() => false);
+          .catch(() => {
+            threw = true;
+          });
+        const placeFailed = Boolean(target.facts.place && threw);
+        const heldByTarget = placeFailed ? [] : copies.filter((copy) => target.holds(copy.ref));
+        const entries = heldByTarget.length > 0 ? await this.liveMetadata() : undefined;
+        const held = heldByTarget.filter((copy) => {
+          if (entries !== undefined) {
+            const current = entries.find((entry) => entry.ref === copy.ref);
+            return entryMatchesWrittenCopy(current, copy, secret, version);
+          }
+          // Custody locked after `target.give` settled: accept only when `target.give`
+          // completed cleanly, since no replacement entry can be written while locked.
+          return !threw;
+        });
+        for (const copy of copies) {
+          if (!held.some((kept) => sameCopy(kept, copy))) {
+            await this.discardRefusedCopy(copy);
+          }
+        }
         if (held.length === 0) throw new NothingChanged();
         // Replaced between this opening and the save: what got it holds the earlier value.
-        for (const copy of held)
-          if ((await this.versionOf(copy)) !== version) target.replaced(copy);
+        for (const copy of held) {
+          const currentVersion =
+            entries?.find((entry) => entry.ref === copy.ref)?.source?.version ??
+            (await this.versionOf(copy.ref));
+          if (currentVersion !== undefined && currentVersion !== version) {
+            target.replaced(copy.ref);
+          }
+        }
         return null;
       },
     };
+  }
+
+  private async liveMetadata(): Promise<VaultEntry[] | undefined> {
+    try {
+      const owner = await this.host.ready();
+      if (!owner || (await owner.protected.status()) !== "available") return undefined;
+      return await owner.protected.metadata();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async loadCleanup(): Promise<void> {
+    if (this.cleanupLoaded || !this.cleanupFile) return;
+    this.cleanupLoaded = true;
+    try {
+      const parsed = JSON.parse(await readFile(this.cleanupFile, "utf8")) as unknown;
+      if (!Array.isArray(parsed)) return;
+      for (const item of parsed) {
+        if (
+          isWrittenCopy(item) &&
+          !this.pendingCleanup.some((existing) => sameCopy(existing, item))
+        ) {
+          this.pendingCleanup.push(item);
+        }
+      }
+    } catch {
+      // Missing or unreadable cleanup ledger leaves no entries to sweep blindly.
+    }
+  }
+
+  private async saveCleanup(): Promise<void> {
+    if (!this.cleanupFile) return;
+    if (this.pendingCleanup.length === 0) {
+      await rm(this.cleanupFile, { force: true }).catch(() => undefined);
+      return;
+    }
+    await mkdir(dirname(this.cleanupFile), { recursive: true, mode: 0o700 });
+    const temp = `${this.cleanupFile}.${randomUUID()}.tmp`;
+    await writeFile(temp, `${JSON.stringify(this.pendingCleanup, null, 2)}\n`, { mode: 0o600 });
+    await rename(temp, this.cleanupFile);
+  }
+
+  private enqueueCleanup(copy: HiddenSecretIdentity): Promise<void> {
+    this.cleanupVersion += 1;
+    const next = this.cleanupQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await this.loadCleanup();
+        if (!this.pendingCleanup.some((existing) => sameCopy(existing, copy))) {
+          this.pendingCleanup.push(copy);
+          await this.saveCleanup();
+        }
+      });
+    this.cleanupQueue = next;
+    return next;
+  }
+
+  private removeCleanup(copy: HiddenSecretIdentity): Promise<void> {
+    const next = this.cleanupQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await this.loadCleanup();
+        const index = this.pendingCleanup.findIndex((existing) => sameCopy(existing, copy));
+        if (index === -1) return;
+        this.pendingCleanup.splice(index, 1);
+        await this.saveCleanup();
+      });
+    this.cleanupQueue = next;
+    return next;
+  }
+
+  private async discardRefusedCopy(copy: HiddenSecretIdentity): Promise<void> {
+    const seenAvailable = this.availableCount;
+    const forgotten = await this.host
+      .forgetHidden(copy.ref, { version: copy.version, revision: copy.revision })
+      .catch(() => false);
+    if (forgotten) return;
+    await this.enqueueCleanup(copy);
+    if (this.availableCount !== seenAvailable) {
+      await this.drainPendingCleanup();
+    }
+  }
+
+  private drainPendingCleanup(): Promise<void> {
+    if (this.cleanupLoaded && this.pendingCleanup.length === 0) return Promise.resolve();
+    const run = async () => {
+      for (;;) {
+        const version = this.cleanupVersion;
+        await this.cleanupQueue.catch(() => undefined);
+        await this.loadCleanup();
+        const snapshot = [...this.pendingCleanup];
+        if (snapshot.length === 0) {
+          if (this.cleanupVersion === version) return;
+          continue;
+        }
+        for (const entry of snapshot) {
+          const forgotten = await this.host
+            .forgetHidden(entry.ref, { version: entry.version, revision: entry.revision })
+            .catch(() => false);
+          if (forgotten) await this.removeCleanup(entry);
+        }
+        if (this.cleanupVersion === version) return;
+      }
+    };
+    this.drainingCleanup ??= run().finally(() => {
+      this.drainingCleanup = undefined;
+    });
+    return this.drainingCleanup;
   }
 
   /** What holds any of these copies, by name. */
