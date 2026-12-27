@@ -221,17 +221,30 @@ export class WorktreePool {
           await this.retire(slot.dir);
           continue;
         }
+        const refState = await inspectSlotAcquisitionRefs(slot.dir);
+        if (refState === "protected") {
+          // Protected worktree-local ref (custom proof ref or unreachable/distinct handover ref):
+          // refuse before moving or touching refs; retire preserves checkout/refs and strips only node_modules.
+          await this.retire(slot.dir);
+          continue;
+        }
+        let installedHandover = false;
         try {
           await mkdir(dirname(target), { recursive: true });
           // Before the move: a quit between the two leaves a marked slot here,
-          // which the next acquire marks again.
-          await git(slot.dir, ["update-ref", HANDOVER_REF, "HEAD"]);
+          // which the next acquire reuses without rewriting the marker.
+          if (refState === "none") {
+            await git(slot.dir, ["update-ref", HANDOVER_REF, "HEAD"]);
+            installedHandover = true;
+          }
           await git(repoDir, ["worktree", "move", slot.dir, target]);
           return true;
         } catch (caught) {
           console.warn(`[worktree-pool] could not take ${slot.dir}:`, caught);
           if (existsSync(slot.dir)) {
-            await git(slot.dir, ["update-ref", "-d", HANDOVER_REF]).catch(() => {});
+            if (installedHandover) {
+              await git(slot.dir, ["update-ref", "-d", HANDOVER_REF]).catch(() => {});
+            }
             await this.retire(slot.dir);
           }
         }
@@ -251,12 +264,28 @@ export class WorktreePool {
   park(cwd: string, repoDir: string): Promise<boolean> {
     return this.serial(async () => {
       try {
+        const io = this.options.scanIo ?? defaultScanIo;
         const common = await commonDir(repoDir);
         await assertCheckoutOf(cwd, common);
-        const staging = join(this.poolDir, repoKey(common), `${RETURNING_PREFIX}${slotId()}`);
+        const keyDir = join(this.poolDir, repoKey(common));
+        const keyBoundary = await validateWithinPoolRoot(this.poolDir, keyDir, io);
+        if (
+          keyBoundary.kind === "device-boundary" ||
+          keyBoundary.kind === "unreadable" ||
+          (keyBoundary.kind === "ok" && !keyBoundary.targetStat.isDirectory())
+        ) {
+          console.warn(`[worktree-pool] refused to park ${cwd}: ${keyBoundary.kind}`);
+          return false;
+        }
+        const cwdRefusal = await slotRemovalRefusal(cwd, io);
+        if (cwdRefusal) {
+          console.warn(`[worktree-pool] refused to park ${cwd}: ${cwdRefusal}`);
+          return false;
+        }
+        const staging = join(keyDir, `${RETURNING_PREFIX}${slotId()}`);
         // Detaching keeps every file as it is; it only frees the branch.
         await git(cwd, ["checkout", "--quiet", "--detach"]);
-        await mkdir(dirname(staging), { recursive: true });
+        await mkdir(keyDir, { recursive: true });
         await git(repoDir, ["worktree", "move", cwd, staging]);
         this.inBackground(this.finishReturn(staging));
         return true;
@@ -298,8 +327,18 @@ export class WorktreePool {
         }
         for (const entry of entries) {
           const dir = join(keyDir, entry);
-          if (entry.startsWith(RETURNING_PREFIX)) this.inBackground(this.finishReturn(dir));
-          else if (parkedAt(entry) === null) await this.retire(dir);
+          if (entry.startsWith(RETURNING_PREFIX)) {
+            const refusal = await this.returnBoundaryRefusal(dir);
+            if (refusal) {
+              if (refusal !== "missing") {
+                console.warn(`[worktree-pool] skipped ${dir} during sweep: ${refusal}`);
+              }
+              continue;
+            }
+            this.inBackground(this.finishReturn(dir));
+          } else if (parkedAt(entry) === null) {
+            await this.retire(dir);
+          }
         }
       }
       await this.enforceBudget();
@@ -321,10 +360,32 @@ export class WorktreePool {
   }
 
   /**
+   * Validates the full path from `this.poolDir` down to a `returning-*` staging
+   * directory AND its entire subtree before any destructive reset/clean runs.
+   */
+  private async returnBoundaryRefusal(
+    staging: string,
+  ): Promise<"missing" | "device-boundary" | "unreadable" | null> {
+    const io = this.options.scanIo ?? defaultScanIo;
+    const boundary = await validateWithinPoolRoot(this.poolDir, staging, io);
+    if (boundary.kind === "missing") return "missing";
+    if (boundary.kind !== "ok") return boundary.kind;
+    if (!boundary.targetStat.isDirectory()) return "unreadable";
+    return slotRemovalRefusal(staging, io, boundary.poolDev, this.poolDir);
+  }
+
+  /**
    * The slow half of a return: everything but the dependency tree goes,
    * then the slot is proven pristine and renamed idle - or retired.
    */
   private async finishReturn(staging: string): Promise<void> {
+    const refusal = await this.returnBoundaryRefusal(staging);
+    if (refusal) {
+      if (refusal !== "missing") {
+        console.warn(`[worktree-pool] refused to reset ${staging}: ${refusal}`);
+      }
+      return;
+    }
     try {
       const common = await ownCheckout(staging);
       await git(staging, ["reset", "--hard", "--quiet"]);
@@ -337,6 +398,13 @@ export class WorktreePool {
       // tree's log goes: a linked worktree's HEAD log is its own.
       await git(staging, ["reflog", "expire", "--expire=all", "--expire-unreachable=all", "HEAD"]);
       await this.serial(async () => {
+        const afterRefusal = await this.returnBoundaryRefusal(staging);
+        if (afterRefusal) {
+          if (afterRefusal !== "missing") {
+            console.warn(`[worktree-pool] refused to park ${staging}: ${afterRefusal}`);
+          }
+          return;
+        }
         if (!(await isPristineSlot(staging, common))) {
           await this.retire(staging);
           return;
@@ -573,6 +641,57 @@ function isKeptDependencyTree(line: string): boolean {
   if (!line.startsWith("! ")) return false;
   const path = line.slice(2).replace(/\/$/, "");
   return basename(path) === KEPT_DIR;
+}
+
+/**
+ * Inspects a slot's `refs/worktree/*` before warm `acquire` touches or moves it:
+ * - `"none"`: no `refs/worktree/*` exist (safe to install `HANDOVER_REF` on `HEAD`).
+ * - `"reachable-head-marker"`: only `HANDOVER_REF` exists, pointing to `HEAD`, and
+ *   that commit is reachable from common repository refs (safe to reuse after an interrupted move).
+ * - `"protected"`: a custom `refs/worktree/*` ref exists, or `HANDOVER_REF` points to a
+ *   different or unreachable commit (or git inspection failed): refuse before touching any ref.
+ */
+async function inspectSlotAcquisitionRefs(
+  dir: string,
+): Promise<"none" | "reachable-head-marker" | "protected"> {
+  try {
+    const common = await ownCheckout(dir);
+    const head = await git(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (!head) return "protected";
+    const localRefs = (
+      await git(dir, [
+        "for-each-ref",
+        "--format=%(refname)%09%(objecttype)%09%(objectname)",
+        "refs/worktree/",
+      ])
+    )
+      .split("\n")
+      .filter(Boolean);
+    if (localRefs.length === 0) return "none";
+    const repo = repoOf(common);
+    for (const line of localRefs) {
+      const [refname, objecttype, objectname] = line.split("\t");
+      if (!refname || !objectname || refname !== HANDOVER_REF) return "protected";
+      const targetSha =
+        objecttype === "commit"
+          ? objectname
+          : await git(dir, ["rev-parse", "--verify", "--quiet", `${refname}^{commit}`]);
+      if (!targetSha || targetSha !== head) return "protected";
+      const containing = await git(repo, [
+        "for-each-ref",
+        "--contains",
+        targetSha,
+        "--format=%(refname)",
+      ]);
+      const reachable = containing
+        .split("\n")
+        .some((ref) => ref.length > 0 && !ref.startsWith("refs/worktree/"));
+      if (!reachable) return "protected";
+    }
+    return "reachable-head-marker";
+  } catch {
+    return "protected";
+  }
 }
 
 /**

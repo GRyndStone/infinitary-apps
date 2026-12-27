@@ -450,7 +450,8 @@ or boot-sweep disposals) or stripping `node_modules`,
 the pool validates every ancestor segment below the trusted pool root and every descendant subtree against symlinks,
 device boundaries,
 and unreadable entries (`validateWithinPoolRoot`,
-`slotRemovalRefusal`) and verifies that its `HEAD` and any handover ref are reachable from common repository refs with no custom worktree-local ref (`slotHasUnreachableHistory`);
+`slotRemovalRefusal`) — including `returning-*` entries and target folders before any `park` detach/move or `finishReturn` `reset --hard`/`clean` mutation — and verifies that its `HEAD` and any handover ref are reachable from common repository refs with no custom worktree-local ref (`slotHasUnreachableHistory`),
+refusing protected worktree-local refs in `acquire` before moving or touching refs and undoing only a handover marker that attempt installed;
 otherwise it keeps the checkout and refs intact and strips only verified git-ignored `node_modules` trees (`stripSlotDependencyTrees`).
 A tree the pool cannot give is **cloned where the disk clones** (APFS on a Mac; `src/core/workspace/worktreeSeeds.ts`, issue #276) from one clean detached checkout per repository kept in `userData/worktree-seeds/<repo key>`, so its tracked files share blocks with that checkout until either side changes one; a clone git does not read clean falls back to `git worktree add`.
 
