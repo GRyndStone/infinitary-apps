@@ -68,9 +68,9 @@ export type CopySyncResult = "synced" | "current" | "unavailable";
 /**
  * Advances a freshly published Give copy to its source secret's current version
  * when `Replace` ran on the source while that copy was unpublished and excluded
- * from `putWithCopies`. Returns `"synced"` when updated, `"current"` when no
- * sync is needed (or the copy already moved on), and `"unavailable"` when the
- * source could not be opened.
+ * from `putWithCopies`. Uses `vault.inspectFile()` so transient OS I/O read
+ * errors on either the copy or source return `"unavailable"` (preserving the
+ * pending sync) instead of dropping it as `"current"`.
  */
 export async function syncCopyFromSource(
   vault: SecretVault,
@@ -80,9 +80,11 @@ export async function syncCopyFromSource(
   writes: SecretWrites,
   onWrite: () => Promise<void>,
 ): Promise<CopySyncResult> {
-  const currentCopy = await vault.entry(copy.ref);
+  const inspectedCopy = await vault.inspectFile(copy.ref);
+  if (inspectedCopy.kind === "io-error") return "unavailable";
+  if (inspectedCopy.kind !== "entry") return "current";
+  const currentCopy = inspectedCopy.entry;
   if (
-    !currentCopy ||
     currentCopy.discoverable ||
     currentCopy.version !== copy.version ||
     currentCopy.revision !== copy.revision ||
@@ -90,8 +92,11 @@ export async function syncCopyFromSource(
     currentCopy.source.version !== fromSourceVersion
   )
     return "current";
-  const currentSource = await vault.entry(sourceRef);
-  if (!currentSource?.discoverable || currentSource.version <= fromSourceVersion) return "current";
+  const inspectedSource = await vault.inspectFile(sourceRef);
+  if (inspectedSource.kind === "io-error") return "unavailable";
+  if (inspectedSource.kind !== "entry") return "current";
+  const currentSource = inspectedSource.entry;
+  if (!currentSource.discoverable || currentSource.version <= fromSourceVersion) return "current";
   const opened = await vault.open(sourceRef);
   if (!opened) return "unavailable";
   try {

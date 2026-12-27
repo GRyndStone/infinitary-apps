@@ -50,7 +50,7 @@ import type { SecretAskAnswer, SecretAskEnded, SecretAskInput } from "./asks";
 import { SecretAsks } from "./askToKeep";
 import { namedSecrets } from "./authority";
 import { SecretAuthorityChanges } from "./authorityChanges";
-import type { BrokeredUse, SecretBroker } from "./brokers";
+import { type BrokeredUse, type SecretBroker, validBrokeredUse } from "./brokers";
 import { copyView, type SecretClipboard } from "./clipboard";
 import type { KeyringPassword } from "./custody";
 import { SecretUsesElsewhere } from "./elsewhere";
@@ -1506,8 +1506,11 @@ export class SecretsSettings {
   }
 
   async broker(input: BrokeredUse, task?: string): Promise<UseReceipt> {
-    await this.gives.drainPendingSync().catch(() => undefined);
-    return this.appServices.broker(input, task);
+    const copied = structuredClone(input);
+    if (!validBrokeredUse(copied)) throw new Error("Invalid brokered request.");
+    const syncState = await this.gives.ensureSyncedForUse();
+    if (syncState !== "ready") return { request: copied.id, state: "unavailable" };
+    return this.appServices.broker(copied, task);
   }
 
   takeBrokerResult(request: string): Promise<unknown> {
@@ -1524,7 +1527,8 @@ export class SecretsSettings {
     missing?: readonly string[];
     missingGenerations?: Readonly<Record<string, string>>;
   }> {
-    await this.gives.drainPendingSync().catch(() => undefined);
+    const syncState = await this.gives.ensureSyncedForUse();
+    if (syncState !== "ready") return { state: "unavailable", why: syncState };
     return this.appServices.use(input, options);
   }
 
