@@ -14,12 +14,14 @@ import {
   STANDBY_APPLY_ORDER,
   STANDBY_FULL_ORDER,
   STANDBY_HELLO_ORDER,
+  STANDBY_HOME_ORDER,
   STANDBY_LACKS_ORDER,
   STANDBY_PACK_ORDER,
   type StandbyFile,
 } from "@shared/standby";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { createKeyIdentity } from "../devices/identity";
 import { packBytes, sha256Of } from "../homeMove/packs";
 import {
   BLOB_VERIFY_CHUNK_BYTES,
@@ -28,7 +30,9 @@ import {
   STANDBY_DIR,
   StandbyKeeper,
 } from "./keeper";
+import { StandbyPeers } from "./peers";
 import { FULL_PART_BYTES, fullParts } from "./stream";
+import { readTakeOverAnswer, TakeOverHere, writeTakeOverAsk } from "./takeOver";
 
 // Outside issue #1061 (INF-12550): a full copy the home gave up was built
 // again from nothing, each time holding the thread that answers the home.
@@ -481,6 +485,396 @@ it("recovers an interrupted unsealed-to-sealed promotion from redo.json without 
     "recreated-child",
   );
   expect(existsSync(join(at, "unsealed"))).toBe(false);
+  expect(existsSync(join(at, "unsealed-gone.jsonl"))).toBe(false);
   expect(existsSync(join(at, "unsealed-gone.json"))).toBe(false);
   expect(existsSync(join(at, "redo.json"))).toBe(false);
+});
+
+it("keeps the last complete sealed generation selectable through unsealed staging failure, post-tombstone promotion failure, state write failure with failed NO_COPY, and crash restart across peer and sole-keeper takeover", async () => {
+  const modes = [
+    "unsealed-state-fail",
+    "promote-after-tombstone-fail",
+    "promote-state-fail",
+    "crash-restart-still-full",
+    "crash-restart-recovers",
+  ] as const;
+
+  const homeRecord = {
+    version: 1 as const,
+    stream: STREAM,
+    seq: 2,
+    at: 2,
+    name: "MacBook Pro",
+    from: { userData: "/tmp/home", homeDir: "/Users/captain" },
+    projects: [],
+    signIns: { providers: [], forges: [] },
+    homeNumber: 1,
+    copies: [],
+  };
+
+  const verifyTakeOver = async (
+    targetDir: string,
+    targetId: string,
+    expectedChild: string,
+    expectedKeep: string,
+    peer?: { id: string; workDir: string },
+  ) => {
+    let peers: StandbyPeers | undefined;
+    if (peer) {
+      const key = createKeyIdentity("Mac mini");
+      peers = new StandbyPeers({
+        workDir: peer.workDir,
+        own: { deviceId: peer.id, key: key.key, cert: key.cert },
+        hosts: () => [],
+        port: 0,
+        homeNumber: () => 1,
+        log: () => {},
+      });
+    }
+    const filesDir = scratchDir(`infinitary-keeper-to-${targetId}-`);
+    const askId = `00000000-0000-4000-8000-${String(Date.now() + Math.floor(Math.random() * 99999))
+      .slice(-12)
+      .padStart(12, "0")}`;
+    const here = new TakeOverHere({
+      workDir: targetDir,
+      own: async () => ({ deviceId: targetId, name: "Mac Studio" }),
+      homeNumber: () => 1,
+      inReach: () => false,
+      firstMateHere: async () => false,
+      filesOf: (move) => join(filesDir, move, "files"),
+      arrive: async () => ({ addresses: ["127.0.0.1:7443"] }),
+      started: () => {},
+      ...(peer && peers
+        ? {
+            copies: {
+              inReach: () => [{ deviceId: peer.id, name: "Mac mini", gathers: true }],
+              ask: async (_deviceId, channel, args) =>
+                JSON.parse(
+                  JSON.stringify(await peers.answerCopy(channel, JSON.parse(JSON.stringify(args)))),
+                ),
+            },
+          }
+        : {}),
+      log: () => {},
+    });
+    try {
+      writeTakeOverAsk(targetDir, { version: 1, id: askId, at: Date.now() });
+      here.start();
+      await vi.waitFor(
+        () => {
+          const answer = readTakeOverAnswer(targetDir);
+          expect(answer?.id).toBe(askId);
+          expect(answer?.state).toBe("started");
+        },
+        { timeout: 4_000, interval: 20 },
+      );
+      const laid = join(filesDir, askId, "files");
+      expect(readFileSync(join(laid, "crewmates", "t2", "child.txt"), "utf8")).toBe(expectedChild);
+      expect(readFileSync(join(laid, "crewmates", "t1", "keep.txt"), "utf8")).toBe(expectedKeep);
+    } finally {
+      here.dispose();
+      peers?.stop();
+    }
+  };
+
+  for (const mode of modes) {
+    // Seed an older peer at seq 1 so keeper at sealed seq 2 outranks it in peer selection.
+    const olderDir = scratchDir(`infinitary-keeper-older-${mode}-`);
+    const olderKeeper = new StandbyKeeper({ workDir: olderDir, log: () => {} });
+    await untilWhole(
+      olderKeeper,
+      { "crewmates/t1/keep.txt": "older-keep", "crewmates/t2/child.txt": "older-child" },
+      1,
+    );
+    await olderKeeper.answer(STANDBY_HOME_ORDER, [{ ...homeRecord, seq: 1, at: 1 }]);
+
+    const workDir = scratchDir(`infinitary-keeper-fail-${mode}-`);
+    const at = join(workDir, STANDBY_DIR);
+    let failStep:
+      | ((step: "after-tombstone" | "before-write-state" | "before-write-no-copy") => void)
+      | undefined;
+    const keeper = new StandbyKeeper({
+      workDir,
+      log: () => {},
+      failStep: (step) => failStep?.(step),
+    });
+    await untilWhole(
+      keeper,
+      { "crewmates/t1/keep.txt": "sealed-keep", "crewmates/t2/child.txt": "sealed-child" },
+      2,
+    );
+    await keeper.answer(STANDBY_HOME_ORDER, [homeRecord]);
+
+    if (mode === "unsealed-state-fail") {
+      // Failing unsealed state persistence (and NO_COPY) must leave untouched sealed seq 2 intact.
+      failStep = (step) => {
+        if (step === "before-write-state" || step === "before-write-no-copy") {
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        }
+      };
+      const res = (await keeper.answer(STANDBY_APPLY_ORDER, [
+        {
+          stream: STREAM,
+          from: 2,
+          through: 3,
+          at: 3,
+          sealed: false,
+          changes: [{ kind: "gone", seq: 3, at: 3, path: "crewmates/t2" }],
+        },
+      ])) as { ok: boolean };
+      expect(res.ok).toBe(false);
+      failStep = undefined;
+      expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+        "sealed-child",
+      );
+      // Peer selection (olderPeer picking keeper) and sole-keeper takeover both recover sealed seq 2.
+      await verifyTakeOver(olderDir, "older", "sealed-child", "sealed-keep", {
+        id: "keeper",
+        workDir,
+      });
+      await verifyTakeOver(workDir, "keeper", "sealed-child", "sealed-keep");
+      // Restart keeps sealed seq 2 intact.
+      new StandbyKeeper({ workDir, log: () => {} });
+      expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+        "sealed-child",
+      );
+      continue;
+    }
+
+    // Stage parent tombstone + updated keep.txt in an unsealed partial apply.
+    const stagedKeep = Buffer.from("staged-keep");
+    const partial = (await keeper.answer(STANDBY_APPLY_ORDER, [
+      {
+        stream: STREAM,
+        from: 2,
+        through: 3,
+        at: 3,
+        sealed: false,
+        changes: [{ kind: "gone", seq: 3, at: 3, path: "crewmates/t2" }],
+      },
+    ])) as { ok: boolean };
+    expect(partial.ok).toBe(true);
+    const partial2 = (await keeper.answer(STANDBY_APPLY_ORDER, [
+      {
+        stream: STREAM,
+        from: 3,
+        through: 4,
+        at: 4,
+        sealed: false,
+        changes: [
+          {
+            kind: "file",
+            seq: 4,
+            at: 4,
+            path: "crewmates/t1/keep.txt",
+            sha256: sha256Of(stagedKeep),
+            size: stagedKeep.length,
+            data: stagedKeep.toString("base64"),
+          },
+        ],
+      },
+    ])) as { ok: boolean };
+    expect(partial2.ok).toBe(true);
+
+    const newChild = Buffer.from("recreated-child");
+    const sealOrder = {
+      stream: STREAM,
+      from: 4,
+      through: 5,
+      at: 5,
+      changes: [
+        {
+          kind: "file" as const,
+          seq: 5,
+          at: 5,
+          path: "crewmates/t2/child.txt",
+          sha256: sha256Of(newChild),
+          size: newChild.length,
+          data: newChild.toString("base64"),
+        },
+      ],
+    };
+
+    if (mode === "promote-after-tombstone-fail" || mode === "promote-state-fail") {
+      // Inject low-disk failure AFTER tombstone moved copy/t2 out (or during sealed state persistence)
+      // AND fail any NO_COPY write too: rollback must restore sealed copy/t2 bit-for-bit.
+      failStep = (step) => {
+        if (
+          (mode === "promote-after-tombstone-fail" && step === "after-tombstone") ||
+          (mode === "promote-state-fail" && step === "before-write-state") ||
+          step === "before-write-no-copy"
+        ) {
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        }
+      };
+      const failedSeal = (await keeper.answer(STANDBY_APPLY_ORDER, [sealOrder])) as { ok: boolean };
+      expect(failedSeal.ok).toBe(false);
+      failStep = undefined;
+
+      expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+        "sealed-child",
+      );
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+        "sealed-keep",
+      );
+      await verifyTakeOver(olderDir, "older", "sealed-child", "sealed-keep", {
+        id: "keeper",
+        workDir,
+      });
+      await verifyTakeOver(workDir, "keeper", "sealed-child", "sealed-keep");
+      // Restart keeps the restored sealed generation intact.
+      new StandbyKeeper({ workDir, log: () => {} });
+      expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+        "sealed-child",
+      );
+      continue;
+    }
+
+    // Simulate hard crash mid-promotion after copy/t2 moved to rollback/ and staged keep moved to copy/,
+    // before sealed state.json committed.
+    writeFileSync(join(at, "redo.json"), JSON.stringify(sealOrder));
+    mkdirSync(join(at, "rollback", "crewmates"), { recursive: true });
+    renameSync(join(at, STANDBY_COPY, "crewmates", "t2"), join(at, "rollback", "crewmates", "t2"));
+    mkdirSync(join(at, "rollback", "crewmates", "t1"), { recursive: true });
+    renameSync(
+      join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"),
+      join(at, "rollback", "crewmates", "t1", "keep.txt"),
+    );
+    writeFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), stagedKeep);
+
+    if (mode === "crash-restart-still-full") {
+      // Restart while disk still refuses state writes: recover() rolls back copy/ to sealed seq 2.
+      new StandbyKeeper({
+        workDir,
+        log: () => {},
+        failStep: (step) => {
+          if (step === "before-write-state" || step === "before-write-no-copy") {
+            throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+          }
+        },
+      });
+      expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+        "sealed-child",
+      );
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+        "sealed-keep",
+      );
+      await verifyTakeOver(olderDir, "older", "sealed-child", "sealed-keep", {
+        id: "keeper",
+        workDir,
+      });
+      await verifyTakeOver(workDir, "keeper", "sealed-child", "sealed-keep");
+    } else {
+      // Clean restart restores rollback baseline and finishes sealing redo.json cleanly.
+      new StandbyKeeper({ workDir, log: () => {} });
+      expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 5, at: 5 });
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+        "recreated-child",
+      );
+      expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+        "staged-keep",
+      );
+      expect(existsSync(join(at, "rollback"))).toBe(false);
+      expect(existsSync(join(at, "promote"))).toBe(false);
+      expect(existsSync(join(at, "unsealed"))).toBe(false);
+      expect(existsSync(join(at, "redo.json"))).toBe(false);
+    }
+  }
+});
+
+it("bounds keeper tombstone visits and writes incremental journal lines across multi-batch bulk deletes before final seal", async () => {
+  const workDir = scratchDir("infinitary-keeper-bulk-gone-");
+  const at = join(workDir, STANDBY_DIR);
+  const batchStats: { tombstoneVisits: number; journalLinesWritten: number }[] = [];
+  const keeper = new StandbyKeeper({
+    workDir,
+    log: (line) => {
+      throw new Error(line);
+    },
+    onUnsealedBatch: (stats) => batchStats.push(stats),
+  });
+  const seed: Listing = {
+    "crewmates/keep.txt": "keep-me",
+    "crewmates/t0/a.txt": "drop-a",
+    "crewmates/t0/b.txt": "drop-b",
+  };
+  for (let i = 0; i < 10; i += 1) {
+    seed[`crewmates/b1/f${i}.txt`] = `b1-${i}`;
+    seed[`crewmates/b2/f${i}.txt`] = `b2-${i}`;
+  }
+  await untilWhole(keeper, seed, 1);
+
+  // Batch 1: 2,000 unrelated leaf deletions under an open refusal (`sealed: false`).
+  let seq = 1;
+  const batch1Changes = Array.from({ length: 2_000 }, (_, i) => ({
+    kind: "gone" as const,
+    seq: ++seq,
+    at: seq,
+    path: `crewmates/b1/f${i}.txt`,
+  }));
+  const r1 = (await keeper.answer(STANDBY_APPLY_ORDER, [
+    { stream: STREAM, from: 1, through: seq, at: seq, sealed: false, changes: batch1Changes },
+  ])) as { ok: boolean; seq: number };
+  expect(r1).toEqual({ ok: true, stream: STREAM, seq });
+  expect(batchStats[0]?.tombstoneVisits).toBeLessThan(2_500);
+  expect(batchStats[0]?.journalLinesWritten).toBe(2_000);
+
+  // Batch 2: 2,000 MORE distinct leaf deletions plus a folder tombstone: visits stay O(|batch|)
+  // and only Batch 2's 2,001 new tombstones append to the journal (never rewriting Batch 1's 2,000).
+  const from2 = seq;
+  const batch2Changes = [
+    ...Array.from({ length: 2_000 }, (_, i) => ({
+      kind: "gone" as const,
+      seq: ++seq,
+      at: seq,
+      path: `crewmates/b2/f${i}.txt`,
+    })),
+    { kind: "gone" as const, seq: ++seq, at: seq, path: "crewmates/t0" },
+  ];
+  const r2 = (await keeper.answer(STANDBY_APPLY_ORDER, [
+    { stream: STREAM, from: from2, through: seq, at: seq, sealed: false, changes: batch2Changes },
+  ])) as { ok: boolean; seq: number };
+  expect(r2).toEqual({ ok: true, stream: STREAM, seq });
+  expect(batchStats[1]?.tombstoneVisits).toBeLessThan(2_500);
+  expect(batchStats[1]?.journalLinesWritten).toBe(2_001);
+  // Sealed copy still holds all original files until seal.
+  expect(existsSync(join(at, STANDBY_COPY, "crewmates", "t0", "a.txt"))).toBe(true);
+  expect(existsSync(join(at, STANDBY_COPY, "crewmates", "b1", "f0.txt"))).toBe(true);
+
+  // Final seal promotes all accumulated tombstones cleanly and removes journal + overlay.
+  const sealFrom = seq;
+  const sealPayload = Buffer.from("final-ok");
+  const r3 = (await keeper.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: sealFrom,
+      through: ++seq,
+      at: seq,
+      changes: [
+        {
+          kind: "file",
+          seq,
+          at: seq,
+          path: "crewmates/final.txt",
+          sha256: sha256Of(sealPayload),
+          size: sealPayload.length,
+          data: sealPayload.toString("base64"),
+        },
+      ],
+    },
+  ])) as { ok: boolean; seq: number };
+  expect(r3).toEqual({ ok: true, stream: STREAM, seq });
+  expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq, at: seq });
+  expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "keep.txt"), "utf8")).toBe("keep-me");
+  expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "final.txt"), "utf8")).toBe("final-ok");
+  expect(existsSync(join(at, STANDBY_COPY, "crewmates", "t0"))).toBe(false);
+  expect(existsSync(join(at, STANDBY_COPY, "crewmates", "b1", "f0.txt"))).toBe(false);
+  expect(existsSync(join(at, STANDBY_COPY, "crewmates", "b2", "f9.txt"))).toBe(false);
+  expect(existsSync(join(at, "unsealed"))).toBe(false);
+  expect(existsSync(join(at, "unsealed-gone.jsonl"))).toBe(false);
 });

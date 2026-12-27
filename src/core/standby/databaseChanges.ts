@@ -191,10 +191,34 @@ export type BatchEntry =
     }
   | { kind: "touch"; seq: number; at: number; path: string; bytes: number };
 
+type ResolvedPrefixEntry =
+  | { kind: "pages"; change: StandbyChange; wireBytes: number }
+  | {
+      kind: "touch";
+      path: string;
+      change: StandbyChange | null;
+      ops: readonly BatchOp[];
+      wireBytes: number;
+    }
+  | { kind: "refused"; path: string; error: SnapshotRefused };
+
+function pathOverlapsSet(path: string, skipped: ReadonlySet<string>): boolean {
+  if (skipped.has(path)) return true;
+  for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+    if (skipped.has(path.slice(0, slash))) return true;
+  }
+  const prefix = `${path}/`;
+  for (const other of skipped) {
+    if (other.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
 /**
  * Selects a candidate batch after `ack` and resolves a prefix whose coalesced
  * touches never skip an earlier touch whose final occurrence sits past a
- * wire-byte or older-keeper refusal cutoff.
+ * wire-byte or older-keeper refusal cutoff, reusing already-resolved snapshots
+ * and blob transfers across narrowing passes for unaffected paths.
  */
 export async function resolveBatchPrefix(options: {
   entries: readonly BatchEntry[];
@@ -224,6 +248,14 @@ export async function resolveBatchPrefix(options: {
     batch.push(entry);
     queuedBytes += entry.bytes;
   }
+  const resolved = new Map<number, ResolvedPrefixEntry>();
+  const invalidateOverlapping = (skipped: ReadonlySet<string>) => {
+    for (const [seq, cached] of resolved) {
+      if (cached.kind !== "pages" && pathOverlapsSet(cached.path, skipped)) {
+        resolved.delete(seq);
+      }
+    }
+  };
   let limit = batch.length;
   for (;;) {
     const { firstTouch, lastTouch } = touchBounds(batch, limit);
@@ -238,6 +270,7 @@ export async function resolveBatchPrefix(options: {
       const entry = batch[index] as BatchEntry;
       if (bytes >= pieceBytes) {
         if (skipped.size > 0) {
+          invalidateOverlapping(skipped);
           limit = index;
           narrowed = true;
         }
@@ -246,6 +279,12 @@ export async function resolveBatchPrefix(options: {
       if (entry.kind === "pages") {
         last = entry.seq;
         lastAt = entry.at;
+        const cached = resolved.get(entry.seq);
+        if (cached?.kind === "pages") {
+          changes.push(cached.change);
+          bytes += cached.wireBytes;
+          continue;
+        }
         const packed = options.readPages(entry);
         const base = {
           kind: "pages" as const,
@@ -255,12 +294,17 @@ export async function resolveBatchPrefix(options: {
           pageSize: entry.pageSize,
           dbPages: entry.dbPages,
         };
+        let change: StandbyChange;
+        let wireBytes = 0;
         if (packed.length <= pieceBytes / 2) {
-          changes.push({ ...base, pages: unpackToWire(packed, entry.pageSize) });
-          bytes += packed.length;
+          change = { ...base, pages: unpackToWire(packed, entry.pageSize) };
+          wireBytes = packed.length;
         } else {
-          changes.push({ ...base, blob: await options.sendBlob(packed) });
+          change = { ...base, blob: await options.sendBlob(packed) };
         }
+        resolved.set(entry.seq, { kind: "pages", change, wireBytes });
+        changes.push(change);
+        bytes += wireBytes;
         continue;
       }
       if (lastTouch.get(entry.path) !== entry.seq) {
@@ -270,15 +314,32 @@ export async function resolveBatchPrefix(options: {
         continue;
       }
       skipped.delete(entry.path);
+      const cached = resolved.get(entry.seq);
+      if (cached?.kind === "touch") {
+        sentNow.replayOps(cached.ops);
+        last = entry.seq;
+        lastAt = entry.at;
+        if (cached.change) {
+          changes.push(cached.change);
+          bytes += cached.wireBytes;
+        }
+        continue;
+      }
       let change: StandbyChange | null;
+      const opStart = sentNow.opsLength();
       try {
+        if (cached?.kind === "refused") throw cached.error;
         change = await options.fileChange(entry, sentNow);
       } catch (error) {
         if (error instanceof SnapshotRefused) {
-          options.onRefused(error);
+          if (cached?.kind !== "refused") {
+            resolved.set(entry.seq, { kind: "refused", path: entry.path, error });
+            options.onRefused(error);
+          }
           if (!tracksSealed) {
             if (last > ack && firstTouch.get(entry.path) === entry.seq) {
               if (skipped.size > 0) {
+                invalidateOverlapping(skipped);
                 limit = index;
                 narrowed = true;
               }
@@ -293,11 +354,19 @@ export async function resolveBatchPrefix(options: {
         }
         throw error;
       }
+      const wireBytes = change && "data" in change && change.data ? change.data.length : 0;
+      resolved.set(entry.seq, {
+        kind: "touch",
+        path: entry.path,
+        change,
+        ops: sentNow.opsSince(opStart),
+        wireBytes,
+      });
       last = entry.seq;
       lastAt = entry.at;
       if (change) {
         changes.push(change);
-        bytes += "data" in change && change.data ? change.data.length : 0;
+        bytes += wireBytes;
       }
     }
     if (!narrowed) return { changes, sentNow, last, lastAt };
@@ -363,6 +432,26 @@ export class PathIndex<T> {
 
   has(path: string): boolean {
     return this.files.has(path);
+  }
+
+  /** Whether `path` or any slash-ancestor of `path` is stored in the index, in O(path depth). */
+  hasAncestorOrSelf(path: string): boolean {
+    if (this.files.has(path)) return true;
+    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+      if (this.files.has(path.slice(0, slash))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Stores `path` as a subtree root, removing any narrower descendants in
+   * O(|matched descendants|) time. No-op if `path` or an ancestor is already stored.
+   */
+  addRoot(path: string, value: T): { added: boolean; visited: number } {
+    if (this.hasAncestorOrSelf(path)) return { added: false, visited: 1 };
+    const visited = this.deleteSubtree(path);
+    this.set(path, value);
+    return { added: true, visited };
   }
 
   get(path: string): T | undefined {
@@ -496,6 +585,23 @@ export class BatchSent {
     return this.refusedCount > 0;
   }
 
+  opsLength(): number {
+    return this.order.length;
+  }
+
+  opsSince(start: number): readonly BatchOp[] {
+    return this.order.slice(start);
+  }
+
+  replayOps(ops: readonly BatchOp[]): void {
+    for (const op of ops) {
+      if (op.kind === "set") this.markSet(op.path, op.known);
+      else if (op.kind === "gone") this.markGone(op.path);
+      else if (op.kind === "cleared") this.markClearedExact(op.path);
+      else this.markRefused(op.path, op.reason);
+    }
+  }
+
   markSet(path: string, known: Known): void {
     this.step += 1;
     const op: BatchOp = { kind: "set", path, known };
@@ -598,18 +704,28 @@ export class BatchSent {
     return this.predictRemainingRefused(existingRefused).remaining;
   }
 
+  /** Records regular files about to be sent so a lost reply still remembers potential file ancestors. */
+  recordSentFiles(everFile: PathIndex<true>): void {
+    for (const op of this.order) {
+      if (op.kind === "set") everFile.set(op.path, true);
+    }
+  }
+
   applyTo(
     sent: PathIndex<Known>,
     refused?: PathIndex<string>,
+    everFile?: PathIndex<true>,
   ): { sentVisited: number; refusedVisited: number } {
     let sentVisited = 0;
     let refusedVisited = 0;
     for (const op of this.order) {
       if (op.kind === "set") {
         sent.set(op.path, op.known);
+        everFile?.set(op.path, true);
         if (refused) refusedVisited += refused.deleteSubtree(op.path);
       } else if (op.kind === "gone") {
         sentVisited += sent.deleteSubtree(op.path);
+        everFile?.deleteSubtree(op.path);
         if (refused) refusedVisited += refused.deleteSubtree(op.path);
       } else if (op.kind === "cleared") {
         if (refused) refusedVisited += refused.deleteExact(op.path);

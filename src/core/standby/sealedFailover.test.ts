@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   STANDBY_APPLY_ORDER,
   STANDBY_FULL_ORDER,
+  STANDBY_PIECE_ORDER,
   type StandbyChange,
   type StandbyOrderChannel,
   type StandbyView,
@@ -829,9 +830,21 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
     }
   });
 
-  it("never seals past a coalesced touch deferred across a wire-byte cutoff on newer or older keepers when a better peer holds X", async () => {
+  it("never seals past a coalesced touch deferred across a wire-byte cutoff on newer or older keepers and never re-backs-up or re-sends healthy multi-piece DBs on narrowing", async () => {
     for (const tracksSealed of [true, false]) {
       const home = createHome();
+      const healthyRel = "crewmates/t1/healthy-multi.db";
+      const healthyPath = join(home.userData, ...healthyRel.split("/"));
+      const healthyDb = new Database(healthyPath);
+      closers.push(() => {
+        try {
+          healthyDb.close();
+        } catch {}
+      });
+      healthyDb.pragma("journal_mode = DELETE");
+      healthyDb.exec("CREATE TABLE blobs (id INTEGER PRIMARY KEY, body TEXT)");
+      healthyDb.prepare("INSERT INTO blobs (id, body) VALUES (1, ?)").run("seed");
+
       const padA = join(home.userData, "crewmates", "t1", "pad-a.bin");
       const padB = join(home.userData, "crewmates", "t1", "pad-b.bin");
       // Each file is just under half a piece of raw bytes so it crosses inline as base64 (> 0.5 piece each, > 1 piece combined).
@@ -840,6 +853,11 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       const target = createComputer(`target-${tracksSealed ? "new" : "old"}`);
       let refuseX = false;
       let xRefusals = 0;
+      let countHealthy = false;
+      let healthyBackups = 0;
+      let healthyStagedBytes = 0;
+      let lastHealthySize = 0;
+      let lastHealthySha = "";
       const { stream, reach, synced } = createStream(home, [peer, target], {
         dbDebounceMs: 2_000,
         dbMaxWaitMs: 60_000,
@@ -858,7 +876,14 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
             xRefusals += 1;
             return { kind: "refused", transient: false, error: "ENOSPC" };
           }
-          return backupDatabaseTo(abs, dest);
+          const result = await backupDatabaseTo(abs, dest);
+          if (countHealthy && abs === healthyPath && result.kind === "ok") {
+            healthyBackups += 1;
+            healthyStagedBytes += result.size;
+            lastHealthySize = result.size;
+            lastHealthySha = result.sha256;
+          }
+          return result;
         },
       });
       stream.start();
@@ -875,7 +900,8 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       );
       const targetInitialSealed = readStandbyState(target.workDir);
 
-      // Pause target, wait until it is away, then update X and let peer seal X before peer goes offline.
+      // Pause target, wait until it is away, then grow healthy-multi.db past PIECE/2 (~650 KiB so it crosses as a blob)
+      // ahead of X, let peer seal both, then pause peer.
       reach(target.id, false);
       await vi.waitFor(
         () => {
@@ -883,6 +909,14 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
         },
         { timeout: 3_000, interval: 15 },
       );
+      const insertBlob = healthyDb.prepare("INSERT INTO blobs (id, body) VALUES (?, ?)");
+      for (let i = 2; i <= 145; i += 1) {
+        insertBlob.run(i, `row-${i}-${"h".repeat(36_000)}`);
+      }
+      utimesSync(healthyPath, new Date(Date.now() + 4_000), new Date(Date.now() + 4_000));
+      await stream.rescan();
+      stream.flush();
+
       home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "saved-on-peer-x");
       utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
       await stream.rescan();
@@ -899,7 +933,7 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       );
 
       // Queue two near-half-piece independent files, then a second touch of X, all while target is away:
-      // target's queued batch is [touch(X), touch(pad-a), touch(pad-b), touch(X)].
+      // target's queued batch is [touch(healthy.db), touch(X), touch(pad-a), touch(pad-b), touch(X)].
       writeFileSync(padA, Buffer.alloc(halfRaw, 0x41));
       writeFileSync(padB, Buffer.alloc(halfRaw, 0x42));
       await stream.rescan();
@@ -909,7 +943,9 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       await stream.rescan();
       stream.flush();
 
-      // Now X refuses when target reconnects.
+      // Now X refuses when target reconnects; measure healthy.db backups, staged bytes, and blob wire sends.
+      const orderMark = target.orders.length;
+      countHealthy = true;
       refuseX = true;
       reach(target.id, true);
       await vi.waitFor(() => expect(xRefusals).toBeGreaterThanOrEqual(1), {
@@ -917,6 +953,28 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
         interval: 20,
       });
       await new Promise((resolve) => setTimeout(resolve, 150));
+      countHealthy = false;
+
+      // Narrowing reused healthy.db's first-pass multi-piece snapshot and blob without re-backing-up or re-sending pieces.
+      expect(lastHealthySize).toBeGreaterThan(PLACED_COPY_CHUNK_BYTES);
+      expect(healthyBackups).toBe(1);
+      expect(healthyStagedBytes).toBe(lastHealthySize);
+      const healthyPieces = target.orders
+        .slice(orderMark)
+        .filter((o) => {
+          if (o.channel !== STANDBY_PIECE_ORDER) return false;
+          const [piece] = o.args as [{ sha256: string; data: string }];
+          return piece.sha256 === lastHealthySha;
+        })
+        .map((o) => (o.args as [{ sha256: string; data: string }])[0]);
+      const expectedPieces = Math.ceil(lastHealthySize / PLACED_COPY_CHUNK_BYTES);
+      expect(expectedPieces).toBeGreaterThanOrEqual(2);
+      expect(healthyPieces).toHaveLength(expectedPieces);
+      const healthyWireBytes = healthyPieces.reduce(
+        (sum, piece) => sum + Buffer.from(piece.data, "base64").length,
+        0,
+      );
+      expect(healthyWireBytes).toBe(lastHealthySize);
 
       // Neither a newer keeper nor an older keeper sealed past the first X touch:
       // sealed seq stays strictly below peerSealed (which holds X), sealed copy still holds only initial X,
@@ -1094,5 +1152,153 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       expect(existsSync(join(follower.workDir, "standby", STANDBY_UNSEALED))).toBe(false);
       stream.dispose();
     }
+  });
+
+  it("reconciles a child behind a staged regular-file ancestor replaced by a directory via watch/look while keeping the sealed copy recoverable until refusal clears", async () => {
+    const home = createHome();
+    const ancestorRel = "crewmates/t1/staged-swap";
+    const childRel = `${ancestorRel}/child.txt`;
+    const ancestorAbs = join(home.userData, ...ancestorRel.split("/"));
+    const childAbs = join(home.userData, ...childRel.split("/"));
+    let refuseAgy = false;
+    const follower = createComputer("staged-dir-swap");
+    const { stream, reach, synced } = createStream(home, [follower], {
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+      speaksTakeOver: () => true,
+      nameOf: () => "Mac mini",
+      homeFacts: async () => ({
+        name: "MacBook Pro",
+        from: { userData: home.userData, homeDir: "/Users/captain" },
+        projects: [],
+        signIns: { providers: [], forges: [] },
+        homeNumber: 1,
+      }),
+      backupDatabase: async (abs, dest) => {
+        if (refuseAgy && abs === home.agyDbPath) {
+          return { kind: "refused", transient: false, error: "ENOSPC" };
+        }
+        return backupDatabaseTo(abs, dest);
+      },
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await synced(follower.id);
+    await vi.waitFor(
+      () => {
+        expect(existsSync(join(follower.workDir, "standby", "home.json"))).toBe(true);
+      },
+      { timeout: 3_000, interval: 20 },
+    );
+    const sealedBefore = readStandbyState(follower.workDir);
+
+    // 1. Open an unrelated DB refusal first, then stage a regular file at `ancestorRel` in the overlay.
+    refuseAgy = true;
+    home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "refused-turn");
+    utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+    await stream.rescan();
+    stream.flush();
+    await vi.waitFor(
+      () => {
+        expect(stream.view(follower.id)?.state).toBe("catching-up");
+      },
+      { timeout: 3_000, interval: 20 },
+    );
+
+    writeFileSync(ancestorAbs, "staged-regular-file\n");
+    await stream.rescan();
+    stream.flush();
+
+    const stagedAncestor = join(
+      follower.workDir,
+      "standby",
+      STANDBY_UNSEALED,
+      ...ancestorRel.split("/"),
+    );
+    await vi.waitFor(
+      () => {
+        expect(existsSync(stagedAncestor)).toBe(true);
+        expect(readFileSync(stagedAncestor, "utf8")).toBe("staged-regular-file\n");
+      },
+      { timeout: 3_000, interval: 20 },
+    );
+
+    // 2. Replace the staged file P with directory P/ containing child.txt and drive normal watch/look flush
+    // (where flushDue skips P as a directory and queues only child.txt).
+    const mark = follower.orders.length;
+    rmSync(ancestorAbs, { force: true });
+    mkdirSync(ancestorAbs, { recursive: true });
+    writeFileSync(childAbs, "child-under-replaced-staged-file\n");
+    await stream.rescan();
+    stream.flush();
+
+    let settledDone = false;
+    const waitSettled = stream.settled().then(() => {
+      settledDone = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    // Must NOT emit recursive gone(P), must NOT drop the sealed copy, and sole-keeper takeover recovers intact seal.
+    expect(
+      applyChangesOf(follower, mark).some(
+        (change) => change.kind === "gone" && change.path === ancestorRel,
+      ),
+    ).toBe(false);
+    expect(readStandbyState(follower.workDir)).toEqual(sealedBefore);
+    expect(readCopyTurns(follower)).toEqual([{ id: 1, body: "initial" }]);
+    expect(settledDone).toBe(false);
+
+    const filesDir = scratchDir("infinitary-standby-staged-swap-to-");
+    const askId = `00000000-0000-4000-8000-${String(Date.now() + 7)
+      .slice(-12)
+      .padStart(12, "0")}`;
+    const here = new TakeOverHere({
+      workDir: follower.workDir,
+      own: async () => ({ deviceId: follower.id, name: "Mac mini" }),
+      homeNumber: () => 1,
+      inReach: () => false,
+      firstMateHere: async () => false,
+      filesOf: (move) => join(filesDir, move, "files"),
+      arrive: async () => ({ addresses: ["127.0.0.1:7443"] }),
+      started: () => {},
+      log: () => {},
+    });
+    closers.push(() => here.dispose());
+    writeTakeOverAsk(follower.workDir, { version: 1, id: askId, at: Date.now() });
+    here.start();
+    await vi.waitFor(
+      () => {
+        const answer = readTakeOverAnswer(follower.workDir);
+        expect(answer?.id).toBe(askId);
+        expect(answer?.state).toBe("started");
+      },
+      { timeout: 4_000, interval: 20 },
+    );
+    here.dispose();
+    const laidDb = new Database(join(filesDir, askId, "files", ...AGY_REL.split("/")), {
+      readonly: true,
+    });
+    try {
+      expect(laidDb.prepare("SELECT id, body FROM turns ORDER BY id").all()).toEqual([
+        { id: 1, body: "initial" },
+      ]);
+    } finally {
+      laidDb.close();
+    }
+
+    // 3. Clearing the unrelated DB refusal lets reconciliation complete cleanly with exact child bytes and DB turns.
+    refuseAgy = false;
+    reach(follower.id, true);
+    await waitSettled;
+    expect(settledDone).toBe(true);
+    expect(
+      readFileSync(join(follower.workDir, "standby", STANDBY_COPY, ...childRel.split("/")), "utf8"),
+    ).toBe("child-under-replaced-staged-file\n");
+    expect(readCopyTurns(follower)).toEqual([
+      { id: 1, body: "initial" },
+      { id: 2, body: "refused-turn" },
+    ]);
+    expect(existsSync(join(follower.workDir, "standby", STANDBY_UNSEALED))).toBe(false);
+    stream.dispose();
   });
 });
