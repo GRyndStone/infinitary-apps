@@ -727,29 +727,32 @@ export class CrewSessions {
     task.session?.dispose();
     this.core.tasks.delete(task.id);
     this.core.cards.deleteRowsForTask(task.id);
-    // Record a targeted hold before dropping the task row so a quit before
-    // `removePurgedFolders` completes still cleans up `crewmates/<taskId>/` on boot.
-    this.core.options.purgedFolders?.hold([task.id]);
-    if (this.core.options.tasks.get(task.id)) {
+    const hadRow = this.core.options.tasks.get(task.id) !== undefined;
+    if (hadRow) {
+      // Record a targeted hold before dropping the task row so a quit before
+      // `removePurgedFolders` completes still cleans up `crewmates/<taskId>/` on boot.
+      this.core.options.purgedFolders?.hold([task.id]);
       this.core.options.tasks.archive.discardFailedSpawn(task.id);
     }
     if (task.workspace) {
       await this.core.options.workspace.removeTaskWorktree(task.workspace).catch(() => {});
     }
-    // `openBound` provisions `crewmates/<taskId>/` before session open; remove
-    // it when the failed spawn's task row is discarded so no orphan folder stays.
-    await removePurgedFolders(
-      [
-        {
-          taskId: task.id,
-          dir: join(this.core.options.paths.crewmatesDir, task.id),
-          ...(closing ? { closed: closing } : {}),
-        },
-      ],
-      [],
-      PURGE_SETTLE_MS,
-      this.core.options.purgedFolders,
-    );
+    // `openBound` provisions `crewmates/<taskId>/` before session open; only remove
+    // it when this failed fresh spawn owned and discarded the task row.
+    if (hadRow) {
+      await removePurgedFolders(
+        [
+          {
+            taskId: task.id,
+            dir: join(this.core.options.paths.crewmatesDir, task.id),
+            ...(closing ? { closed: closing } : {}),
+          },
+        ],
+        [],
+        PURGE_SETTLE_MS,
+        this.core.options.purgedFolders,
+      );
+    }
     this.core.cards.scheduleBroadcast();
     this.core.facts.broadcastCrewCounts();
   }
