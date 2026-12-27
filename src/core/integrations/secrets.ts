@@ -1,6 +1,7 @@
 import type { SecretConsumer } from "@shared/secrets";
 import type { BrokeredUse, SecretBroker } from "../secrets/brokers";
 import type { KeyPlace } from "../secrets/keyPlaces";
+import type { SecretEntriesInspection } from "../secrets/protected";
 import type { KeyUnavailable, UseState } from "../secrets/requests";
 
 /**
@@ -68,6 +69,11 @@ export interface IntegrationKeys {
     expectedGenerations: Readonly<Record<string, string>>,
     expectedMissing: readonly string[],
   ): Promise<"confirmed" | "locked" | "unreadable" | "changed">;
+  /**
+   * Checks whether specific vault entries are confirmed unreadable while live
+   * custody is open, keeping custody outages separate from per-entry damage.
+   */
+  inspectEntries?(refs: readonly string[]): Promise<SecretEntriesInspection>;
 }
 
 /** The words a key is replaced with wherever it might leave. */

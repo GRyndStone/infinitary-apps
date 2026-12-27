@@ -438,12 +438,15 @@ export type IntegrationDiscordRequest = z.infer<typeof integrationDiscordRequest
 /**
  * Closed per-connection cause when an integration's health is `unavailable`
  * (`integration-unavailable-cause`): locked Secrets, unreadable Secrets
- * (including a corrupt hidden entry on an open vault), or the remote service
- * being unreachable. Never carries secret references or raw error text.
+ * custody, confirmed unreadable client or sign-in vault entry on an open
+ * vault, or the remote service being unreachable. Never carries secret
+ * references or raw error text.
  */
 export const integrationUnavailableCauseSchema = z.enum([
   "secrets-locked",
   "secrets-unreadable",
+  "client-unreadable",
+  "sign-in-unreadable",
   "unreachable",
 ]);
 export type IntegrationUnavailableCause = z.infer<typeof integrationUnavailableCauseSchema>;

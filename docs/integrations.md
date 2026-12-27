@@ -827,10 +827,16 @@ when only `google-sign-in` is missing under the same live check,
 When renewal or a probe leaves Google `unavailable`,
 the connection records a closed per-connection `unavailableCause` (`secrets-locked`,
 `secrets-unreadable`,
+`client-unreadable`,
+`sign-in-unreadable`,
 or `unreachable`,
 omitted for views and phones without `integration-unavailable-cause`),
 matches both row status and action error copy to that cause,
 and clears it on recovery or re-auth.
+Confirmed vault-entry corruption on an open vault maps to `client-unreadable` (offering Set up again without deleting `google-client.json`) or `sign-in-unreadable` (offering Sign in again without deleting `google.json` or `google-client.json`),
+while locked,
+uninitialized,
+or unavailable custody stays `secrets-locked` or `secrets-unreadable` and offers Check now.
 `Check now` propagates fatal probe failures (locked Secrets,
 missing hidden credentials or unreachable Google) to Settings after pushing updated row health,
 while still resolving cleanly for in-row MCP refusals (`client.mcp`) and refused clients (`client.refused`).
@@ -1047,8 +1053,12 @@ Where GitHub CLI is on a computer, one line under that code, and under the GitHu
 Connections holds every other connection, from every computer: each row shows its health dot, its name, who it is signed in as or where it runs, and how many actions are on.
 A Google row whose health is `unavailable` draws an amber warning dot with high-contrast status copy from its typed per-connection `unavailableCause` (`secrets-locked`,
 `secrets-unreadable`,
+`client-unreadable`,
+`sign-in-unreadable`,
 `unreachable`,
-or neutral unavailable when absent) and an inline Check now button (or Set up again when Google has no client) instead of a green Signed in badge.
+or neutral unavailable when absent) and an inline action matching the cause (Set up again for `client-unreadable` or a missing client,
+Sign in again for `sign-in-unreadable`,
+or Check now for custody outages and unreachable Google) instead of a green Signed in badge.
 A Google row in `needs_reauth` without a kept client shows Set up again for its status,
 accessible dot label,
 and primary action and omits Sign in again from its row menu until a client is kept.

@@ -1,7 +1,7 @@
 import type { SecretConsumer } from "@shared/secrets";
 import { namedSecrets } from "./authority";
 import { type BrokeredUse, type SecretBroker, validBrokeredUse } from "./brokers";
-import type { ProtectedSecrets } from "./protected";
+import type { ProtectedSecrets, SecretEntriesInspection } from "./protected";
 import { newReference } from "./references";
 import type { KeyUnavailable, SecretRequests, UseReceipt, UseState } from "./requests";
 import type { SecretSource } from "./vault";
@@ -279,6 +279,13 @@ export class SecretAppServices {
     const owner = this.host.owner();
     if (!owner) return "unreadable";
     return owner.protected.confirmAbsence(expectedGenerations, expectedMissing);
+  }
+
+  /** Inspects specific vault entries under live open custody, never misclassifying custody outages as entry damage. */
+  async inspectEntries(refs: readonly string[]): Promise<SecretEntriesInspection> {
+    const owner = this.host.owner();
+    if (!owner) return { kind: "custody-unavailable" };
+    return owner.protected.inspectEntries(refs);
   }
 
   /** Forget a host consumer's hidden entry; the captain's own entries are never touched. */

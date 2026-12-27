@@ -13,7 +13,7 @@ import type { CoreDispatch } from "../dispatcher";
 // view or phone reads each integration row strictly and does not list the
 // change, so it never receives `unavailableCause` on list replies or pushes;
 // a view listing the change receives it.
-it("omits unavailableCause for views and phones without integration-unavailable-cause", async () => {
+it("omits unavailableCause (including entry-damage causes) for views and phones without integration-unavailable-cause", async () => {
   const listed: IntegrationsView = {
     integrations: [
       {
@@ -22,7 +22,18 @@ it("omits unavailableCause for views and phones without integration-unavailable-
         name: "Google",
         account: "octo@example.com",
         health: "unavailable",
-        unavailableCause: "secrets-unreadable",
+        unavailableCause: "sign-in-unreadable",
+        paused: false,
+        client: { kept: true },
+        actions: [],
+      },
+      {
+        id: "google-2",
+        kind: "google",
+        name: "Google (work)",
+        account: "work@example.com",
+        health: "unavailable",
+        unavailableCause: "client-unreadable",
         paused: false,
         client: { kept: true },
         actions: [],

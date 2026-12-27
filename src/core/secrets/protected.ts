@@ -83,6 +83,17 @@ export type { BrokerUseDescription, PreparedSecret, RecoveryBackup, RecoverySave
 /** Whether this owner can serve uses, or why not. Every state but `available` refuses every use. */
 export type SecretsAvailability = "available" | CustodyRefusal | "tampered";
 
+/**
+ * Live per-entry inspection for a host service after a non-missing Secrets failure.
+ * Distinguishes confirmed entry damage on an open vault from locked or unavailable
+ * custody without ever exposing secret references outside the host boundary.
+ */
+export type SecretEntriesInspection =
+  | { kind: "locked" }
+  | { kind: "custody-unavailable" }
+  | { kind: "damaged"; unreadable: readonly string[]; missing: readonly string[] }
+  | { kind: "ok" };
+
 export type ProtectedSecretsOptions = {
   /** The owner's private folder, outside every project: `<userData>/secrets`. */
   dir: string;
@@ -1624,6 +1635,28 @@ export class ProtectedSecrets implements SecretsBackend {
     )
       return "changed";
     return "confirmed";
+  }
+
+  /**
+   * Inspects specific vault entries while re-verifying live custody before and
+   * after reading disk, so locked/uninitialized/unavailable custody is never
+   * misclassified as confirmed per-entry corruption.
+   */
+  async inspectEntries(refs: readonly string[]): Promise<SecretEntriesInspection> {
+    if (this.recovering || this.retired || !this.ready) return { kind: "custody-unavailable" };
+    const liveBefore = await this.status().catch(() => "unavailable" as const);
+    if (liveBefore === "locked") return { kind: "locked" };
+    if (liveBefore !== "available") return { kind: "custody-unavailable" };
+    const unique = [...new Set(refs)].sort();
+    if (unique.length === 0) return { kind: "ok" };
+    const inspected = await this.ready.vault.inspectEntries(unique);
+    const liveAfter = await this.status().catch(() => "unavailable" as const);
+    if (liveAfter === "locked") return { kind: "locked" };
+    if (liveAfter !== "available") return { kind: "custody-unavailable" };
+    if (inspected.kind === "unreadable") {
+      return { kind: "damaged", unreadable: inspected.unreadable, missing: inspected.missing };
+    }
+    return { kind: "ok" };
   }
 
   /** Custody is read again at every consumption: a locked or replaced root stops the use. */

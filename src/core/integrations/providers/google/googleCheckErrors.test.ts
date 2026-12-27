@@ -56,21 +56,105 @@ describe("Google Check now error propagation", () => {
     });
   });
 
-  it("carries per-connection secrets-unreadable on an open vault with a corrupt hidden value, and keeps unreachable from a network failure even if Secrets locks later", async () => {
+  it("classifies confirmed open-vault entry damage for actionable Google row recovery while keeping custody outages and network failures separate", async () => {
     const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
     await world.integrations.keepClient("google", DESKTOP_FILE);
     await world.integrations.signIn("google", NOTICE_ACCEPTED);
     await probeArrived(world);
 
-    // 1. Open vault with a corrupt sealed Google sign-in value: both row AND Check now error must
-    //    report unreadable Secrets copy, never SECRETS_LOCKED ("Unlock or set it up") or unreachable.
-    const signIn = new GoogleSignInStore(world.dir).read();
-    if (!signIn?.key) throw new Error("expected sign-in key ref");
+    // 1. Open vault with corrupt sealed Google sign-in entry: keeps metadata intact, sets
+    //    unavailableCause="sign-in-unreadable", rejects with SIGN_IN_AGAIN (never Settings ->
+    //    Secrets), never leaks secret refs, and recovers to health="ok" on Sign in again.
+    const clientBefore = new GoogleClientStore(world.dir).read();
+    const signInBefore = new GoogleSignInStore(world.dir).read();
+    if (!clientBefore || !signInBefore?.key) throw new Error("expected kept client and sign-in");
+    corruptSealedEntry(world.keys.dir, signInBefore.key);
+    world.clock.now += 4_000_000;
+
+    await expect(world.integrations.check("google")).rejects.toThrow(SIGN_IN_AGAIN);
+    expect(new GoogleClientStore(world.dir).read()).toEqual(clientBefore);
+    expect(new GoogleSignInStore(world.dir).read()?.account).toBe(signInBefore.account);
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "unavailable",
+      unavailableCause: "sign-in-unreadable",
+      client: { kept: true },
+    });
+    const signInViewJson = JSON.stringify(world.integrations.view());
+    expect(signInViewJson).not.toContain(signInBefore.key);
+    expect(signInViewJson).not.toContain(clientBefore.secret);
+
+    // Actual recovery via the next step offered on the row (Sign in again).
+    await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).resolves.toBeDefined();
+    await probeArrived(world);
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "ok",
+      client: { kept: true },
+    });
+    expect(world.integrations.view().integrations[0]?.unavailableCause).toBeUndefined();
+    await expect(world.integrations.check("google")).resolves.toBeDefined();
+
+    // 2. Open vault with corrupt sealed Google client entry: keeps google-client.json intact,
+    //    sets unavailableCause="client-unreadable", rejects with Set up first (never Settings ->
+    //    Secrets), and recovers after Set up again (keepClient) + sign-in or Check now.
+    const clientAfterSignIn = new GoogleClientStore(world.dir).read();
+    if (!clientAfterSignIn) throw new Error("expected kept client");
+    corruptSealedEntry(world.keys.dir, clientAfterSignIn.secret);
+    world.clock.now += 4_000_000;
+
+    await expect(world.integrations.check("google")).rejects.toThrow(
+      m.integrationsGoogleSetUpFirst(),
+    );
+    expect(new GoogleClientStore(world.dir).read()).toEqual(clientAfterSignIn);
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "unavailable",
+      unavailableCause: "client-unreadable",
+      client: { kept: true },
+    });
+
+    // Actual recovery via Set up again (keepClient replaces the corrupt entry in place) + check.
+    await expect(world.integrations.keepClient("google", DESKTOP_FILE)).resolves.toBeDefined();
+    expect(world.integrations.view().integrations[0]?.unavailableCause).toBeUndefined();
+    await expect(world.integrations.check("google")).resolves.toBeDefined();
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "ok",
+      client: { kept: true },
+    });
+
+    // Also verify corrupt-json client entry recovers via keepClient + Sign in again.
+    writeFileSync(
+      join(world.keys.dir, "values", `${sha256(clientAfterSignIn.secret).slice(0, 32)}.json`),
+      "{corrupt-client-json",
+      { mode: 0o600 },
+    );
+    world.clock.now += 4_000_000;
+    await expect(world.integrations.check("google")).rejects.toThrow(
+      m.integrationsGoogleSetUpFirst(),
+    );
+    expect(new GoogleClientStore(world.dir).read()).toEqual(clientAfterSignIn);
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "unavailable",
+      unavailableCause: "client-unreadable",
+      client: { kept: true },
+    });
+    await expect(world.integrations.keepClient("google", DESKTOP_FILE)).resolves.toBeDefined();
+    await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).resolves.toBeDefined();
+    await probeArrived(world);
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      health: "ok",
+      client: { kept: true },
+    });
+    expect(world.integrations.view().integrations[0]?.unavailableCause).toBeUndefined();
+
+    // 3. Custody outage (unavailable custody) must NEVER be misclassified as confirmed entry damage
+    //    even if a vault entry on disk is damaged.
+    const latestSignIn = new GoogleSignInStore(world.dir).read();
+    if (!latestSignIn?.key) throw new Error("expected sign-in key");
     const savedRaw = readFileSync(
-      join(world.keys.dir, "values", `${sha256(signIn.key).slice(0, 32)}.json`),
+      join(world.keys.dir, "values", `${sha256(latestSignIn.key).slice(0, 32)}.json`),
       "utf8",
     );
-    corruptSealedEntry(world.keys.dir, signIn.key);
+    corruptSealedEntry(world.keys.dir, latestSignIn.key);
+    world.keys.custody.state = "unavailable";
     world.clock.now += 4_000_000;
 
     await expect(world.integrations.check("google")).rejects.toThrow(
@@ -79,11 +163,13 @@ describe("Google Check now error propagation", () => {
     expect(world.integrations.view().integrations[0]).toMatchObject({
       health: "unavailable",
       unavailableCause: "secrets-unreadable",
+      client: { kept: true },
     });
 
-    // Restore intact sealed value and confirm recovery clears unavailableCause.
+    // Restore custody and intact sealed value.
+    world.keys.custody.state = "open";
     writeFileSync(
-      join(world.keys.dir, "values", `${sha256(signIn.key).slice(0, 32)}.json`),
+      join(world.keys.dir, "values", `${sha256(latestSignIn.key).slice(0, 32)}.json`),
       savedRaw,
       { mode: 0o600 },
     );
@@ -91,7 +177,7 @@ describe("Google Check now error propagation", () => {
     expect(world.integrations.view().integrations[0]).toMatchObject({ health: "ok" });
     expect(world.integrations.view().integrations[0]?.unavailableCause).toBeUndefined();
 
-    // 2. Real Google network failure sets unavailableCause="unreachable" and MUST NOT flip to
+    // 4. Real Google network failure sets unavailableCause="unreachable" and MUST NOT flip to
     //    secrets-locked just because Secrets locks later without a new renewal attempt.
     await world.google.close();
     world.clock.now += 4_000_000;

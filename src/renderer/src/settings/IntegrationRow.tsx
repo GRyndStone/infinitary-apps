@@ -82,6 +82,8 @@ export function integrationRowTitle(
 function googleUnavailableWords(name: string, cause?: IntegrationUnavailableCause): string {
   if (cause === "secrets-locked") return m.integrationsMcpKeyLocked();
   if (cause === "secrets-unreadable") return m.integrationsMcpKeyUnreadable();
+  if (cause === "client-unreadable") return m.integrationsGoogleSetUpAgain();
+  if (cause === "sign-in-unreadable") return FORGE_SECTION_WORDS.reauth;
   if (cause === "unreachable") return m.settingsForgeUnreachable({ host: name });
   return m.settingsUsageNotAvailable();
 }
@@ -328,8 +330,28 @@ export function IntegrationRow({
           </Button>
         )}
         {integration.kind === "google" && !client && !row.reauth && row.unavailable && (
-          <Button variant="secondary" size="sm" onClick={needsGoogleSetup ? onSetUpAgain : onCheck}>
-            {needsGoogleSetup ? m.integrationsGoogleSetUpAgain() : m.settingsIntegrationsCheckNow()}
+          <Button
+            variant={
+              needsGoogleSetup || integration.unavailableCause === "sign-in-unreadable"
+                ? "primary"
+                : "secondary"
+            }
+            size="sm"
+            pending={integration.unavailableCause === "sign-in-unreadable" && busy}
+            pendingLabel={m.settingsIntegrationsStarting()}
+            onClick={
+              needsGoogleSetup
+                ? onSetUpAgain
+                : integration.unavailableCause === "sign-in-unreadable"
+                  ? onSignIn
+                  : onCheck
+            }
+          >
+            {needsGoogleSetup
+              ? m.integrationsGoogleSetUpAgain()
+              : integration.unavailableCause === "sign-in-unreadable"
+                ? signInWords
+                : m.settingsIntegrationsCheckNow()}
           </Button>
         )}
       </span>
