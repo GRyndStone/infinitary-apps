@@ -40,7 +40,13 @@ import {
   SentIndex,
   SharedDatabaseBackups,
 } from "./databaseChanges";
-import { readStandbyState, readStandbyTransportState, STANDBY_COPY, StandbyKeeper } from "./keeper";
+import {
+  readStandbyState,
+  readStandbyTransportState,
+  STANDBY_COPY,
+  STANDBY_UNSEALED,
+  StandbyKeeper,
+} from "./keeper";
 import { StandbyPeers } from "./peers";
 import { StandbyStream, type StandbyStreamHost } from "./stream";
 import { readTakeOverAnswer, TakeOverHere, writeTakeOverAsk } from "./takeOver";
@@ -826,8 +832,9 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     });
 
     const copyMainDb = join(follower.workDir, "standby", STANDBY_COPY, "firstmate.db");
-    const readItems = () => {
-      const db = new Database(copyMainDb, { readonly: true });
+    const unsealedMainDb = join(follower.workDir, "standby", STANDBY_UNSEALED, "firstmate.db");
+    const readItems = (dbPath: string) => {
+      const db = new Database(dbPath, { readonly: true });
       try {
         return db.prepare("SELECT id, text FROM items ORDER BY id").all();
       } finally {
@@ -835,45 +842,61 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       }
     };
 
-    // Pages commit #1 and healthy.txt land immediately despite c1.db refusal.
+    // Wait until the refusal lands and healthy.txt + item 1 have been replicated (sealed or staged).
+    const healthyCopy = join(follower.workDir, "standby", STANDBY_COPY, ...healthyRel.split("/"));
+    const healthyStaged = join(
+      follower.workDir,
+      "standby",
+      STANDBY_UNSEALED,
+      ...healthyRel.split("/"),
+    );
     await vi.waitFor(
       () => {
         expect(agyRefusals).toBeGreaterThanOrEqual(1);
-        expect(readItems()).toEqual([{ id: 1, text: "page-during-refusal" }]);
+        expect(existsSync(healthyStaged) || existsSync(healthyCopy)).toBe(true);
       },
       { timeout: 3_000, interval: 15 },
     );
-    expect(
-      readFileSync(
-        join(follower.workDir, "standby", STANDBY_COPY, ...healthyRel.split("/")),
-        "utf8",
-      ),
-    ).toBe("healthy-one");
+    const sealedDuringRefusal = readStandbyState(follower.workDir);
+    const sealedItemsDuringRefusal = readItems(copyMainDb);
 
-    // A second pages commit ALSO progresses immediately, while healthy.txt is not re-sent and settled() stays held.
+    // A second pages commit ALSO progresses immediately into unsealed staging without touching
+    // the sealed `copy/`, without re-sending healthy.txt, and while keeping settled() held.
     const markAfterFirst = follower.orders.length;
     home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(2, "page-after-refusal");
     stream.flush();
     await vi.waitFor(
       () => {
-        expect(readItems()).toEqual([
+        expect(existsSync(unsealedMainDb)).toBe(true);
+        expect(readItems(unsealedMainDb)).toEqual([
           { id: 1, text: "page-during-refusal" },
           { id: 2, text: "page-after-refusal" },
         ]);
       },
       { timeout: 3_000, interval: 15 },
     );
+    expect(readItems(copyMainDb)).toEqual(sealedItemsDuringRefusal);
+    expect(readStandbyState(follower.workDir)).toEqual(sealedDuringRefusal);
+    expect(readStandbyTransportState(follower.workDir).appliedSeq).toBeGreaterThan(
+      sealedDuringRefusal.seq,
+    );
     expect(applyChangesOf(follower, markAfterFirst).some((c) => c.path === healthyRel)).toBe(false);
     expect(readCopyTurns(follower)).toEqual([{ id: 1, body: "initial" }]);
     expect(stream.view(follower.id)?.state).toBe("catching-up");
     expect(settledDone).toBe(false);
 
-    // Clearing the refusal lets c1.db catch up and releases settled().
+    // Clearing the refusal promotes staged pages and healthy.txt into `copy/` and releases settled().
     refuseAgy = false;
     reach(follower.id, true);
     await waitSettled;
     expect(settledDone).toBe(true);
     expect(stream.view(follower.id)?.state).toBe("in-sync");
+    expect(readItems(copyMainDb)).toEqual([
+      { id: 1, text: "page-during-refusal" },
+      { id: 2, text: "page-after-refusal" },
+    ]);
+    expect(readFileSync(healthyCopy, "utf8")).toBe("healthy-one");
+    expect(existsSync(join(follower.workDir, "standby", STANDBY_UNSEALED))).toBe(false);
     expect(readCopyTurns(follower)).toEqual([
       { id: 1, body: "initial" },
       { id: 2, body: "stuck-turn" },
@@ -916,12 +939,15 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     batch.markRefused("crewmates/t0/f99.txt", "SQLITE_BUSY");
     expect(batch.known(index, "crewmates/t0/f42.txt")).toEqual(known("h-0-42"));
     expect(batch.known(index, "crewmates/t0/f43.txt")).toBeUndefined();
+    const prediction = batch.predictRemainingRefused(refused);
+    expect(prediction.remaining).toBe(true);
+    expect(prediction.refusedVisited).toBeLessThan(2_500);
     expect(batch.hasRemainingRefused(refused)).toBe(true);
 
     const { sentVisited, refusedVisited } = batch.applyTo(index, refused);
     const elapsedMs = performance.now() - started;
     expect(elapsedMs).toBeLessThan(500);
-    // Bounded by O(|deletions| + |matched subtree|), never O(|deletions| * |refused|).
+    // Bounded by O(|deletions| + |matched subtree|) for both prediction and apply, never O(|deletions| * |refused|).
     expect(sentVisited).toBeLessThan(2_500);
     expect(refusedVisited).toBeLessThan(2_500);
     expect(index.size).toBe(20_000 - 2_000 - 100 + 1);
@@ -995,9 +1021,11 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     stream.flush();
 
     const copyTwoMain = join(two.workDir, "standby", STANDBY_COPY, "firstmate.db");
+    const unsealedTwoMain = join(two.workDir, "standby", STANDBY_UNSEALED, "firstmate.db");
     await vi.waitFor(
       () => {
-        const db = new Database(copyTwoMain, { readonly: true });
+        expect(existsSync(unsealedTwoMain)).toBe(true);
+        const db = new Database(unsealedTwoMain, { readonly: true });
         try {
           expect(db.prepare("SELECT id FROM items ORDER BY id").all()).toEqual([
             { id: 1 },
@@ -1009,6 +1037,13 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       },
       { timeout: 3_000, interval: 20 },
     );
+    // Sealed `copy/firstmate.db` stayed untouched while unsealed pages staged separately.
+    const sealedDb = new Database(copyTwoMain, { readonly: true });
+    try {
+      expect(sealedDb.prepare("SELECT id FROM items ORDER BY id").all()).toEqual([]);
+    } finally {
+      sealedDb.close();
+    }
 
     // Transport progressed past oneSealed.seq, but sealed failover state stayed at sealedBefore.seq.
     const twoSealed = readStandbyState(two.workDir);
@@ -1273,7 +1308,7 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     );
   });
 
-  it("preserves a later child refusal after an earlier parent gone in the same batch and across lost answers", async () => {
+  it("preserves sealed files through destructive partial applies (parent gone + child refusal) across peer selection, sole takeover, and lost answers", async () => {
     for (const loseAnswer of [false, true]) {
       const home = createHome();
       const parentRel = "crewmates/t2";
@@ -1298,9 +1333,19 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       let recreateOnHelper = false;
       let refuseChild = false;
       const follower = createComputer(loseAnswer ? "mini-lost" : "mini-ok");
-      const { stream, reach, synced } = createStream(home, [follower], {
+      const olderPeer = createComputer(loseAnswer ? "peer-lost" : "peer-ok");
+      const { stream, reach, synced } = createStream(home, [follower, olderPeer], {
         dbDebounceMs: 2_000,
         dbMaxWaitMs: 60_000,
+        speaksTakeOver: () => true,
+        nameOf: (deviceId) => (deviceId === follower.id ? "Mac mini" : "Mac Studio"),
+        homeFacts: async () => ({
+          name: "MacBook Pro",
+          from: { userData: home.userData, homeDir: "/Users/captain" },
+          projects: [],
+          signIns: { providers: [], forges: [] },
+          homeNumber: 1,
+        }),
         backupDatabase: async (abs, dest) => {
           if (recreateOnHelper && abs === helperAbs) {
             recreateOnHelper = false;
@@ -1315,7 +1360,26 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       });
       stream.start();
       stream.name(follower.id, true);
+      stream.name(olderPeer.id, true);
+      await Promise.all([synced(follower.id), synced(olderPeer.id)]);
+      await vi.waitFor(
+        () => {
+          expect(existsSync(join(follower.workDir, "standby", "home.json"))).toBe(true);
+          expect(existsSync(join(olderPeer.workDir, "standby", "home.json"))).toBe(true);
+        },
+        { timeout: 3_000, interval: 20 },
+      );
+
+      // olderPeer stops first; follower seals one unrelated change so follower's sealed seq outranks olderPeer.
+      reach(olderPeer.id, false);
+      home.db
+        .prepare("INSERT INTO items (id, text) VALUES (?, ?)")
+        .run(1, "sealed-only-on-follower");
+      stream.flush();
       await synced(follower.id);
+      const followerSealed = readStandbyState(follower.workDir);
+      const peerSealed = readStandbyState(olderPeer.workDir);
+      expect(followerSealed.seq).toBeGreaterThan(peerSealed.seq);
 
       const copyChild = join(follower.workDir, "standby", STANDBY_COPY, ...childRel.split("/"));
       expect(existsSync(copyChild)).toBe(true);
@@ -1329,16 +1393,20 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
         { timeout: 3_000, interval: 15 },
       );
 
-      // Rename parent out so fs.watch queues `crewmates/t2` (parent gone) first in the batch.
+      // Step 1: Rename parent out so fs.watch queues `crewmates/t2` (parent gone) first in the batch.
       const parkedParent = join(scratchDir("infinitary-standby-parked-"), "t2");
       renameSync(parentAbs, parkedParent);
       await new Promise((resolve) => setTimeout(resolve, 120));
       stream.flush();
 
-      // Rescan sees changed `t1/trigger.db` and missing `t2/child.db` in lexicographical order
-      // after `crewmates/t2` without touching `parentAbs` again.
+      // Step 2: Update `t1/trigger.db` and drain its debounced watch touch BEFORE rescanning so
+      // `t1/trigger.db` is always queued strictly ahead of missing `t2/child.db`, independent of readdir order.
       makeSqlite(helperAbs, "helper-2");
       utimesSync(helperAbs, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      stream.flush();
+
+      // Step 3: Rescan now queues missing `t2/child.db` strictly after `t1/trigger.db`.
       await stream.rescan();
       stream.flush();
 
@@ -1356,7 +1424,9 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
               (change) => change.kind === "gone" && change.path === parentRel,
             ),
           ).toBe(true);
-          expect(existsSync(copyChild)).toBe(false);
+          expect(readStandbyTransportState(follower.workDir).appliedSeq).toBeGreaterThan(
+            followerSealed.seq,
+          );
         },
         { timeout: 4_000, interval: 20 },
       );
@@ -1374,21 +1444,115 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
         expect(stream.view(follower.id)?.state).toBe("catching-up");
       }
 
+      // Destructive unsealed `gone(parent)` left the sealed `copy/crewmates/t2/child.db` recoverable.
+      expect(readStandbyState(follower.workDir)).toEqual(followerSealed);
+      expect(existsSync(copyChild)).toBe(true);
+
+      // Verify both real peer selection (olderPeer picking outranking follower) and sole-keeper takeover
+      // recover the intact sealed `child.db` ("before-delete"), never an erased tree.
+      const keyFollower = createKeyIdentity("Mac mini");
+      const peersFollower = new StandbyPeers({
+        workDir: follower.workDir,
+        own: { deviceId: follower.id, key: keyFollower.key, cert: keyFollower.cert },
+        hosts: () => [],
+        port: 0,
+        homeNumber: () => 1,
+        log: () => {},
+      });
+      closers.push(() => peersFollower.stop());
+
+      const runChildTakeOver = async (
+        target: Computer,
+        targetName: string,
+        peer?: { id: string; name: string; peers: StandbyPeers },
+      ) => {
+        const filesDir = scratchDir(`infinitary-standby-destr-${target.id}-`);
+        const askId = `00000000-0000-4000-8000-${String(Date.now() + (peer ? 1 : 2))
+          .slice(-12)
+          .padStart(12, "0")}`;
+        const here = new TakeOverHere({
+          workDir: target.workDir,
+          own: async () => ({ deviceId: target.id, name: targetName }),
+          homeNumber: () => 1,
+          inReach: () => false,
+          firstMateHere: async () => false,
+          filesOf: (move) => join(filesDir, move, "files"),
+          arrive: async () => ({ addresses: ["127.0.0.1:7443"] }),
+          started: () => {},
+          ...(peer
+            ? {
+                copies: {
+                  inReach: () => [{ deviceId: peer.id, name: peer.name, gathers: true }],
+                  ask: async (_deviceId, channel, args) =>
+                    JSON.parse(
+                      JSON.stringify(
+                        await peer.peers.answerCopy(channel, JSON.parse(JSON.stringify(args))),
+                      ),
+                    ),
+                },
+              }
+            : {}),
+          log: () => {},
+        });
+        closers.push(() => here.dispose());
+        writeTakeOverAsk(target.workDir, { version: 1, id: askId, at: Date.now() });
+        here.start();
+        await vi.waitFor(
+          () => {
+            const answer = readTakeOverAnswer(target.workDir);
+            expect(answer?.id).toBe(askId);
+            expect(answer?.state).toBe("started");
+          },
+          { timeout: 4_000, interval: 20 },
+        );
+        here.dispose();
+        const laid = join(filesDir, askId, "files");
+        const childDb = new Database(join(laid, ...childRel.split("/")), { readonly: true });
+        const mainDb = new Database(join(laid, "firstmate.db"), { readonly: true });
+        try {
+          return {
+            turns: childDb.prepare("SELECT id, body FROM turns ORDER BY id").all(),
+            items: mainDb.prepare("SELECT id, text FROM items ORDER BY id").all(),
+          };
+        } finally {
+          childDb.close();
+          mainDb.close();
+        }
+      };
+
+      // 1. Peer selection: olderPeer brings in outranking follower's sealed copy and gets intact child.db + item 1.
+      expect(
+        await runChildTakeOver(olderPeer, "Mac Studio", {
+          id: follower.id,
+          name: "Mac mini",
+          peers: peersFollower,
+        }),
+      ).toEqual({
+        turns: [{ id: 1, body: "before-delete" }],
+        items: [{ id: 1, text: "sealed-only-on-follower" }],
+      });
+      // 2. Sole-keeper takeover: follower alone recovers intact child.db + item 1.
+      expect(await runChildTakeOver(follower, "Mac mini")).toEqual({
+        turns: [{ id: 1, body: "before-delete" }],
+        items: [{ id: 1, text: "sealed-only-on-follower" }],
+      });
+      peersFollower.stop();
+
       let settledDone = false;
       const waitSettled = stream.settled().then(() => {
         settledDone = true;
       });
       await new Promise((resolve) => setTimeout(resolve, 150));
-      // Keeper removed the old child on parent gone, while the later child refusal survived and held settled().
-      expect(existsSync(copyChild)).toBe(false);
+      expect(existsSync(copyChild)).toBe(true);
       expect(settledDone).toBe(false);
 
-      // Once the refusal clears, retry replicates the recreated child and releases settled().
+      // Once the refusal clears, retry replicates the recreated child, promotes unsealed staging, and releases settled().
       refuseChild = false;
       reach(follower.id, true);
       await waitSettled;
       expect(settledDone).toBe(true);
       expect(existsSync(copyChild)).toBe(true);
+      expect(existsSync(join(follower.workDir, "standby", STANDBY_UNSEALED))).toBe(false);
       const db = new Database(copyChild, { readonly: true });
       try {
         expect(db.prepare("SELECT id, body FROM turns ORDER BY id").all()).toEqual([
@@ -1397,6 +1561,273 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       } finally {
         db.close();
       }
+      stream.dispose();
+    }
+  });
+
+  it("never seals past a coalesced touch deferred across a wire-byte cutoff on newer or older keepers when a better peer holds X", async () => {
+    for (const tracksSealed of [true, false]) {
+      const home = createHome();
+      const padA = join(home.userData, "crewmates", "t1", "pad-a.bin");
+      const padB = join(home.userData, "crewmates", "t1", "pad-b.bin");
+      // Each file is just under half a piece of raw bytes so it crosses inline as base64 (> 0.5 piece each, > 1 piece combined).
+      const halfRaw = Math.floor(PLACED_COPY_CHUNK_BYTES * 0.45);
+      const peer = createComputer(`peer-${tracksSealed ? "new" : "old"}`);
+      const target = createComputer(`target-${tracksSealed ? "new" : "old"}`);
+      let refuseX = false;
+      let xRefusals = 0;
+      const { stream, reach, synced } = createStream(home, [peer, target], {
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+        speaksSealedProgress: (deviceId) => (deviceId === target.id ? tracksSealed : true),
+        speaksTakeOver: () => true,
+        nameOf: (deviceId) => (deviceId === peer.id ? "Mac mini" : "Mac Studio"),
+        homeFacts: async () => ({
+          name: "MacBook Pro",
+          from: { userData: home.userData, homeDir: "/Users/captain" },
+          projects: [],
+          signIns: { providers: [], forges: [] },
+          homeNumber: 1,
+        }),
+        backupDatabase: async (abs, dest) => {
+          if (refuseX && abs === home.agyDbPath) {
+            xRefusals += 1;
+            return { kind: "refused", transient: false, error: "ENOSPC" };
+          }
+          return backupDatabaseTo(abs, dest);
+        },
+      });
+      stream.start();
+      stream.name(peer.id, true);
+      stream.name(target.id, true);
+      await Promise.all([synced(peer.id), synced(target.id)]);
+      await stream.settled();
+      await vi.waitFor(
+        () => {
+          expect(existsSync(join(peer.workDir, "standby", "home.json"))).toBe(true);
+          expect(existsSync(join(target.workDir, "standby", "home.json"))).toBe(true);
+        },
+        { timeout: 3_000, interval: 20 },
+      );
+      const targetInitialSealed = readStandbyState(target.workDir);
+
+      // Pause target, wait until it is away, then update X and let peer seal X before peer goes offline.
+      reach(target.id, false);
+      await vi.waitFor(
+        () => {
+          expect(stream.view(target.id)?.state).toBe("away");
+        },
+        { timeout: 3_000, interval: 15 },
+      );
+      home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "saved-on-peer-x");
+      utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+      await stream.rescan();
+      stream.flush();
+      await synced(peer.id);
+      const peerSealed = readStandbyState(peer.workDir);
+      expect(peerSealed.seq).toBeGreaterThan(targetInitialSealed.seq);
+      reach(peer.id, false);
+      await vi.waitFor(
+        () => {
+          expect(stream.view(peer.id)?.state).toBe("away");
+        },
+        { timeout: 3_000, interval: 15 },
+      );
+
+      // Queue two near-half-piece independent files, then a second touch of X, all while target is away:
+      // target's queued batch is [touch(X), touch(pad-a), touch(pad-b), touch(X)].
+      writeFileSync(padA, Buffer.alloc(halfRaw, 0x41));
+      writeFileSync(padB, Buffer.alloc(halfRaw, 0x42));
+      await stream.rescan();
+      stream.flush();
+      home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(3, "later-x");
+      utimesSync(home.agyDbPath, new Date(Date.now() + 10_000), new Date(Date.now() + 10_000));
+      await stream.rescan();
+      stream.flush();
+
+      // Now X refuses when target reconnects.
+      refuseX = true;
+      reach(target.id, true);
+      await vi.waitFor(() => expect(xRefusals).toBeGreaterThanOrEqual(1), {
+        timeout: 4_000,
+        interval: 20,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      // Neither a newer keeper nor an older keeper sealed past the first X touch:
+      // sealed seq stays strictly below peerSealed (which holds X), sealed copy still holds only initial X,
+      // and neither pad file was sealed ahead of refused X.
+      const targetSealed = readStandbyState(target.workDir);
+      expect(targetSealed.seq).toBeLessThan(peerSealed.seq);
+      expect(readCopyTurns(target)).toEqual([{ id: 1, body: "initial" }]);
+      expect(
+        existsSync(join(target.workDir, "standby", STANDBY_COPY, "crewmates", "t1", "pad-a.bin")),
+      ).toBe(false);
+      expect(
+        existsSync(join(target.workDir, "standby", STANDBY_COPY, "crewmates", "t1", "pad-b.bin")),
+      ).toBe(false);
+
+      // Real peer selection: taking over from target with peer in reach picks peer and recovers X.
+      const keyPeer = createKeyIdentity("Mac mini");
+      const peersPeer = new StandbyPeers({
+        workDir: peer.workDir,
+        own: { deviceId: peer.id, key: keyPeer.key, cert: keyPeer.cert },
+        hosts: () => [],
+        port: 0,
+        homeNumber: () => 1,
+        log: () => {},
+      });
+      closers.push(() => peersPeer.stop());
+      const filesDir = scratchDir(`infinitary-standby-cut-${tracksSealed ? "new" : "old"}-`);
+      const askId = `00000000-0000-4000-8000-${String(Date.now() + (tracksSealed ? 3 : 4))
+        .slice(-12)
+        .padStart(12, "0")}`;
+      const here = new TakeOverHere({
+        workDir: target.workDir,
+        own: async () => ({ deviceId: target.id, name: "Mac Studio" }),
+        homeNumber: () => 1,
+        inReach: () => false,
+        firstMateHere: async () => false,
+        filesOf: (move) => join(filesDir, move, "files"),
+        arrive: async () => ({ addresses: ["127.0.0.1:7443"] }),
+        started: () => {},
+        copies: {
+          inReach: () => [{ deviceId: peer.id, name: "Mac mini", gathers: true }],
+          ask: async (_deviceId, channel, args) =>
+            JSON.parse(
+              JSON.stringify(await peersPeer.answerCopy(channel, JSON.parse(JSON.stringify(args)))),
+            ),
+        },
+        log: () => {},
+      });
+      closers.push(() => here.dispose());
+      writeTakeOverAsk(target.workDir, { version: 1, id: askId, at: Date.now() });
+      here.start();
+      await vi.waitFor(
+        () => {
+          const answer = readTakeOverAnswer(target.workDir);
+          expect(answer?.id).toBe(askId);
+          expect(answer?.state).toBe("started");
+        },
+        { timeout: 4_000, interval: 20 },
+      );
+      here.dispose();
+      peersPeer.stop();
+      const laidDb = new Database(join(filesDir, askId, "files", ...AGY_REL.split("/")), {
+        readonly: true,
+      });
+      try {
+        expect(laidDb.prepare("SELECT id, body FROM turns ORDER BY id").all()).toEqual([
+          { id: 1, body: "initial" },
+          { id: 2, body: "saved-on-peer-x" },
+        ]);
+      } finally {
+        laidDb.close();
+      }
+
+      // Clearing the refusal lets target catch up and seal with both pad files and later X.
+      refuseX = false;
+      reach(target.id, true);
+      await synced(target.id);
+      expect(readCopyTurns(target)).toEqual([
+        { id: 1, body: "initial" },
+        { id: 2, body: "saved-on-peer-x" },
+        { id: 3, body: "later-x" },
+      ]);
+      expect(
+        statSync(join(target.workDir, "standby", STANDBY_COPY, "crewmates", "t1", "pad-a.bin"))
+          .size,
+      ).toBe(halfRaw);
+      expect(
+        statSync(join(target.workDir, "standby", STANDBY_COPY, "crewmates", "t1", "pad-b.bin"))
+          .size,
+      ).toBe(halfRaw);
+      stream.dispose();
+    }
+  });
+
+  it("treats file-to-directory replacement distinctly from recursive deletion, keeping a child replicated before retry normally and after a lost reply", async () => {
+    for (const loseChildReply of [false, true]) {
+      const home = createHome();
+      const swapRel = "crewmates/t1/swap.db";
+      const childRel = `${swapRel}/child.txt`;
+      const swapAbs = join(home.userData, ...swapRel.split("/"));
+      const childAbs = join(home.userData, ...childRel.split("/"));
+      let refuseSwap = false;
+      let swapRefusals = 0;
+      const follower = createComputer(loseChildReply ? "dir-lost" : "dir-ok");
+      const { stream, reach, synced } = createStream(home, [follower], {
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+        backupDatabase: async (abs, dest) => {
+          if (refuseSwap && abs === swapAbs) {
+            swapRefusals += 1;
+            return { kind: "refused", transient: false, error: "ENOSPC" };
+          }
+          return backupDatabaseTo(abs, dest);
+        },
+      });
+      stream.start();
+      stream.name(follower.id, true);
+      await synced(follower.id);
+
+      // 1. Refuse a brand-new file on its first snapshot so the keeper has no entry for swapRel.
+      refuseSwap = true;
+      const swapDb = new Database(swapAbs);
+      swapDb.pragma("journal_mode = DELETE");
+      swapDb.exec("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+      swapDb.close();
+      await stream.rescan();
+      stream.flush();
+      await vi.waitFor(
+        () => {
+          expect(swapRefusals).toBeGreaterThanOrEqual(1);
+          expect(stream.view(follower.id)?.state).toBe("catching-up");
+        },
+        { timeout: 3_000, interval: 20 },
+      );
+
+      // 2. Replace the refused file with a directory and replicate its plain child BEFORE retry fires.
+      const mark = follower.orders.length;
+      rmSync(swapAbs, { force: true });
+      mkdirSync(swapAbs, { recursive: true });
+      writeFileSync(childAbs, "replicated-before-retry\n");
+      if (loseChildReply) follower.loseApplyAnswer = true;
+      await stream.rescan();
+      stream.flush();
+
+      const stagedChild = join(
+        follower.workDir,
+        "standby",
+        STANDBY_UNSEALED,
+        ...childRel.split("/"),
+      );
+      const copyChild = join(follower.workDir, "standby", STANDBY_COPY, ...childRel.split("/"));
+      await vi.waitFor(
+        () => {
+          expect(
+            applyChangesOf(follower, mark).some(
+              (change) => change.kind === "file" && change.path === childRel,
+            ),
+          ).toBe(true);
+          expect(existsSync(stagedChild)).toBe(true);
+          expect(readFileSync(stagedChild, "utf8")).toBe("replicated-before-retry\n");
+        },
+        { timeout: 4_000, interval: 20 },
+      );
+
+      // 3. Trigger the refusal retry: must NEVER emit recursive `gone(swapRel)` and must settle with exact child bytes.
+      reach(follower.id, true);
+      await stream.settled();
+      expect(
+        applyChangesOf(follower, mark).some(
+          (change) => change.kind === "gone" && change.path === swapRel,
+        ),
+      ).toBe(false);
+      expect(stream.view(follower.id)?.state).toBe("in-sync");
+      expect(existsSync(copyChild)).toBe(true);
+      expect(readFileSync(copyChild, "utf8")).toBe("replicated-before-retry\n");
+      expect(existsSync(join(follower.workDir, "standby", STANDBY_UNSEALED))).toBe(false);
       stream.dispose();
     }
   });

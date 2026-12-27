@@ -49,6 +49,8 @@ import { removeTree } from "./removeTree";
 export const STANDBY_DIR = "standby";
 /** The copy itself, laid out as the record is in the home's data folder. */
 export const STANDBY_COPY = "copy";
+/** Staged partial-apply files kept separate from `copy/` until a sealing apply promotes them. */
+export const STANDBY_UNSEALED = "unsealed";
 const STATE_FILE = "state.json";
 /** What taking over needs beside the record, as the home last said it (`inf:standby:home`). */
 const HOME_FILE = "home.json";
@@ -56,11 +58,35 @@ const HOME_FILE = "home.json";
 const REDO_FILE = "redo.json";
 /** A full copy whose last part came, before it is swapped in. */
 const FULL_FILE = "full.json";
+/** Tombstones accumulated across unsealed partial applies, promoted into `copy/` on seal. */
+const UNSEALED_GONE = "unsealed-gone.json";
 const BLOBS = "blobs";
 const INCOMING = "incoming";
 const OLD_COPY = "copy-old";
 /** What each folder on its way out is named, before a name of its own: a restart removes any left. */
 const GOING = "going-";
+
+const unsealedGoneSchema = z.array(z.string().min(1));
+
+function readJsonFile(file: string): unknown {
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+function isTombstoned(gone: ReadonlySet<string>, path: string): boolean {
+  if (gone.has(path)) return true;
+  for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+    if (gone.has(path.slice(0, slash))) return true;
+  }
+  return false;
+}
+
+function recordTombstone(gone: Set<string>, path: string): void {
+  const prefix = `${path}/`;
+  for (const existing of [...gone]) {
+    if (existing.startsWith(prefix)) gone.delete(existing);
+  }
+  gone.add(path);
+}
 
 const stateSchema = z.object({
   version: z.literal(1),
@@ -249,8 +275,9 @@ export class StandbyKeeper {
         });
       case STANDBY_APPLY_ORDER:
         return this.inTurn(async () => {
-          const applied = this.apply(standbyOrders[STANDBY_APPLY_ORDER].request.parse(args)[0]);
-          if (applied.ok) this.tell("changed");
+          const order = standbyOrders[STANDBY_APPLY_ORDER].request.parse(args)[0];
+          const applied = this.apply(order);
+          if (applied.ok && order.sealed !== false) this.tell("changed");
           return applied;
         });
       case STANDBY_HOME_ORDER: {
@@ -268,9 +295,9 @@ export class StandbyKeeper {
           this.dropped = true;
           this.incoming = null;
           // What says a copy is here goes first: a drop cut short leaves none that reads as whole.
-          for (const file of [STATE_FILE, HOME_FILE, REDO_FILE, FULL_FILE])
-            rmSync(this.at(file), { force: true });
-          for (const folder of [STANDBY_COPY, OLD_COPY, INCOMING, BLOBS]) this.setAside(folder);
+          this.removeFiles([STATE_FILE, HOME_FILE, REDO_FILE, FULL_FILE, UNSEALED_GONE]);
+          for (const folder of [STANDBY_COPY, STANDBY_UNSEALED, OLD_COPY, INCOMING, BLOBS])
+            this.setAside(folder);
           this.forget();
           await this.going;
           await rm(this.dir, { recursive: true, force: true });
@@ -352,9 +379,53 @@ export class StandbyKeeper {
     return join(this.dir, STANDBY_COPY, ...path.split("/"));
   }
 
+  private unsealedPath(path: string): string {
+    return join(this.dir, STANDBY_UNSEALED, ...path.split("/"));
+  }
+
+  private removeFiles(files: readonly string[]): void {
+    for (const file of files) rmSync(this.at(file), { force: true });
+  }
+
+  private readUnsealedGone(): Set<string> {
+    try {
+      return new Set(unsealedGoneSchema.parse(readJsonFile(this.at(UNSEALED_GONE))));
+    } catch {
+      return new Set();
+    }
+  }
+
+  private writeUnsealedGone(gone: ReadonlySet<string>): void {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    writePrivate(this.at(UNSEALED_GONE), `${JSON.stringify([...gone])}\n`);
+  }
+
+  private promoteUnsealed(gone: ReadonlySet<string>): void {
+    for (const path of gone) {
+      rmSync(this.copyPath(path), { recursive: true, force: true });
+    }
+    const root = this.at(STANDBY_UNSEALED);
+    if (existsSync(root)) {
+      const walk = (absDir: string, relPrefix: string) => {
+        for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+          const abs = join(absDir, entry.name);
+          const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) walk(abs, rel);
+          else if (entry.isFile()) {
+            replaceWhole(this.copyPath(rel), (temp) => {
+              privateCopy(abs, temp);
+            });
+          }
+        }
+      };
+      walk(root, "");
+    }
+    this.hashes.clear();
+  }
+
   private state(): State {
     try {
-      return stateSchema.parse(JSON.parse(readFileSync(this.at(STATE_FILE), "utf8")));
+      return stateSchema.parse(readJsonFile(this.at(STATE_FILE)));
     } catch {
       return NO_COPY;
     }
@@ -389,19 +460,21 @@ export class StandbyKeeper {
     try {
       const fullFile = this.at(FULL_FILE);
       if (existsSync(fullFile)) {
-        const marked = stateSchema.parse(JSON.parse(readFileSync(fullFile, "utf8")));
+        const marked = stateSchema.parse(readJsonFile(fullFile));
         this.swapIn(marked);
       }
       const redoFile = this.at(REDO_FILE);
       if (existsSync(redoFile)) {
-        const redo = standbyOrders[STANDBY_APPLY_ORDER].request.parse([
-          JSON.parse(readFileSync(redoFile, "utf8")),
-        ])[0];
+        const redo = standbyOrders[STANDBY_APPLY_ORDER].request.parse([readJsonFile(redoFile)])[0];
         const state = this.state();
         // Only an apply from where the copy stands is finished; any other is stale.
         if (state.stream === redo.stream && transportSeq(state) === redo.from)
           this.applyWhole(redo);
-        else rmSync(redoFile, { force: true });
+        else this.removeFiles([REDO_FILE]);
+      }
+      if (this.state().appliedSeq === undefined) {
+        this.removeFiles([UNSEALED_GONE]);
+        this.setAside(STANDBY_UNSEALED);
       }
     } catch (error) {
       this.options.log(`the copy could not be recovered and is dropped: ${String(error)}`);
@@ -410,8 +483,8 @@ export class StandbyKeeper {
   }
 
   private dropCopy(): void {
-    rmSync(this.at(REDO_FILE), { force: true });
-    rmSync(this.at(FULL_FILE), { force: true });
+    this.removeFiles([REDO_FILE, FULL_FILE, UNSEALED_GONE]);
+    this.setAside(STANDBY_UNSEALED);
     this.writeState(NO_COPY);
   }
 
@@ -652,11 +725,12 @@ export class StandbyKeeper {
       }
       renameSync(incoming, copy);
     }
-    rmSync(this.at(REDO_FILE), { force: true });
+    this.removeFiles([REDO_FILE, UNSEALED_GONE]);
     this.writeState(marked);
+    this.setAside(STANDBY_UNSEALED);
     this.setAside(OLD_COPY);
     this.setAside(BLOBS);
-    rmSync(this.at(FULL_FILE), { force: true });
+    this.removeFiles([FULL_FILE]);
     this.forget();
   }
 
@@ -689,22 +763,42 @@ export class StandbyKeeper {
 
   /** Every change of one apply, then the place it reached; asked again after a restart, the same. */
   private applyWhole(order: ApplyOrder): void {
+    const prev = this.state();
+    const wasUnsealed = prev.appliedSeq !== undefined;
+    const becomesUnsealed = order.sealed === false;
     const used: string[] = [];
-    for (const change of order.changes) this.applyOne(change, used);
-    if (order.sealed === false) {
-      const prev = this.state();
-      this.writeState({
-        version: 1,
-        stream: order.stream,
-        seq: prev.seq,
-        at: prev.at,
-        appliedSeq: order.through,
-        appliedAt: order.at,
-      });
-    } else {
+    if (!wasUnsealed && !becomesUnsealed) {
+      for (const change of order.changes) this.applyOne(change, used);
       this.writeState({ version: 1, stream: order.stream, seq: order.through, at: order.at });
+      this.removeFiles([REDO_FILE]);
+    } else {
+      if (!wasUnsealed) {
+        // Fresh transition (or crash replay of it): start from a clean unsealed overlay.
+        this.removeFiles([UNSEALED_GONE]);
+        this.setAside(STANDBY_UNSEALED);
+      }
+      const gone = wasUnsealed ? this.readUnsealedGone() : new Set<string>();
+      for (const change of order.changes) this.applyOne(change, used, gone);
+      this.writeUnsealedGone(gone);
+      if (becomesUnsealed) {
+        this.writeState({
+          version: 1,
+          stream: order.stream,
+          seq: prev.seq,
+          at: prev.at,
+          appliedSeq: order.through,
+          appliedAt: order.at,
+        });
+        this.removeFiles([REDO_FILE]);
+      } else {
+        // Promote tombstones and staged files into `copy/` with crash-idempotent copies,
+        // leaving `unsealed/` intact until sealed `state.json` commits.
+        this.promoteUnsealed(gone);
+        this.writeState({ version: 1, stream: order.stream, seq: order.through, at: order.at });
+        this.removeFiles([REDO_FILE, UNSEALED_GONE]);
+        this.setAside(STANDBY_UNSEALED);
+      }
     }
-    rmSync(this.at(REDO_FILE), { force: true });
     for (const sha256 of used) {
       rmSync(join(this.at(BLOBS), sha256), { force: true });
       this.trusted.delete(sha256);
@@ -744,8 +838,8 @@ export class StandbyKeeper {
     return verified.size;
   }
 
-  private applyOne(change: StandbyChange, used: string[]): void {
-    const file = this.copyPath(change.path);
+  private applyOne(change: StandbyChange, used: string[], unsealedGone?: Set<string>): void {
+    const file = unsealedGone ? this.unsealedPath(change.path) : this.copyPath(change.path);
     switch (change.kind) {
       case "pages": {
         const pages: { pgno: number; data: Buffer }[] = change.pages
@@ -757,6 +851,14 @@ export class StandbyKeeper {
               change.blob ? this.blobOf(change.blob, used) : Buffer.alloc(0),
               change.pageSize,
             );
+        if (unsealedGone && !existsSync(file) && !isTombstoned(unsealedGone, change.path)) {
+          const sealed = this.copyPath(change.path);
+          if (existsSync(sealed)) {
+            replaceWhole(file, (temp) => {
+              privateCopy(sealed, temp);
+            });
+          }
+        }
         mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
         const fd = openSync(file, existsSync(file) ? "r+" : "w+", 0o600);
         try {
@@ -791,6 +893,15 @@ export class StandbyKeeper {
       }
       case "append": {
         const data = Buffer.from(change.data, "base64");
+        if (unsealedGone && !existsSync(file)) {
+          const sealed = this.copyPath(change.path);
+          if (isTombstoned(unsealedGone, change.path) || !existsSync(sealed)) {
+            throw new Refused(`${change.path} is not in the copy to add to`);
+          }
+          replaceWhole(file, (temp) => {
+            privateCopy(sealed, temp);
+          });
+        }
         let size: number;
         try {
           size = statSync(file).size;
@@ -812,6 +923,7 @@ export class StandbyKeeper {
       case "gone":
         // A folder the home removed goes with everything in it.
         rmSync(file, { recursive: true, force: true });
+        if (unsealedGone) recordTombstone(unsealedGone, change.path);
         return;
     }
   }
