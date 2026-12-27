@@ -233,12 +233,14 @@ export function linuxDesktop(busctl?: string): () => Promise<SecretsDesktop | un
 
 /**
  * Affirmative logind seat/session check for headless Linux authorization:
- * answers `"no"` only when logind answers cleanly and either no seat can show
- * a graphical desktop (`CanGraphical = false` on every seat) or every live
- * session is non-graphical, carries no `Display`, and is not attached to a
- * graphical seat. Any missing/failed `busctl` or logind query, or any live
- * graphical or local graphical-seat session, answers `"unknown"` so headed
- * Linux homes without exported `DISPLAY`/`WAYLAND_DISPLAY` stay local-only.
+ * answers `"no"` only when both `ListSeats` and `ListSessions` answer cleanly
+ * and every live session is a console/unspecified session (`tty` or
+ * `unspecified`), carries no `Display`, and is not attached to a graphical
+ * seat (`CanGraphical = true`). Always inspects sessions even when no seat
+ * advertises `CanGraphical = true`, so seatless X11/Wayland/VNC sessions
+ * stay local-only. Any missing/failed `busctl` or logind query, or any live
+ * graphical, unknown-type, display-bearing, or local graphical-seat session,
+ * answers `"unknown"`.
  */
 export function linuxNoGraphicalSession(busctl?: string): () => Promise<"no" | "unknown"> {
   let resolved: Promise<string | undefined> | undefined;
@@ -267,7 +269,6 @@ export function linuxNoGraphicalSession(busctl?: string): () => Promise<"no" | "
       if (can === undefined) return "unknown";
       if (can) graphicalSeats.add(seat.id);
     }
-    if (graphicalSeats.size === 0) return "no";
     const listedSessions = await run(program, [
       "--system",
       "call",
@@ -283,9 +284,7 @@ export function linuxNoGraphicalSession(busctl?: string): () => Promise<"no" | "
       if (!facts) return "unknown";
       if (facts.state === "closing") continue;
       if (
-        facts.type === "x11" ||
-        facts.type === "wayland" ||
-        facts.type === "mir" ||
+        (facts.type !== "tty" && facts.type !== "unspecified") ||
         facts.display.length > 0 ||
         (session.seat.length > 0 && graphicalSeats.has(session.seat))
       )
