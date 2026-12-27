@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import { createReadStream, mkdirSync, type ReadStream, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, mkdirSync, type ReadStream, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { encodeClaudeProjectDir } from "../claude/claudeTranscript";
 import { recordLooksHere, recordPlaces } from "../standby/lookThread";
 import { keptJobsFile } from "../tasks/keptJobs";
 import { taskStopsCommand } from "../tasks/taskStops";
-import { crossesInMove, hashFile, listRecord, toRecordPath } from "./record";
+import { crossesInMove, hashFile, listRecord, listRecordInTurns, toRecordPath } from "./record";
 
 /**
  * INF-4260's plan, piece 11: Windows refuses to rename or remove a folder
@@ -145,5 +146,28 @@ describe("the kept jobs and stops in the record", () => {
         .sort(),
     ).toEqual(expected);
     expect(recordLooksHere(recordPlaces(userData, null)).look([]).sort()).toEqual(expected);
+  });
+
+  it("throws on unreadable Claude projects ancestors under strict walk instead of silently omitting transcripts", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const userData = scratchDir("infinitary-record-claude-strict-");
+    const claudeDir = scratchDir("infinitary-record-claude-dir-");
+    const projectsDir = join(claudeDir, "projects");
+    const encoded = join(projectsDir, encodeClaudeProjectDir(join(userData, "firstmate")));
+    mkdirSync(encoded, { recursive: true });
+    writeFileSync(join(encoded, "s1.jsonl"), '{"ok":true}\n');
+
+    const before = await listRecordInTurns(userData, claudeDir, { kinds: false, strict: true });
+    expect(before.map((e) => e.path)).toEqual(["claude/1/s1.jsonl"]);
+
+    chmodSync(projectsDir, 0o000);
+    try {
+      await expect(
+        listRecordInTurns(userData, claudeDir, { kinds: false, strict: true }),
+      ).rejects.toThrow();
+      expect(listRecord(userData, claudeDir, { kinds: false })).toEqual([]);
+    } finally {
+      chmodSync(projectsDir, 0o700);
+    }
   });
 });

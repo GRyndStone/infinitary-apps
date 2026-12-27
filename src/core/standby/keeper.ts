@@ -67,12 +67,19 @@ const stateSchema = z.object({
   stream: z.string().uuid().nullable(),
   seq: z.number().int().nonnegative(),
   at: z.number().int().nonnegative().nullable(),
+  /** Transport cursor when an apply skipped a refused file while keeping sealed `seq`/`at` back. */
+  appliedSeq: z.number().int().nonnegative().optional(),
+  appliedAt: z.number().int().nonnegative().nullable().optional(),
 });
 type State = z.infer<typeof stateSchema>;
 
 const NO_COPY: State = { version: 1, stream: null, seq: 0, at: null };
 
-/** Where the copy kept in `workDir` stands, for this computer's own status. */
+function transportSeq(state: State): number {
+  return state.appliedSeq ?? state.seq;
+}
+
+/** Where the copy kept in `workDir` stands (sealed recovery position), for failover and status. */
 export function readStandbyState(workDir: string): {
   stream: string | null;
   seq: number;
@@ -84,6 +91,27 @@ export function readStandbyState(workDir: string): {
     return { stream: state.stream, seq: state.seq, at: state.at };
   } catch {
     return { stream: null, seq: 0, at: null };
+  }
+}
+
+/** Sealed and transport cursors kept in `workDir`, used by copy peers to invalidate cached file listings. */
+export function readStandbyTransportState(workDir: string): {
+  stream: string | null;
+  seq: number;
+  at: number | null;
+  appliedSeq: number;
+} {
+  const file = join(workDir, STANDBY_DIR, STATE_FILE);
+  try {
+    const state = stateSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+    return {
+      stream: state.stream,
+      seq: state.seq,
+      at: state.at,
+      appliedSeq: transportSeq(state),
+    };
+  } catch {
+    return { stream: null, seq: 0, at: null, appliedSeq: 0 };
   }
 }
 
@@ -131,6 +159,7 @@ type ApplyOrder = {
   through: number;
   at: number;
   changes: StandbyChange[];
+  sealed?: boolean;
 };
 
 /** A change the copy cannot take as it is: the copy is dropped and the home sends a full one. */
@@ -347,8 +376,9 @@ export class StandbyKeeper {
     const addresses = this.options.addresses?.().slice(0, 9) ?? [];
     return {
       stream: state.stream,
-      seq: state.seq,
-      at: state.at,
+      seq: transportSeq(state),
+      at: state.appliedAt ?? state.at,
+      ...(state.appliedSeq !== undefined ? { incomplete: true } : {}),
       ...(this.options.listens ? { listens: [...listens] } : {}),
       ...(addresses.length ? { addresses } : {}),
     };
@@ -369,7 +399,8 @@ export class StandbyKeeper {
         ])[0];
         const state = this.state();
         // Only an apply from where the copy stands is finished; any other is stale.
-        if (state.stream === redo.stream && state.seq === redo.from) this.applyWhole(redo);
+        if (state.stream === redo.stream && transportSeq(state) === redo.from)
+          this.applyWhole(redo);
         else rmSync(redoFile, { force: true });
       }
     } catch (error) {
@@ -631,8 +662,8 @@ export class StandbyKeeper {
 
   private apply(order: ApplyOrder): { ok: boolean; stream: string | null; seq: number } {
     const state = this.state();
-    if (state.stream !== order.stream || state.seq !== order.from)
-      return { ok: false, stream: state.stream, seq: state.seq };
+    if (state.stream !== order.stream || transportSeq(state) !== order.from)
+      return { ok: false, stream: state.stream, seq: transportSeq(state) };
     let seq = order.from;
     for (const change of order.changes) {
       if (change.seq <= seq || change.seq > order.through)
@@ -653,14 +684,26 @@ export class StandbyKeeper {
       return { ok: false, stream: null, seq: 0 };
     }
     const after = this.state();
-    return { ok: true, stream: after.stream, seq: after.seq };
+    return { ok: true, stream: after.stream, seq: transportSeq(after) };
   }
 
   /** Every change of one apply, then the place it reached; asked again after a restart, the same. */
   private applyWhole(order: ApplyOrder): void {
     const used: string[] = [];
     for (const change of order.changes) this.applyOne(change, used);
-    this.writeState({ version: 1, stream: order.stream, seq: order.through, at: order.at });
+    if (order.sealed === false) {
+      const prev = this.state();
+      this.writeState({
+        version: 1,
+        stream: order.stream,
+        seq: prev.seq,
+        at: prev.at,
+        appliedSeq: order.through,
+        appliedAt: order.at,
+      });
+    } else {
+      this.writeState({ version: 1, stream: order.stream, seq: order.through, at: order.at });
+    }
     rmSync(this.at(REDO_FILE), { force: true });
     for (const sha256 of used) {
       rmSync(join(this.at(BLOBS), sha256), { force: true });
