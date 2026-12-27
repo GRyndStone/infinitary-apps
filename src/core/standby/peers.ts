@@ -41,7 +41,7 @@ import { type DeviceKey, type DialOptions, homeSocketUrl, pinnedAny } from "../d
 import { peerPin, writePrivate } from "../devices/identity";
 import { hashFile } from "../homeMove/record";
 import { CopyAccess } from "./copyAccess";
-import { readStandbyState, readStandbyTransportState, STANDBY_COPY, STANDBY_DIR } from "./keeper";
+import { readStandbyState, STANDBY_COPY, STANDBY_DIR } from "./keeper";
 import { STANDBYS_FILE, standbysSchema } from "./named";
 
 /** Where this computer last saw each other copy, beside its copy, for its own status. */
@@ -752,13 +752,8 @@ export class StandbyPeers {
         });
       case COPY_FILES_ORDER: {
         const [{ from }] = copyOrders[channel].request.parse(args);
-        const state = readStandbyTransportState(this.options.workDir);
-        const { files, next } = await this.copyFiles(
-          state.stream,
-          state.seq,
-          state.appliedSeq,
-          from,
-        );
+        const state = readStandbyState(this.options.workDir);
+        const { files, next } = await this.copyFiles(state.stream, state.seq, from);
         return { stream: state.stream, seq: state.seq, files, next };
       }
       case COPY_PIECE_ORDER: {
@@ -795,10 +790,9 @@ export class StandbyPeers {
   private async copyFiles(
     stream: string | null,
     seq: number,
-    appliedSeq: number,
     from: number,
   ): Promise<{ files: CopyFile[]; next: number | null }> {
-    const at = `${stream}:${seq}:${appliedSeq}`;
+    const at = `${stream}:${seq}`;
     if (this.listing?.at !== at) {
       const listing: NonNullable<typeof this.listing> = {
         at,

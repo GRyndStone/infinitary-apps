@@ -24,6 +24,7 @@ import { PLACED_COPY_CHUNK_BYTES } from "@shared/work";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { encodeClaudeProjectDir } from "../claude/claudeTranscript";
 import { DeviceOutOfReachError } from "../connection/connection";
 import { listRecordInTurns } from "../homeMove/record";
 import {
@@ -33,17 +34,11 @@ import {
   isConfirmedAbsent,
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
-  PathIndex,
+  resolveBatchPrefix,
   SentIndex,
   SharedDatabaseBackups,
 } from "./databaseChanges";
-import {
-  readStandbyState,
-  readStandbyTransportState,
-  STANDBY_COPY,
-  STANDBY_UNSEALED,
-  StandbyKeeper,
-} from "./keeper";
+import { readStandbyState, STANDBY_COPY, StandbyKeeper } from "./keeper";
 import { StandbyStream, type StandbyStreamHost } from "./stream";
 
 /**
@@ -148,7 +143,6 @@ function createStream(
       | "dbMaxWaitMs"
       | "watchApart"
       | "backupDatabase"
-      | "speaksSealedProgress"
       | "speaksTakeOver"
       | "homeFacts"
       | "nameOf"
@@ -193,7 +187,6 @@ function createStream(
     inReach: (deviceId) => computers.find((each) => each.id === deviceId)?.reach ?? false,
     speaksCopy: (deviceId) => computers.find((each) => each.id === deviceId)?.reach ?? false,
     speaksPacks: () => true,
-    speaksSealedProgress: overrides.speaksSealedProgress ?? (() => true),
     onReach: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -776,7 +769,7 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     }
   });
 
-  it("replicates non-SQLite .db files and lets unrelated pages updates progress during a persistent refusal while keeping settled held", async () => {
+  it("replicates non-SQLite .db files and holds sealed copy untouched with backoff on SnapshotRefused until cleared", async () => {
     const home = createHome();
     const fakeDbRel = "crewmates/t1/notes.db";
     const fakeDbPath = join(home.userData, ...fakeDbRel.split("/"));
@@ -811,23 +804,7 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     await stream.settled();
     expect(readFileSync(fakeCopy, "utf8")).toBe("updated plain text .db\n");
 
-    // Persist refusal on agyDb while committing healthy file + firstmate.db pages.
-    refuseAgy = true;
-    const healthyRel = "crewmates/t1/healthy.txt";
-    writeFileSync(join(home.userData, ...healthyRel.split("/")), "healthy-one");
-    home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "stuck-turn");
-    utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
-    home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(1, "page-during-refusal");
-    await stream.rescan();
-    stream.flush();
-
-    let settledDone = false;
-    const waitSettled = stream.settled().then(() => {
-      settledDone = true;
-    });
-
     const copyMainDb = join(follower.workDir, "standby", STANDBY_COPY, "firstmate.db");
-    const unsealedMainDb = join(follower.workDir, "standby", STANDBY_UNSEALED, "firstmate.db");
     const readItems = (dbPath: string) => {
       const db = new Database(dbPath, { readonly: true });
       try {
@@ -837,87 +814,193 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       }
     };
 
-    // Wait until the refusal lands and healthy.txt + item 1 have been replicated (sealed or staged).
-    const healthyCopy = join(follower.workDir, "standby", STANDBY_COPY, ...healthyRel.split("/"));
-    const healthyStaged = join(
-      follower.workDir,
-      "standby",
-      STANDBY_UNSEALED,
-      ...healthyRel.split("/"),
-    );
+    // Persist refusal on agyDb, then flush it into the stream alongside a healthy file + pages commit.
+    refuseAgy = true;
+    home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "stuck-turn");
+    utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+    await stream.rescan();
+    const stateBeforeRefusal = readStandbyState(follower.workDir);
+    const markBeforeRefusal = follower.orders.length;
+    stream.flush();
+
     await vi.waitFor(
       () => {
         expect(agyRefusals).toBeGreaterThanOrEqual(1);
-        expect(existsSync(healthyStaged) || existsSync(healthyCopy)).toBe(true);
       },
       { timeout: 3_000, interval: 15 },
     );
-    const sealedDuringRefusal = readStandbyState(follower.workDir);
-    const sealedItemsDuringRefusal = readItems(copyMainDb);
 
-    // A second pages commit ALSO progresses immediately into unsealed staging without touching
-    // the sealed `copy/`, without re-sending healthy.txt, and while keeping settled() held.
-    const markAfterFirst = follower.orders.length;
-    home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(2, "page-after-refusal");
+    // Later healthy file and pages commits queued behind the refusal wait without any partial apply.
+    const healthyRel = "crewmates/t1/healthy.txt";
+    writeFileSync(join(home.userData, ...healthyRel.split("/")), "healthy-one");
+    home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(1, "page-during-refusal");
+    await stream.rescan();
     stream.flush();
-    await vi.waitFor(
-      () => {
-        expect(existsSync(unsealedMainDb)).toBe(true);
-        expect(readItems(unsealedMainDb)).toEqual([
-          { id: 1, text: "page-during-refusal" },
-          { id: 2, text: "page-after-refusal" },
-        ]);
-      },
-      { timeout: 3_000, interval: 15 },
-    );
-    expect(readItems(copyMainDb)).toEqual(sealedItemsDuringRefusal);
-    expect(readStandbyState(follower.workDir)).toEqual(sealedDuringRefusal);
-    expect(readStandbyTransportState(follower.workDir).appliedSeq).toBeGreaterThan(
-      sealedDuringRefusal.seq,
-    );
-    expect(applyChangesOf(follower, markAfterFirst).some((c) => c.path === healthyRel)).toBe(false);
+
+    let settledDone = false;
+    const waitSettled = stream.settled().then(() => {
+      settledDone = true;
+    });
+
+    // Confirm event loop stays responsive during backoff (no main-thread spin) and no partial
+    // apply crosses past SnapshotRefused: standby/copy, seq, and settled() remain held.
+    let ticks = 0;
+    const ticker = setInterval(() => {
+      ticks += 1;
+    }, 10);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    clearInterval(ticker);
+    expect(ticks).toBeGreaterThanOrEqual(4);
+    expect(applyChangesOf(follower, markBeforeRefusal)).toEqual([]);
+    expect(readStandbyState(follower.workDir)).toEqual(stateBeforeRefusal);
+    expect(readItems(copyMainDb)).toEqual([]);
+    const healthyCopy = join(follower.workDir, "standby", STANDBY_COPY, ...healthyRel.split("/"));
+    expect(existsSync(healthyCopy)).toBe(false);
     expect(readCopyTurns(follower)).toEqual([{ id: 1, body: "initial" }]);
     expect(stream.view(follower.id)?.state).toBe("catching-up");
     expect(settledDone).toBe(false);
+    expect(
+      readdirSync(join(follower.workDir, "standby"))
+        .filter((name) => !name.startsWith("going-"))
+        .sort(),
+    ).toEqual([STANDBY_COPY, "state.json"]);
 
-    // Clearing the refusal promotes staged pages and healthy.txt into `copy/` and releases settled().
+    // Clearing the refusal delivers the pending batch atomically into standby/copy and releases settled().
     refuseAgy = false;
     reach(follower.id, true);
     await waitSettled;
     expect(settledDone).toBe(true);
     expect(stream.view(follower.id)?.state).toBe("in-sync");
-    expect(readItems(copyMainDb)).toEqual([
-      { id: 1, text: "page-during-refusal" },
-      { id: 2, text: "page-after-refusal" },
-    ]);
+    expect(readStandbyState(follower.workDir).seq).toBeGreaterThan(stateBeforeRefusal.seq);
+    expect(readItems(copyMainDb)).toEqual([{ id: 1, text: "page-during-refusal" }]);
     expect(readFileSync(healthyCopy, "utf8")).toBe("healthy-one");
-    expect(existsSync(join(follower.workDir, "standby", STANDBY_UNSEALED))).toBe(false);
     expect(readCopyTurns(follower)).toEqual([
       { id: 1, body: "initial" },
       { id: 2, body: "stuck-turn" },
     ]);
   });
 
-  it("PathIndex bounds bulk deletions across both SentIndex and refused paths, preserving unaffected refusals and later child refusals", () => {
+  it("refuses full copy when Claude projects ancestor is unreadable, preserving seeded Claude transcript", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const home = createHome();
+    const claudeDir = scratchDir("infinitary-standby-claude-");
+    const projectsDir = join(claudeDir, "projects");
+    const encodedDir = join(projectsDir, encodeClaudeProjectDir(join(home.userData, "firstmate")));
+    mkdirSync(encodedDir, { recursive: true });
+    const transcriptRel = "claude/1/session-1.jsonl";
+    writeFileSync(join(encodedDir, "session-1.jsonl"), '{"turn":"kept-claude-history"}\n');
+
+    const follower = createComputer("mini");
+    const first = createStream(home, [follower], {
+      claudeDir,
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+    });
+    first.stream.start();
+    first.stream.name(follower.id, true);
+    await first.synced(follower.id);
+    const copyTranscript = join(
+      follower.workDir,
+      "standby",
+      STANDBY_COPY,
+      ...transcriptRel.split("/"),
+    );
+    expect(readFileSync(copyTranscript, "utf8")).toBe('{"turn":"kept-claude-history"}\n');
+    const stateBefore = readStandbyState(follower.workDir);
+    first.stream.dispose();
+
+    chmodSync(projectsDir, 0o000);
+    try {
+      await expect(
+        listRecordInTurns(home.userData, claudeDir, { kinds: false, strict: true }),
+      ).rejects.toThrow();
+
+      const mark = follower.orders.length;
+      const second = createStream(home, [follower], {
+        claudeDir,
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+      });
+      second.stream.start();
+      second.stream.name(follower.id, true);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(
+        follower.orders.slice(mark).filter((order) => order.channel === STANDBY_FULL_ORDER),
+      ).toEqual([]);
+      expect(readStandbyState(follower.workDir)).toEqual(stateBefore);
+      expect(readFileSync(copyTranscript, "utf8")).toBe('{"turn":"kept-claude-history"}\n');
+
+      chmodSync(projectsDir, 0o700);
+      second.reach(follower.id, true);
+      await second.synced(follower.id);
+      expect(readFileSync(copyTranscript, "utf8")).toBe('{"turn":"kept-claude-history"}\n');
+    } finally {
+      chmodSync(projectsDir, 0o700);
+    }
+  });
+
+  it("wire-byte cutoff narrows coalesced prefix without sealing past deferred touch or re-reading healthy files", async () => {
+    const reads = new Map<string, number>();
+    const result = await resolveBatchPrefix({
+      entries: [
+        { kind: "touch", seq: 1, at: 1, path: "crewmates/t1/a.txt", bytes: 18 },
+        { kind: "touch", seq: 2, at: 2, path: "crewmates/t1/big.db", bytes: 19 },
+        { kind: "touch", seq: 3, at: 3, path: "crewmates/t1/fill.txt", bytes: 21 },
+        { kind: "touch", seq: 4, at: 4, path: "crewmates/t1/a.txt", bytes: 18 },
+      ],
+      ack: 0,
+      initialAt: 0,
+      pieceBytes: 100,
+      readPages: () => Buffer.alloc(0),
+      sendBlob: async () => "blob",
+      fileChange: async (entry, sentNow) => {
+        reads.set(entry.path, (reads.get(entry.path) ?? 0) + 1);
+        if (entry.path === "crewmates/t1/big.db") {
+          sentNow.markSet(entry.path, { size: 500, sha256: "db-hash" });
+          return {
+            kind: "file",
+            seq: entry.seq,
+            at: entry.at,
+            path: entry.path,
+            sha256: "db-hash",
+            size: 500,
+          };
+        }
+        const payload = entry.path === "crewmates/t1/fill.txt" ? "x".repeat(120) : "small-a";
+        sentNow.markSet(entry.path, { size: payload.length, sha256: `h-${entry.seq}` });
+        return {
+          kind: "file",
+          seq: entry.seq,
+          at: entry.at,
+          path: entry.path,
+          sha256: `h-${entry.seq}`,
+          size: payload.length,
+          data: payload,
+        };
+      },
+    });
+    // Cutoff stopped before seq 4, narrowed prefix to [1, 2, 3] so a.txt at seq 1 was NOT skipped,
+    // and reused big.db and fill.txt snapshots without reading either twice.
+    expect(result.last).toBe(3);
+    expect(result.changes.map((c) => `${c.seq}:${c.path}`)).toEqual([
+      "1:crewmates/t1/a.txt",
+      "2:crewmates/t1/big.db",
+      "3:crewmates/t1/fill.txt",
+    ]);
+    expect(reads.get("crewmates/t1/big.db")).toBe(1);
+    expect(reads.get("crewmates/t1/fill.txt")).toBe(1);
+    expect(reads.get("crewmates/t1/a.txt")).toBe(1);
+  });
+
+  it("PathIndex bounds bulk deletions in SentIndex in O(subtree) time", () => {
     const index = new SentIndex();
-    const refused = new PathIndex<string>();
     const known = (tag: string) => ({ size: tag.length, sha256: tag });
     for (let dir = 0; dir < 200; dir += 1) {
       for (let file = 0; file < 100; file += 1) {
         index.set(`crewmates/t${dir}/f${file}.txt`, known(`h-${dir}-${file}`));
       }
     }
-    // 5,000 unrelated refused paths + 100 refused paths under deleted folder crewmates/t0.
-    for (let dir = 0; dir < 50; dir += 1) {
-      for (let file = 0; file < 100; file += 1) {
-        refused.set(`crewmates/r${dir}/f${file}.db`, "ENOSPC");
-      }
-    }
-    for (let file = 0; file < 100; file += 1) {
-      refused.set(`crewmates/t0/f${file}.txt`, "EACCES");
-    }
     expect(index.size).toBe(20_000);
-    expect(refused.size).toBe(5_100);
 
     const started = performance.now();
     const batch = new BatchSent();
@@ -927,33 +1010,22 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
         batch.markGone(`crewmates/t${dir}/f${file}.txt`);
       }
     }
-    // Whole 100-file folder deletion followed by same-batch recreation and a later child refusal.
+    // Whole 100-file folder deletion followed by same-batch recreation.
     batch.markGone("crewmates/t0");
     expect(batch.known(index, "crewmates/t0/f42.txt")).toBeUndefined();
     batch.markSet("crewmates/t0/f42.txt", known("h-0-42"));
-    batch.markRefused("crewmates/t0/f99.txt", "SQLITE_BUSY");
     expect(batch.known(index, "crewmates/t0/f42.txt")).toEqual(known("h-0-42"));
     expect(batch.known(index, "crewmates/t0/f43.txt")).toBeUndefined();
-    const prediction = batch.predictRemainingRefused(refused);
-    expect(prediction.remaining).toBe(true);
-    expect(prediction.refusedVisited).toBeLessThan(2_500);
-    expect(batch.hasRemainingRefused(refused)).toBe(true);
 
-    const { sentVisited, refusedVisited } = batch.applyTo(index, refused);
+    const { sentVisited } = batch.applyTo(index);
     const elapsedMs = performance.now() - started;
     expect(elapsedMs).toBeLessThan(500);
-    // Bounded by O(|deletions| + |matched subtree|) for both prediction and apply, never O(|deletions| * |refused|).
+    // Bounded by O(|deletions| + |matched subtree|), never O(|deletions| * |index|).
     expect(sentVisited).toBeLessThan(2_500);
-    expect(refusedVisited).toBeLessThan(2_500);
     expect(index.size).toBe(20_000 - 2_000 - 100 + 1);
     expect(index.get("crewmates/t0/f42.txt")).toEqual(known("h-0-42"));
     expect(index.get("crewmates/t0/f43.txt")).toBeUndefined();
     expect(index.get("crewmates/t199/f99.txt")).toEqual(known("h-199-99"));
-    // Unaffected refusals stay intact; old crewmates/t0/* refusals cleared while later f99 survived.
-    expect(refused.size).toBe(5_001);
-    expect(refused.get("crewmates/t0/f99.txt")).toBe("SQLITE_BUSY");
-    expect(refused.get("crewmates/t0/f43.txt")).toBeUndefined();
-    expect(refused.get("crewmates/r49/f99.db")).toBe("ENOSPC");
   });
 
   it("bounded lost-ack state check: A -> B with loss before/after apply followed by revert-to-A, same-B, or new-C converges keeper to home across all 9 orders", async () => {

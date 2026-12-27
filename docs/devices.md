@@ -1667,22 +1667,14 @@ Watch touches on a non-pages SQLite database coalesce behind a quiet window (`OT
 share one backup across concurrent followers (`SharedDatabaseBackups`),
 stream copies past half a piece as blobs (validated by streaming during restart recovery too),
 distinguish confirmed absence from read/staging/walk refusals (using a strict full-copy walk across both app-record and Claude roots and stating the source directly) so low disk space,
-unreadable directories or locks retry without emitting `gone`,
-stalling unrelated page updates,
-or swapping an incomplete full copy while keeping `settled()` held and holding sealed failover progress and files back in a separate unsealed overlay (`standby/unsealed/` + short-write-safe append-only `unsealed-gone.jsonl` indexed by `PathIndex` whose torn tails truncate in place on load;
-both ordinary sealed applies and unsealed promotions pre-materialize in `promote/` with `promote-manifest.json` and commit via zero-allocation same-volume `rollback/` renames so staging,
-promotion,
-or double state/`NO_COPY` failures keep the last complete sealed generation selectable,
-and failed cursor rewinds either retain an unmutated overlay or force a full copy via `hello`/`apply` on an unbacked cursor;
-`sealed: false`,
-`standby-sealed-progress`;
-older keepers never cross a refusal),
-narrow batch coalescing when a wire-byte or refusal cutoff stops before a deferred touch while reusing unaffected snapshots and blob transfers across narrowing passes so no skipped touch is sealed past unread and no healthy database is backed up or sent twice,
-treat a file replaced by a live directory — including a child arriving under a known or uncertain staged regular-file ancestor — distinctly from recursive `gone` (clearing only the exact refusal,
-deferring only the blocked subtree while an unrelated refusal holds so unrelated database pages keep crossing,
-or reconciling via `fullCopy` once unblocked so already-replicated children and the sealed copy survive),
+unreadable directories or locks retry with exponential backoff without emitting `gone`,
+sending a partial apply past the refusal,
+advancing `seq`,
+releasing `settled()`,
+or swapping an incomplete full copy while keeping the last complete `standby/copy/` untouched and applying normal `pages` and `append` deltas in place,
+narrow batch coalescing when a wire-byte cutoff stops before a deferred touch while reusing unaffected snapshots and blob transfers across narrowing passes so no skipped touch is sealed past unread and no healthy database is backed up or sent twice,
 fall back to plain-file replication for non-SQLite `.db` files,
-invalidate descendant hashes and refused paths in bounded time through parent-indexed maps (`PathIndex`/`SentIndex`) during both seal prediction and apply in observed batch order when a parent directory is removed,
+invalidate descendant hashes in bounded time through a parent-indexed map (`PathIndex`/`SentIndex`) when a parent directory is removed,
 and send no file change when the backed-up SHA-256 matches what the follower already holds;
 `flush()` and `settled()` drain pending touches at once.
 What the home keeps of each file a copy holds is its size and SHA-256 alone, so a record of a million files costs the home a few hundred bytes a file, never its last bytes.

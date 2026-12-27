@@ -240611,9 +240611,6 @@
               "items": {
                 "type": "string"
               }
-            },
-            "incomplete": {
-              "type": "boolean"
             }
           },
           "required": [
@@ -241131,9 +241128,6 @@
                       }
                     ]
                   }
-                },
-                "sealed": {
-                  "type": "boolean"
                 }
               },
               "required": [

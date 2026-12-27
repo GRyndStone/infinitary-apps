@@ -44,13 +44,6 @@ export const STANDBY_TAKE_OVER_CHANGE = "standby-take-over";
  */
 export const STANDBY_COPY_PACKS_CHANGE = "standby-copy-packs";
 
-/**
- * Separates transport progress from sealed failover progress when an
- * incremental `inf:standby:apply` skips a locally refused non-pages file
- * (`src/shared/contract-changes/standby-sealed-progress.md`).
- */
-export const STANDBY_SEALED_PROGRESS_CHANGE = "standby-sealed-progress";
-
 /** Where a first mate on one computer would answer: its own addresses, at most as many as a link names. */
 export const standbyAddressesSchema = z.array(dialAddressSchema).max(PAIRING_LINK_ALSO_MAX + 1);
 
@@ -86,12 +79,6 @@ export const standbyHelloSchema = z.object({
    * (`standby-take-over`); absent from a computer from before.
    */
   addresses: standbyAddressesSchema.optional(),
-  /**
-   * True when the copy applied later pages/files past a locally refused file
-   * (`standby-sealed-progress`), so its transport `seq` is ahead of its sealed
-   * failover position.
-   */
-  incomplete: z.boolean().optional(),
 });
 export type StandbyHello = z.infer<typeof standbyHelloSchema>;
 
@@ -360,12 +347,6 @@ export const standbyOrders = {
         /** When the home saved change `through`. */
         at: z.number().int().nonnegative(),
         changes: z.array(standbyChangeSchema).max(STANDBY_FILES_PER_ORDER),
-        /**
-         * False when a non-pages file at or before `through` was refused locally
-         * (`standby-sealed-progress`): transport advances to `through` while the
-         * copy's sealed failover position stays at its last complete sequence.
-         */
-        sealed: z.boolean().optional(),
       }),
     ]),
     response: z.object({
