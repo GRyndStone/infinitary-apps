@@ -10,11 +10,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { gitStops } from "../../../tests/helpers/gitStops";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { type AppPaths, appPathsFor } from "../paths";
+import { lstat, readdir } from "../plainFs";
 import { removeAll } from "../removeWhole";
 import { git } from "./git";
 import {
@@ -23,7 +24,13 @@ import {
   WorkspaceService,
   type WorkspaceServiceOptions,
 } from "./workspaceService";
-import { isPristineSlot, slotHasUnreachableHistory, WorktreePool } from "./worktreePool";
+import {
+  type DirectoryScanIo,
+  isPristineSlot,
+  slotHasUnreachableHistory,
+  stripSlotDependencyTrees,
+  WorktreePool,
+} from "./worktreePool";
 
 // Integration budget (docs/test-cohorts.md): real git, the slowest test
 // 2.177 s at its fastest of three eight-worker Mac runs (pass 4).
@@ -362,58 +369,82 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
     }
   }, 60_000);
 
-  it("routes slots with incomplete size scans through retireOrStrip instead of treating them as 0 bytes", async () => {
+  it("refuses deletion across a nested device boundary under byte cap, age/count retirement, and dependency stripping, leaving sentinel and git records intact", async () => {
     const repo = await project();
-    const { workspace } = service({
-      pool: {
-        idlePerRepo: 4,
-        idleTotal: 8,
-        maxIdleBytes: 10 * 1024 * 1024,
-        measureSlotBytes: async () => null,
-      },
-    });
-    const reachable = await workspace.createTaskWorktree("ea011111", repo);
-    await closeTask(workspace, reachable);
-    await workspace.deletionsSettled();
-    // Reachable slot whose size measurement was incomplete is retired, never kept as 0 bytes.
-    expect(workspace.pooledTrees()).toEqual([]);
-
-    const unreachable = await workspace.createTaskWorktree("ea022222", repo);
-    const orphanSha = await commitFile(unreachable.cwd, "orphan.txt", "only here\n");
-    mkdirSync(join(unreachable.cwd, "node_modules", "pkg"), { recursive: true });
-    writeFileSync(join(unreachable.cwd, "node_modules", "pkg", "a.js"), "module.exports = 1;\n");
-    await closeTask(workspace, unreachable);
-    await workspace.deletionsSettled();
-    // Slot still had its kept ref during closeTask so it retired cleanly; test enforceBudget directly via sweep on an unreachable slot.
-    expect(workspace.pooledTrees()).toEqual([]);
-    const { paths: paths2, workspace: ws2 } = service({
+    const { paths, workspace } = service({
       pool: { idlePerRepo: 4, idleTotal: 8, maxIdleBytes: 10 * 1024 * 1024 },
     });
-    const held = await ws2.createTaskWorktree("ea033333", repo);
-    const heldSha = await commitFile(held.cwd, "orphan2.txt", "keep commit\n");
-    mkdirSync(join(held.cwd, "node_modules", "pkg"), { recursive: true });
-    writeFileSync(join(held.cwd, "node_modules", "pkg", "b.js"), "module.exports = 2;\n");
-    await closeTask(ws2, held);
-    const [slot] = ws2.pooledTrees();
+    const first = await workspace.createTaskWorktree("ea011111", repo);
+    const mountedDir = join(first.cwd, "node_modules", "mounted-vol");
+    mkdirSync(mountedDir, { recursive: true });
+    writeFileSync(join(mountedDir, "sentinel.txt"), "do-not-delete\n");
+    await closeTask(workspace, first);
+    const [slot] = workspace.pooledTrees();
     if (!slot) throw new Error("expected parked slot");
-    await git(repo, ["update-ref", "-d", keptRefFor("ea033333")]);
-    expect(orphanSha).toBeTruthy();
+    const slotMounted = join(slot, "node_modules", "mounted-vol");
+    const sentinel = join(slotMounted, "sentinel.txt");
+    expect(existsSync(sentinel)).toBe(true);
 
-    const pool2 = new WorktreePool(
-      paths2.worktreePoolDir,
-      (dir) => rm(dir, { recursive: true, force: true }),
-      {
-        idlePerRepo: 4,
-        idleTotal: 8,
-        maxIdleBytes: 10 * 1024 * 1024,
-        measureSlotBytes: async () => null,
+    // Controlled device-boundary seam: mountedDir sits on a different filesystem dev ID.
+    const boundaryIo: DirectoryScanIo = {
+      readdir: (p) => readdir(p),
+      lstat: async (p, opts) => {
+        const real = await lstat(p, opts);
+        if (resolve(p) === resolve(slotMounted)) {
+          return Object.assign(Object.create(Object.getPrototypeOf(real)), real, {
+            dev: real.dev + 42n,
+          });
+        }
+        return real;
       },
-    );
-    await pool2.sweep();
-    // Unreachable slot whose size measurement was incomplete stays registered with its commit intact, while node_modules was stripped.
-    expect(existsSync(slot)).toBe(true);
-    expect(existsSync(join(slot, "node_modules"))).toBe(false);
-    expect(await git(slot, ["rev-parse", "HEAD"])).toBe(heldSha);
+    };
+    const discarded: string[] = [];
+    const trackingDiscard = async (dir: string) => {
+      discarded.push(dir);
+      await rm(dir, { recursive: true, force: true });
+    };
+
+    // 1. Byte-budget sweep refuses the device-boundary slot without calling discard or pruning git.
+    const budgetPool = new WorktreePool(paths.worktreePoolDir, trackingDiscard, {
+      idlePerRepo: 4,
+      idleTotal: 8,
+      maxIdleBytes: 1,
+      scanIo: boundaryIo,
+    });
+    await budgetPool.sweep();
+    expect(discarded).toEqual([]);
+    expect(existsSync(sentinel)).toBe(true);
+    expect(readFileSync(sentinel, "utf8")).toBe("do-not-delete\n");
+    expect(await git(repo, ["worktree", "list"])).toContain(realpathSync(slot));
+
+    // 2. Age/count retirement ALSO enforces the device boundary at the actual deletion owner (`retire`).
+    const agePool = new WorktreePool(paths.worktreePoolDir, trackingDiscard, {
+      idlePerRepo: 0,
+      idleTotal: 0,
+      maxIdleAgeMs: 0,
+      scanIo: boundaryIo,
+    });
+    await agePool.sweep();
+    expect(discarded).toEqual([]);
+    expect(existsSync(sentinel)).toBe(true);
+    expect(await git(repo, ["worktree", "list"])).toContain(realpathSync(slot));
+
+    // 3. Stripping `node_modules` for an unreachable slot also refuses a tree containing a device boundary.
+    const stripped = await stripSlotDependencyTrees(slot, trackingDiscard, boundaryIo);
+    expect(stripped).toEqual([]);
+    expect(discarded).toEqual([]);
+    expect(existsSync(sentinel)).toBe(true);
+
+    // 4. An unreadable measurement refuses removal rather than counting as 0 bytes or deleting blindly.
+    const unreadablePool = new WorktreePool(paths.worktreePoolDir, trackingDiscard, {
+      idlePerRepo: 4,
+      idleTotal: 8,
+      maxIdleBytes: 10 * 1024 * 1024,
+      measureSlotBytes: async () => ({ kind: "unreadable" }),
+    });
+    await unreadablePool.sweep();
+    expect(discarded).toEqual([]);
+    expect(existsSync(sentinel)).toBe(true);
   });
 
   it("retires a tree idle past the age limit instead of handing it out", async () => {
