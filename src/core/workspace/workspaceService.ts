@@ -88,7 +88,6 @@ import {
 import { isMatchingWorktree, worktreePlace } from "./worktreePlace";
 import {
   copyToTakeBack,
-  type DirectoryScanIo,
   dropHandoverMark,
   finishIndex,
   type ParkOutcome,
@@ -1361,11 +1360,8 @@ export class WorkspaceService {
     options: { keepAlways?: boolean } = {},
   ): Promise<WorktreeRetirement> {
     if (workspace.cwd && !holds(workspace.cwd, workspace.repoDir)) {
-      const boundary = await slotRemovalRefusal(workspace.cwd, this.scanIo());
-      if (boundary) {
-        console.warn(`[workspace] kept ${workspace.cwd}: refused removal across ${boundary}`);
-        return { outcome: "kept", reason: boundary };
-      }
+      const reason = await this.removalRefusal(workspace.cwd, "kept");
+      if (reason) return { outcome: "kept", reason };
     }
     const retired = await retireCopy(
       homeCopies(this, async () => workspace),
@@ -1375,11 +1371,8 @@ export class WorkspaceService {
     );
     if (retired.outcome === "removed") {
       if (workspace.cwd && !holds(workspace.cwd, workspace.repoDir) && existsSync(workspace.cwd)) {
-        const postBoundary = await slotRemovalRefusal(workspace.cwd, this.scanIo());
-        if (postBoundary) {
-          console.warn(`[workspace] kept ${workspace.cwd}: refused removal across ${postBoundary}`);
-          return { outcome: "kept", reason: postBoundary };
-        }
+        const reason = await this.removalRefusal(workspace.cwd, "kept");
+        if (reason) return { outcome: "kept", reason };
       }
       return retired;
     }
@@ -1548,11 +1541,7 @@ export class WorkspaceService {
     // directory: there is no worktree, and the fallback below would delete
     // that folder with everything in it (INF-585).
     if (!workspace.cwd || holds(workspace.cwd, workspace.repoDir)) return;
-    const boundary = await slotRemovalRefusal(workspace.cwd, this.scanIo());
-    if (boundary) {
-      console.warn(`[workspace] refused to remove ${workspace.cwd}: ${boundary}`);
-      return;
-    }
+    if (await this.removalRefusal(workspace.cwd, "refused to remove")) return;
     // Optional metadata cleanup must not prevent retirement when the project moved or vanished.
     await releaseTaskRemote(workspace.repoDir, workspace.branch).catch((error: unknown) => {
       console.warn("[workspace] task remote cleanup was unavailable:", gitFailure(error));
@@ -1610,10 +1599,11 @@ export class WorkspaceService {
    * throw it away - exactly what deleting it assumed - and the pool resets
    * it clean before any other task can have it.
    */
-  private scanIo(): DirectoryScanIo | undefined {
-    return this.options.pool && typeof this.options.pool === "object"
-      ? this.options.pool.scanIo
-      : undefined;
+  private async removalRefusal(dir: string, label: string): Promise<string | null> {
+    const io = typeof this.options.pool === "object" ? this.options.pool.scanIo : undefined;
+    const boundary = await slotRemovalRefusal(dir, io);
+    if (boundary) console.warn(`[workspace] ${label} ${dir}: ${boundary}`);
+    return boundary;
   }
 
   private async parkInPool(workspace: TaskWorkspace): Promise<ParkOutcome> {
@@ -1708,11 +1698,7 @@ export class WorkspaceService {
   /** Out of its path in one rename, deleted in the background; in place when the rename fails. */
   private async discardDir(dir: string): Promise<void> {
     if (!existsSync(dir)) return;
-    const boundary = await slotRemovalRefusal(dir, this.scanIo());
-    if (boundary) {
-      console.warn(`[workspace] refused to discard ${dir}: ${boundary}`);
-      return;
-    }
+    if (await this.removalRefusal(dir, "refused to discard")) return;
     const target = join(
       this.paths.worktreeTrashDir,
       `${basename(dir)}-${randomUUID().slice(0, 8)}`,
