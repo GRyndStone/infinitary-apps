@@ -8,6 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forgeSignInStateSchema } from "@shared/forges";
 import { z } from "zod";
@@ -31,6 +32,9 @@ import { z } from "zod";
 
 const GOOGLE_FILE = "google.json";
 const CLIENT_FILE = "google-client.json";
+const STAGED_CLEANUP_FILE = "google-staged-cleanup.json";
+
+const stagedCleanupSchema = z.array(z.string().min(1).max(64));
 
 const recordSchema = z
   .object({
@@ -153,6 +157,69 @@ export class GoogleClientStore {
 
   remove(): void {
     rmSync(join(this.root, CLIENT_FILE), { force: true });
+  }
+}
+
+/**
+ * Known rejected staged Google client secret references that could not be
+ * forgotten while Secrets custody was locked, kept only until custody unlocks
+ * and `forgetHidden(ref)` deletes each tracked entry.
+ */
+export class GoogleStagedCleanupStore {
+  private pending: Promise<void> = Promise.resolve();
+
+  constructor(readonly root: string) {}
+
+  async read(): Promise<string[]> {
+    await this.pending;
+    return this.readNow();
+  }
+
+  add(ref: string): Promise<void> {
+    const run = this.pending.then(async () => {
+      const current = await this.readNow();
+      if (current.includes(ref)) return;
+      await this.writeNow([...current, ref]);
+    });
+    this.pending = run.catch(() => undefined);
+    return run;
+  }
+
+  remove(ref: string): Promise<void> {
+    const run = this.pending.then(async () => {
+      const current = await this.readNow();
+      const next = current.filter((entry) => entry !== ref);
+      if (next.length === current.length) return;
+      if (next.length === 0) {
+        await rm(join(this.root, STAGED_CLEANUP_FILE), { force: true });
+        return;
+      }
+      await this.writeNow(next);
+    });
+    this.pending = run.catch(() => undefined);
+    return run;
+  }
+
+  private async readNow(): Promise<string[]> {
+    let raw: string;
+    try {
+      raw = await readFile(join(this.root, STAGED_CLEANUP_FILE), "utf8");
+    } catch {
+      return [];
+    }
+    try {
+      return stagedCleanupSchema.parse(JSON.parse(raw));
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeNow(refs: readonly string[]): Promise<void> {
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    const file = join(this.root, STAGED_CLEANUP_FILE);
+    const temp = `${file}.${process.pid}.tmp`;
+    await writeFile(temp, `${JSON.stringify(refs)}\n`, { mode: 0o600 });
+    await rename(temp, file);
   }
 }
 
