@@ -546,13 +546,28 @@ export function lookFor(channel: string, value: unknown, unread: readonly string
         "unavailableCause",
         ...INTEGRATION_USE_ON_FIELDS,
       ].filter((field) => unread.includes(field));
+      const stripClientUnreadable = <T extends { client?: object }>(entry: T): T =>
+        entry.client && "unreadable" in entry.client
+          ? { ...entry, client: without(entry.client, ["unreadable"]) as object }
+          : entry;
+      const stripUnavailable = unread.includes("unavailableCause");
       const rows =
         rowFields.length > 0
           ? {
               ...(unread.includes("runsRevision")
                 ? (without(listed, ["refreshPending"]) as object)
                 : listed),
-              integrations: listed.integrations.map((row) => without(row, rowFields)),
+              integrations: listed.integrations.map((row) => {
+                const stripped = without(row, rowFields) as { client?: object };
+                return stripUnavailable ? stripClientUnreadable(stripped) : stripped;
+              }),
+              ...(stripUnavailable && listed.addable
+                ? {
+                    addable: listed.addable.map((entry) =>
+                      stripClientUnreadable(entry as { client?: object }),
+                    ),
+                  }
+                : {}),
             }
           : listed;
       const signInFields = [

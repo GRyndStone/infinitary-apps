@@ -1,5 +1,6 @@
 import {
   type IntegrationsView,
+  integrationClientViewSchema,
   integrationsViewSchema,
   integrationViewSchema,
 } from "@shared/integrations";
@@ -9,11 +10,11 @@ import { connectClient } from "../../../tests/helpers/connectionClient";
 import { home } from "../../../tests/helpers/connectionHome";
 import type { CoreDispatch } from "../dispatcher";
 
-// Per-connection unavailable cause (`integration-unavailable-cause`): an older
-// view or phone reads each integration row strictly and does not list the
-// change, so it never receives `unavailableCause` on list replies or pushes;
-// a view listing the change receives it.
-it("omits unavailableCause (including entry-damage causes) for views and phones without integration-unavailable-cause", async () => {
+// Per-connection unavailable cause and client.unreadable (`integration-unavailable-cause`):
+// an older view or phone reads each integration row and addable entry strictly and
+// does not list the change, so it never receives `unavailableCause` or
+// `client.unreadable` on list replies or pushes; a view listing the change receives both.
+it("omits unavailableCause and client.unreadable for views and phones without integration-unavailable-cause", async () => {
   const listed: IntegrationsView = {
     integrations: [
       {
@@ -35,11 +36,17 @@ it("omits unavailableCause (including entry-damage causes) for views and phones 
         health: "unavailable",
         unavailableCause: "client-unreadable",
         paused: false,
-        client: { kept: true },
+        client: { kept: true, unreadable: true },
         actions: [],
       },
     ],
-    addable: [],
+    addable: [
+      {
+        kind: "google",
+        name: "Google",
+        client: { kept: true, unreadable: true },
+      },
+    ],
   };
   const at = await home({
     dispatch: (async (channel) => {
@@ -60,12 +67,35 @@ it("omits unavailableCause (including entry-damage causes) for views and phones 
   const current = await connectClient(grant, {
     changes: [...baseChanges, "integration-unavailable-cause"],
   });
+  const olderClientSchema = integrationClientViewSchema.omit({ unreadable: true }).strict();
   const olderView = integrationsViewSchema.extend({
-    integrations: z.array(integrationViewSchema.omit({ unavailableCause: true }).strict()),
+    integrations: z.array(
+      integrationViewSchema
+        .omit({ unavailableCause: true, client: true })
+        .extend({ client: olderClientSchema.optional() })
+        .strict(),
+    ),
+    addable: z.array(
+      z
+        .object({
+          kind: integrationViewSchema.shape.kind,
+          name: z.string(),
+          client: olderClientSchema.optional(),
+        })
+        .strict(),
+    ),
   });
+  const stripClient = <T extends { client?: { kept: boolean; unreadable?: true } }>(entry: T) => {
+    if (!entry.client) return entry;
+    const { unreadable: _unreadable, ...client } = entry.client;
+    return { ...entry, client };
+  };
   const asOlder = {
     ...listed,
-    integrations: listed.integrations.map(({ unavailableCause: _cause, ...row }) => row),
+    integrations: listed.integrations.map(({ unavailableCause: _cause, ...row }) =>
+      stripClient(row),
+    ),
+    addable: listed.addable.map((entry) => stripClient(entry)),
   };
 
   expect(olderView.parse(await older.invoke("inf:integrations:list", []))).toEqual(asOlder);

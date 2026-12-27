@@ -833,10 +833,11 @@ or `unreachable`,
 omitted for views and phones without `integration-unavailable-cause`),
 matches both row status and action error copy to that cause,
 and clears it on recovery or re-auth.
-Confirmed vault-entry corruption on an open vault maps to `client-unreadable` (offering Set up again without deleting `google-client.json`) or `sign-in-unreadable` (offering Sign in again without deleting `google.json` or `google-client.json`),
+Confirmed vault-entry corruption on an open vault maps to `client-unreadable` (offering Set up again without deleting `google-client.json`,
+and marking `client.unreadable: true` in memory so an unsigned-in add chip or failed sign-in attempt also exposes Set up again for its intended Google target) or `sign-in-unreadable` (offering Sign in again without deleting `google.json` or `google-client.json`),
 while locked,
 uninitialized,
-or unavailable custody stays `secrets-locked` or `secrets-unreadable` and offers Check now.
+or unavailable custody stays `secrets-locked` or `secrets-unreadable` and offers Check now without offering credential replacement.
 `Check now` propagates fatal probe failures (locked Secrets,
 missing hidden credentials or unreachable Google) to Settings after pushing updated row health,
 while still resolving cleanly for in-row MCP refusals (`client.mcp`) and refused clients (`client.refused`).

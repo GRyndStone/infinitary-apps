@@ -280,6 +280,15 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       }
       return true;
     },
+    markClientUnreadable: (own, expectedClientGen) => {
+      if (clientGeneration !== expectedClientGen) return false;
+      let marked = false;
+      for (const account of all()) {
+        if (account.markClientUnreadable(own)) marked = true;
+      }
+      if (marked) options.changed();
+      return marked;
+    },
   };
 
   /**
@@ -397,6 +406,9 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
                 client: own.secret,
               });
               if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
+              if (failure.cause === "client-unreadable") {
+                shared.markClientUnreadable(own, expectedClientGen);
+              }
               throw new Error(failure.message);
             }
             const stillCurrent =
@@ -419,6 +431,9 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
             { client: own.secret },
           );
           if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
+          if (failure.cause === "client-unreadable") {
+            shared.markClientUnreadable(own, expectedClientGen);
+          }
           throw new Error(failure.message);
         }
         const response = used.state === "completed" ? used.result : undefined;

@@ -313,7 +313,13 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
           }
 
           const remainingClient = new GoogleClientStore(world.dir).read();
+          const addableGoogle = world.integrations
+            .view()
+            .addable.find((entry) => entry.kind === "google");
           const label = `exchange:${custodyMode}/${clientMode}`;
+          if (JSON.stringify(world.integrations.view()).includes(clientRef)) {
+            failures.push(`${label}: IntegrationsView leaked client ref ${clientRef}`);
+          }
           const parsedView = secretsViewSchema.safeParse(await world.keys.keys.view());
           if (!parsedView.success) {
             failures.push(`${label}: SecretsView failed strict parse: ${parsedView.error.message}`);
@@ -334,11 +340,20 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
           }
 
           if (custodyMode === "open" && clientMode === "present") {
-            if (thrown !== null || remainingClient?.id !== OWN_CLIENT_ID) {
+            if (
+              thrown !== null ||
+              remainingClient?.id !== OWN_CLIENT_ID ||
+              addableGoogle?.client?.unreadable !== undefined
+            ) {
               failures.push(`${label}: expected sign-in ok, got thrown=${thrown}`);
             }
           } else if (custodyMode === "open" && clientMode === "missing") {
-            if (thrown !== m.integrationsGoogleSetUpFirst() || remainingClient !== undefined) {
+            if (
+              thrown !== m.integrationsGoogleSetUpFirst() ||
+              remainingClient !== undefined ||
+              addableGoogle?.client?.kept !== false ||
+              addableGoogle?.client?.unreadable !== undefined
+            ) {
               failures.push(
                 `${label}: expected orphaned client removed + setup-first, got thrown=${thrown} client=${!!remainingClient}`,
               );
@@ -349,18 +364,25 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
           ) {
             if (
               thrown !== m.integrationsGoogleSetUpFirst() ||
-              remainingClient?.id !== OWN_CLIENT_ID
+              remainingClient?.id !== OWN_CLIENT_ID ||
+              addableGoogle?.client?.kept !== true ||
+              addableGoogle?.client?.unreadable !== true
             ) {
               failures.push(
-                `${label}: expected setup-first + client preserved on corrupt entry, got thrown=${thrown} client=${remainingClient?.id}`,
+                `${label}: expected setup-first + client preserved + addable.client.unreadable=true, got thrown=${thrown} client=${remainingClient?.id} viewClient=${JSON.stringify(addableGoogle?.client)}`,
               );
             }
           } else {
             const expectedText =
               custodyMode === "locked" ? SECRETS_LOCKED : m.integrationsMcpKeyUnreadable();
-            if (thrown !== expectedText || remainingClient?.id !== OWN_CLIENT_ID) {
+            if (
+              thrown !== expectedText ||
+              remainingClient?.id !== OWN_CLIENT_ID ||
+              addableGoogle?.client?.kept !== true ||
+              addableGoogle?.client?.unreadable !== undefined
+            ) {
               failures.push(
-                `${label}: expected ${expectedText} + client preserved, got thrown=${thrown} client=${remainingClient?.id}`,
+                `${label}: expected ${expectedText} + client preserved without unreadable flag, got thrown=${thrown} client=${remainingClient?.id} viewClient=${JSON.stringify(addableGoogle?.client)}`,
               );
             }
           }
@@ -901,6 +923,89 @@ describe("Google missing hidden vault entries vs locked/uninitialized/corrupt Se
     // Saved client and earlier healthy sign-in stay completely intact on disk and in the row view.
     expect(new GoogleClientStore(world.dir).read()).toEqual(clientBefore);
     expect(new GoogleSignInStore(world.dir).read()).toEqual(signInBefore);
+    expect(world.integrations.view().integrations[0]).toMatchObject({
+      account: STAND_IN_ACCOUNT,
+      health: "ok",
+      client: { kept: true },
+    });
+  });
+
+  it("held-continuation: cancelling sign-in while exchangeAs() inspects a damaged unsigned-in client does not mark client unreadable or offer replacement", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    const clientBefore = new GoogleClientStore(world.dir).read();
+    if (!clientBefore) throw new Error("expected saved unsigned-in client");
+    mutateVaultEntry(world.keys.dir, clientBefore.secret, "corrupt-sealed");
+
+    const originalInspect = world.keys.keys.inspectEntries?.bind(world.keys.keys);
+    if (!originalInspect) throw new Error("expected inspectEntries on IntegrationKeys");
+    let arrived!: () => void;
+    let release!: () => void;
+    const pausedAtInspect = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    world.keys.keys.inspectEntries = async (refs) => {
+      const answer = await originalInspect(refs);
+      arrived();
+      await gate;
+      return answer;
+    };
+
+    const cancelledSignIn = world.integrations
+      .signIn("google", NOTICE_ACCEPTED)
+      .catch((error: unknown) => error);
+    await pausedAtInspect;
+
+    world.integrations.cancelSignIn();
+    release();
+
+    const err = await cancelledSignIn;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe(m.integrationsSignInCancelled());
+    expect(new GoogleClientStore(world.dir).read()).toEqual(clientBefore);
+    const addableGoogle = world.integrations
+      .view()
+      .addable.find((entry) => entry.kind === "google");
+    expect(addableGoogle?.client).toEqual({ kept: true });
+    expect(addableGoogle?.client?.unreadable).toBeUndefined();
+  });
+
+  it("unsigned-in damaged client marks addable.client.unreadable while preserving metadata and recovers via keepClient + signIn", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    const clientBefore = new GoogleClientStore(world.dir).read();
+    if (!clientBefore) throw new Error("expected saved unsigned-in client");
+    mutateVaultEntry(world.keys.dir, clientBefore.secret, "corrupt-sealed");
+
+    // 1. Temporary custody outage does not mark client.unreadable or offer replacement.
+    world.keys.custody.state = "locked";
+    await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).rejects.toThrow(
+      SECRETS_LOCKED,
+    );
+    expect(
+      world.integrations.view().addable.find((entry) => entry.kind === "google")?.client,
+    ).toEqual({ kept: true });
+
+    // 2. Open custody confirms damaged client entry, preserves google-client.json, and exposes client.unreadable.
+    world.keys.custody.state = "open";
+    await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).rejects.toThrow(
+      m.integrationsGoogleSetUpFirst(),
+    );
+    expect(new GoogleClientStore(world.dir).read()).toEqual(clientBefore);
+    expect(
+      world.integrations.view().addable.find((entry) => entry.kind === "google")?.client,
+    ).toEqual({ kept: true, unreadable: true });
+
+    // 3. Replacing the client clears unreadable and allows first sign-in to reach Signed in (ok).
+    await expect(world.integrations.keepClient("google", DESKTOP_FILE)).resolves.toBeDefined();
+    expect(
+      world.integrations.view().addable.find((entry) => entry.kind === "google")?.client,
+    ).toEqual({ kept: true });
+    await expect(world.integrations.signIn("google", NOTICE_ACCEPTED)).resolves.toBeDefined();
+    await probeArrived(world);
     expect(world.integrations.view().integrations[0]).toMatchObject({
       account: STAND_IN_ACCOUNT,
       health: "ok",

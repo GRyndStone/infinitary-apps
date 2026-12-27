@@ -70009,6 +70009,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -70259,6 +70263,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -70926,6 +70934,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -71176,6 +71188,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -71784,6 +71800,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -72034,6 +72054,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -72646,6 +72670,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -72896,6 +72924,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -73895,6 +73927,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -74145,6 +74181,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -74741,6 +74781,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -74991,6 +75035,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -75603,6 +75651,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -75853,6 +75905,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -76494,6 +76550,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -76744,6 +76804,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -77369,6 +77433,10 @@
                             "deleted_client"
                           ]
                         },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -77619,6 +77687,10 @@
                             "invalid_client",
                             "deleted_client"
                           ]
+                        },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
                         },
                         "retiring": {
                           "type": "boolean",
@@ -78293,6 +78365,10 @@
                             "deleted_client"
                           ]
                         },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -78543,6 +78619,10 @@
                             "invalid_client",
                             "deleted_client"
                           ]
+                        },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
                         },
                         "retiring": {
                           "type": "boolean",
@@ -79221,6 +79301,10 @@
                             "deleted_client"
                           ]
                         },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -79471,6 +79555,10 @@
                             "invalid_client",
                             "deleted_client"
                           ]
+                        },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
                         },
                         "retiring": {
                           "type": "boolean",
@@ -80073,6 +80161,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -80323,6 +80415,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -80928,6 +81024,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -81178,6 +81278,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -81834,6 +81938,10 @@
                             "deleted_client"
                           ]
                         },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -82084,6 +82192,10 @@
                             "invalid_client",
                             "deleted_client"
                           ]
+                        },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
                         },
                         "retiring": {
                           "type": "boolean",
@@ -82745,6 +82857,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -82995,6 +83111,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -83584,6 +83704,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -83834,6 +83958,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",
@@ -214292,6 +214420,10 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -214542,6 +214674,10 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "retiring": {
                       "type": "boolean",

@@ -164,7 +164,14 @@ export function IntegrationsTab() {
   const [mcpWait, setMcpWait] = useState<McpFormWait | string | null>(null);
   const mcpWaitNow = useRef(mcpWait);
   mcpWaitNow.current = mcpWait;
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    message: string;
+    googleAt: GoogleAt | null;
+  } | null>(null);
+  const error = errorState?.message ?? null;
+  const setError = useCallback((message: string | null, failedAt: GoogleAt | null = null) => {
+    setErrorState(message === null ? null : { message, googleAt: failedAt });
+  }, []);
   /** The kind whose sign-in waits for the person's browser. */
   const [browser, setBrowser] = useState<IntegrationKind | null>(null);
   const browserRun = useRef(0);
@@ -273,23 +280,27 @@ export function IntegrationsTab() {
   }, [rowIds]);
 
   // A row's own account signs in again under its own key; Add GitHub signs in another.
-  const signIn = useCallback((target: string = INTEGRATIONS_SIGN_IN_HOST) => {
-    setError(null);
-    setStarting(true);
-    void window.infinitary.forges
-      .signIn(target)
-      .catch(() => undefined)
-      .finally(() => setStarting(false));
-  }, []);
+  const signIn = useCallback(
+    (target: string = INTEGRATIONS_SIGN_IN_HOST) => {
+      setError(null);
+      setStarting(true);
+      void window.infinitary.forges
+        .signIn(target)
+        .catch(() => undefined)
+        .finally(() => setStarting(false));
+    },
+    [setError],
+  );
 
   // A sign-in in the browser: a second one ends the first, whose answer is
   // then nobody's, and so does Cancel.
   const signInInBrowser = useCallback(
     (kind: IntegrationKind, consent?: IntegrationSignInConsent) => {
       const run = ++browserRun.current;
+      const googleTargetAt = kind === "google" ? aimedGoogle() : null;
       setError(null);
       setBrowser(kind);
-      const target = kind === "google" ? aimedGoogle().target : undefined;
+      const target = googleTargetAt?.target;
       window.infinitary.integrations
         .signIn(kind, consent, target)
         .then(({ id, view: next }) => {
@@ -303,10 +314,10 @@ export function IntegrationsTab() {
         .catch((caught: unknown) => {
           if (browserRun.current !== run) return;
           setBrowser(null);
-          setError(caught instanceof Error ? caught.message : String(caught));
+          setError(caught instanceof Error ? caught.message : String(caught), googleTargetAt);
         });
     },
-    [aimedGoogle],
+    [aimedGoogle, setError],
   );
   // A kind with a notice shows it first (INF-949): its page opens only on
   // the notice's accept, and Cancel, or leaving the tab, asks nothing.
@@ -324,7 +335,7 @@ export function IntegrationsTab() {
           document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setNotice(kind);
     },
-    [signInInBrowser],
+    [signInInBrowser, setError],
   );
   const acceptNotice = (kind: IntegrationKind) => {
     setNotice(null);
@@ -353,7 +364,7 @@ export function IntegrationsTab() {
     noticeFrom.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setSetup(true);
-  }, []);
+  }, [setError]);
   const beginSignIn = useCallback(
     (kind: IntegrationKind, at?: GoogleAt) => {
       if (kind === "google" && at) aimGoogle(at);
@@ -398,25 +409,30 @@ export function IntegrationsTab() {
     setBrowser(null);
     void window.infinitary.integrations.cancelSignIn().then(setView);
   };
-  const openMcpForm = useCallback((preset: { server: IntegrationMcpAdd; go: boolean } | null) => {
-    setError(null);
-    // The form it replaces may still wait on its own sign-in, whose page
-    // names another server: the new form offers Connect rather than the old
-    // server's wait (INF-8837), and that attempt alone ends, never one
-    // another window or a retry started since. An older home names no
-    // attempt, so its sign-in goes on until the person ends it. A blank form
-    // names no server yet, so the wait goes on until the person picks one.
-    if (typeof mcpWaitNow.current === "object") setMcpWait(null);
-    const attempt = preset ? takeMcpFormAttempt() : undefined;
-    if (attempt)
-      void window.infinitary.integrations.cancelSignIn({ attempt }).then(setView, () => undefined);
-    mcpForm.current++;
-    setMcpPreset(preset);
-    setSlackSetup(null);
-    setXSetup(null);
-    setDiscordSetup(null);
-    setAdding(true);
-  }, []);
+  const openMcpForm = useCallback(
+    (preset: { server: IntegrationMcpAdd; go: boolean } | null) => {
+      setError(null);
+      // The form it replaces may still wait on its own sign-in, whose page
+      // names another server: the new form offers Connect rather than the old
+      // server's wait (INF-8837), and that attempt alone ends, never one
+      // another window or a retry started since. An older home names no
+      // attempt, so its sign-in goes on until the person ends it. A blank form
+      // names no server yet, so the wait goes on until the person picks one.
+      if (typeof mcpWaitNow.current === "object") setMcpWait(null);
+      const attempt = preset ? takeMcpFormAttempt() : undefined;
+      if (attempt)
+        void window.infinitary.integrations
+          .cancelSignIn({ attempt })
+          .then(setView, () => undefined);
+      mcpForm.current++;
+      setMcpPreset(preset);
+      setSlackSetup(null);
+      setXSetup(null);
+      setDiscordSetup(null);
+      setAdding(true);
+    },
+    [setError],
+  );
   // Slack's setup opens in the form's place, with the form's own wait.
   const openSlackSetup = useCallback(
     (asked: { name?: string }) => {
@@ -1075,6 +1091,16 @@ export function IntegrationsTab() {
     (notice !== null && inFoot(notice)) ||
     (browser !== null && inFoot(browser));
 
+  const failedGoogleAt = errorState?.googleAt ?? null;
+  const failedGoogleClient =
+    failedGoogleAt === null
+      ? undefined
+      : failedGoogleAt.place === null
+        ? googleAddClient
+        : view.integrations.find((row) => row.id === failedGoogleAt.place)?.client;
+  const showFailedGoogleSetup =
+    error !== null && failedGoogleAt !== null && !setup && needsSetup(failedGoogleClient);
+
   return (
     <section
       data-integrations=""
@@ -1090,7 +1116,29 @@ export function IntegrationsTab() {
           </div>
         )}
       </div>
-      <SettingError error={error} />
+      {showFailedGoogleSetup && failedGoogleAt ? (
+        <div
+          className="fm-connect-aside fm-forges-aside"
+          data-integration-failed-setup="google"
+          style={{ marginTop: 0 }}
+        >
+          <SettingError error={error} />
+          <div className="fm-forges-aside-actions">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                aimGoogle(failedGoogleAt);
+                openSetup();
+              }}
+            >
+              {m.integrationsGoogleSetUpAgain()}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <SettingError error={error} />
+      )}
       {/* Each computer's own sign-ins where projects live, the first mate's computer first (docs/forge.md, "A computer's own sign-in"). */}
       <section
         className="fm-forges-box"

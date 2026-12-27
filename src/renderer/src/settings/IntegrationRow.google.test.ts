@@ -4,7 +4,7 @@ import type { IntegrationView } from "@shared/integrations";
 import { describe, expect, it } from "vitest";
 import { forgeRowView } from "./ForgeSection";
 import { googleClientState } from "./GoogleClientSetup";
-import { googleRowNeedsSetup } from "./GoogleRowAsides";
+import { googleRowNeedsSetup, needsSetup } from "./GoogleRowAsides";
 import { integrationRowView } from "./IntegrationRow";
 
 const GOOGLE_BASE: IntegrationView = {
@@ -165,6 +165,10 @@ describe("Google row states in Settings -> Integrations", () => {
       googleRowNeedsSetup({ kind: "google", client: { kept: true, refused: "invalid_client" } }),
     ).toBe(true);
     expect(googleRowNeedsSetup({ kind: "google", client: { kept: true } })).toBe(false);
+    expect(needsSetup({ kept: true, unreadable: true })).toBe(true);
+    expect(googleRowNeedsSetup({ kind: "google", client: { kept: true, unreadable: true } })).toBe(
+      true,
+    );
     expect(
       googleRowNeedsSetup({
         kind: "google",
