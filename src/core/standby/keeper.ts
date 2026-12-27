@@ -896,7 +896,7 @@ export class StandbyKeeper {
         if (unsealedGone && !existsSync(file)) {
           const sealed = this.copyPath(change.path);
           if (isTombstoned(unsealedGone, change.path) || !existsSync(sealed)) {
-            throw new Refused(`${change.path} is not in the copy to add to`);
+            throw missingAppendTarget(change.path);
           }
           replaceWhole(file, (temp) => {
             privateCopy(sealed, temp);
@@ -906,7 +906,7 @@ export class StandbyKeeper {
         try {
           size = statSync(file).size;
         } catch {
-          throw new Refused(`${change.path} is not in the copy to add to`);
+          throw missingAppendTarget(change.path);
         }
         // Asked again after a restart that had already added it: nothing more.
         if (size === change.offset + data.length) return;
@@ -937,6 +937,10 @@ function missingBlob(sha256: string): Refused {
 
 function wrongSize(path: string): Refused {
   return new Refused(`${path} arrived at another size`);
+}
+
+function missingAppendTarget(path: string): Refused {
+  return new Refused(`${path} is not in the copy to add to`);
 }
 
 /** Hashes a file in fixed-size chunks without reading the whole file into memory. */
