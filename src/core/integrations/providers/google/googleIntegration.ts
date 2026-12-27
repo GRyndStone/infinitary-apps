@@ -688,6 +688,15 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       const account = () =>
         id === undefined ? next() : signedIn().find((entry) => entry.id === id);
       const secret = () => account()?.clients.read()?.secret ?? null;
+      const at = () => ({
+        account: account()?.id ?? null,
+        signedInAs: account()?.record()?.account ?? null,
+        secret: secret(),
+        client: clientId,
+      });
+      const approved = at();
+      const approvedClient = account()?.clients.read();
+      const approvedVersion = account()?.clientVersion() ?? 0;
       return {
         name: INTEGRATION_KIND_NAMES.google,
         field: m.integrationsSlackSetupClientSecret(),
@@ -695,17 +704,37 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         adds: false,
         replaces: secret() !== null,
         details: [{ name: m.integrationsSlackSetupClientId(), value: clientId }],
-        at: () => ({
-          account: account()?.id ?? null,
-          signedInAs: account()?.record()?.account ?? null,
-          secret: secret(),
-          client: clientId,
-        }),
+        at,
         give: async (key) => {
           const to = account();
-          if (!to || !(await takesClient(clientId, key.value.toString("utf8"))))
+          const targetMatches = () => {
+            const now = at();
+            const current = to?.clients.read();
+            return (
+              to !== undefined &&
+              account() === to &&
+              now.account === approved.account &&
+              now.signedInAs === approved.signedInAs &&
+              now.secret === approved.secret &&
+              now.client === approved.client &&
+              current?.id === approvedClient?.id &&
+              current?.secret === approvedClient?.secret &&
+              to.clientVersion() === approvedVersion &&
+              (id === undefined || all().includes(to))
+            );
+          };
+          if (!to || !targetMatches() || !(await takesClient(clientId, key.value.toString("utf8"))))
             throw new Error(m.integrationsGoogleClientFileNotJson());
-          await to.keepClient({ id: clientId, secret: key.value }, (label) => key.keep(label));
+          if (!targetMatches()) throw new Error(m.integrationsMcpEditChanged());
+          shared.bumpClientGeneration();
+          const writeGen = shared.clientGeneration();
+          await to.keepClient(
+            { id: clientId, secret: key.value },
+            {
+              keepCopy: (label) => key.keep(label),
+              canPublish: () => clientGeneration === writeGen && targetMatches(),
+            },
+          );
         },
       };
     },
@@ -864,7 +893,13 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
             throw new Error(m.integrationsGoogleAccountTaken({ account: was.other.account }));
           }
           const queued = pending.filter((entry) => entry.ref === ownRef);
-          if (deletingRefs.has(ownRef) || (!secretOwned(ownRef) && queued.length === 0)) {
+          const hasCorruptQueued = queued.some((entry) => entry.corruptDigest !== undefined);
+          const adoptable = queued.filter((entry) => entry.corruptDigest === undefined);
+          if (
+            deletingRefs.has(ownRef) ||
+            hasCorruptQueued ||
+            (!secretOwned(ownRef) && adoptable.length === 0)
+          ) {
             await letHeldGo();
             throw new Error(m.integrationsGoogleOtherAccountGone());
           }
@@ -873,7 +908,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
           const account = accountAt(freshPlace());
           account.adopt(was.other);
           const version = stagedCleanupVersion;
-          for (const entry of queued) {
+          for (const entry of adoptable) {
             await stagedCleanup.remove(entry);
           }
           const remaining = await stagedCleanup.read();

@@ -18,6 +18,7 @@ import { lateSecretKeys } from "../../../secrets/lateSecretKeys";
 import { ProtectedSecrets } from "../../../secrets/protected";
 import { openRecovery, type RecoveryFiles } from "../../../secrets/recoveryArchive";
 import { IntegrationSettingsStore, IntegrationsService } from "../..";
+import { SECRETS_LOCKED } from "./googleAccount";
 import { googleIntegration } from "./googleIntegration";
 import {
   GOOGLE_ACCOUNTS_FOLDER,
@@ -1333,7 +1334,7 @@ describe("Google staged secret cleanup reopen order and ref-reuse safety", () =>
     await runRace("already-deleted");
   }, 30_000);
 
-  it("corrupt JSON or invalid metadata MAC on an unshared signed-in Google client is retired cleanly on same-ID repair so both Google renewal and Secrets recovery export succeed, while OS read errors stay unavailable", async () => {
+  it("corrupt JSON or invalid metadata MAC on an unshared signed-in Google client is retired cleanly on same-ID repair so both Google renewal and Secrets recovery export succeed, while OS read errors report unreadable Secrets instead of locked", async () => {
     const verifyRecoveryExport = async (
       world: Awaited<ReturnType<typeof googleWorld>>,
       expectedRefs: readonly string[],
@@ -1508,8 +1509,9 @@ describe("Google staged secret cleanup reopen order and ref-reuse safety", () =>
       await verifyRecoveryExport(world, [repaired.secret, unrelatedRef]);
     }
 
-    // 3. Generic non-ENOENT OS read error (EACCES) stays `unavailable` (NOT `corrupt`),
-    //    refuses publication, and leaves both google-client.json and the file intact.
+    // 3. Generic non-ENOENT OS read error (EACCES) under open custody returns `io-error`
+    //    (NOT `corrupt` and NOT locked custody), refuses publication with unreadable-key
+    //    wording rather than unlock wording, and leaves both google-client.json and the file intact.
     if (process.getuid?.() !== 0) {
       const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
       await world.integrations.keepClient("google", DESKTOP_FILE);
@@ -1519,11 +1521,14 @@ describe("Google staged secret cleanup reopen order and ref-reuse safety", () =>
       chmodSync(clientPath, 0o000);
       try {
         expect(await world.keys.keys.hiddenEntryIdentity(earlier.secret)).toEqual({
-          kind: "unavailable",
+          kind: "io-error",
         });
-        await expect(world.integrations.keepClient("google", SECOND_CLIENT_FILE)).rejects.toThrow(
-          /Secrets is locked|locked/i,
-        );
+        const refused = await world.integrations
+          .keepClient("google", SECOND_CLIENT_FILE)
+          .catch((error: unknown) => error);
+        expect(refused).toBeInstanceOf(Error);
+        expect((refused as Error).message).toBe(m.integrationsMcpKeyUnreadable());
+        expect((refused as Error).message).not.toBe(SECRETS_LOCKED);
         expect(new GoogleClientStore(world.dir).read()).toEqual(earlier);
         expect(existsSync(clientPath)).toBe(true);
       } finally {

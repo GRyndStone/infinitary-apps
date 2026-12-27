@@ -1685,8 +1685,9 @@ export class ProtectedSecrets implements SecretsBackend {
 
   /**
    * Typed state of a single hidden entry under live open custody, distinguishing
-   * locked/unavailable custody, OS read errors, or discoverable captain entries from
-   * confirmed `ENOENT` absence or malformed JSON/metadata-MAC corruption.
+   * locked/unavailable custody or discoverable user entries (`unavailable`),
+   * open-vault OS read errors (`io-error`), confirmed `ENOENT` absence (`absent`),
+   * and malformed JSON/metadata-MAC corruption (`corrupt` with SHA-256 digest).
    */
   async hiddenEntryIdentity(
     ref: string,
@@ -1694,6 +1695,7 @@ export class ProtectedSecrets implements SecretsBackend {
     | { kind: "entry"; identity: { ref: string; version: number; revision: string } }
     | { kind: "absent" }
     | { kind: "corrupt"; corruptDigest: string }
+    | { kind: "io-error" }
     | { kind: "unavailable" }
   > {
     if (this.recovering || this.retired || !this.ready) return { kind: "unavailable" };
@@ -1717,7 +1719,7 @@ export class ProtectedSecrets implements SecretsBackend {
     if (inspected.kind === "corrupt") {
       return { kind: "corrupt", corruptDigest: inspected.digest };
     }
-    return { kind: "unavailable" };
+    return { kind: "io-error" };
   }
 
   /** Custody is read again at every consumption: a locked or replaced root stops the use. */

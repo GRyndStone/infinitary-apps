@@ -22,7 +22,7 @@ import type {
   IntegrationLook,
 } from "../../binding";
 import { serverBlockedWords, toolDeniedWords } from "../../heldWords";
-import { type IntegrationKeys, REDACTED } from "../../secrets";
+import { type HiddenEntryIdentityResult, type IntegrationKeys, REDACTED } from "../../secrets";
 import {
   CALENDAR_ACTIONS,
   CALENDAR_CHANGED_EVENT,
@@ -300,6 +300,8 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
   let clientUnreadable = false;
   /** Live open custody confirmed this account's client secret was absent and cleared `google-client.json`; in memory only so recovery stays bound to this slot. */
   let clientRecovery = false;
+  /** Per-account monotonic version bumped on client record writes and removals so Give targets detect same-ref replacements without false-failing other accounts. */
+  let ownClientVersion = 0;
   const stopFollowUps = () => {
     followUps?.();
     followUps = undefined;
@@ -872,6 +874,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     store.remove();
     if (withClient) {
       clients.remove();
+      ownClientVersion += 1;
       clientUnreadable = false;
       clientRecovery = false;
       shared.bumpClientGeneration();
@@ -928,24 +931,30 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     })();
   };
 
+  const lookupUnresolved = (lookup: HiddenEntryIdentityResult | undefined) =>
+    !lookup || lookup.kind === "unavailable" || lookup.kind === "io-error";
+
   /**
    * `keepCopy` keeps a secret given from Secrets, always as an entry of its
    * own, since writing over an entry ends its tie to the kept secret.
    */
   const keepClient = async (
     { id, secret }: GoogleOwnClient,
-    keepCopyOrGuard?:
-      | ((label: string) => Promise<string>)
-      | { freshSecret: true; canPublish: () => boolean },
+    saveOptions?: {
+      keepCopy?: (label: string) => Promise<string>;
+      freshSecret?: true;
+      canPublish?: () => boolean;
+    },
   ) => {
-    const keepCopy = typeof keepCopyOrGuard === "function" ? keepCopyOrGuard : undefined;
-    const guard = typeof keepCopyOrGuard === "function" ? undefined : keepCopyOrGuard;
+    const keepCopy = saveOptions?.keepCopy;
+    const freshSecret = saveOptions?.freshSecret === true;
+    const canPublish = saveOptions?.canPublish;
     if (!id.trim()) throw new Error("A Google client needs its client id.");
     if (!options.keys.shown()) throw new Error(NO_SECRETS);
     // Advance generation before writing so an in-flight renewal that saw the old entry missing
-    // cannot delete this client once its secret is written. Guarded recovery saves already
-    // claimed their reserved generation before staging.
-    if (!guard) shared.bumpClientGeneration();
+    // cannot delete this client once its secret is written. Guarded recovery and Give saves
+    // already claimed their reserved generation before staging.
+    if (!canPublish) shared.bumpClientGeneration();
     const earlier = clients.read();
     // The same client's new secret replaces the old in place, unless another saved account
     // or pending held Add offer keeps that entry too, `keepCopy` writes a tied copy, or a
@@ -953,13 +962,14 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     // concurrent repair's secret.
     const inPlace =
       !keepCopy &&
-      !guard?.freshSecret &&
+      !freshSecret &&
       earlier?.id === id &&
       !shared.secretKept(earlier.secret, self) &&
       !shared.secretHeld(earlier.secret);
     // Capture the replaced unshared entry's typed identity before and during open-custody
-    // staging, distinguishing unavailable/locked reads from confirmed absence so we never
-    // publish a replacement whose known old entry cannot be safely retired/identity-bound.
+    // staging, distinguishing unavailable/locked custody and open-vault OS I/O errors from
+    // confirmed absence or corruption so we never publish a replacement whose known old
+    // entry cannot be safely retired/identity-bound.
     const wantEarlierIdentity = Boolean(
       earlier && !inPlace && !shared.secretKept(earlier.secret, self),
     );
@@ -967,12 +977,17 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       wantEarlierIdentity && earlier
         ? await options.keys.hiddenEntryIdentity?.(earlier.secret)
         : undefined;
+    // On the Give path (`keepCopy`), refuse immediately if reading the replaced unshared entry
+    // already hit an open-vault OS I/O error so `freshReference` never clobbers that file.
+    if (keepCopy && wantEarlierIdentity && earlier && earlierLookup?.kind === "io-error") {
+      throw new Error(m.integrationsMcpKeyUnreadable());
+    }
     // i18n-exempt: the Secrets entry's name, kept with the entry, as the sign-in's is
     const label = "Google client";
     const keepInput = {
       ...(inPlace && earlier ? { ref: earlier.secret } : {}),
       ...(wantEarlierIdentity && earlier ? { avoidRef: earlier.secret } : {}),
-      ...(wantEarlierIdentity && earlier && (!earlierLookup || earlierLookup.kind === "unavailable")
+      ...(wantEarlierIdentity && earlier && lookupUnresolved(earlierLookup)
         ? { inspectRef: earlier.secret }
         : {}),
       label,
@@ -982,10 +997,10 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       !keepCopy && options.keys.keepHiddenEntry
         ? await options.keys.keepHiddenEntry(keepInput)
         : undefined;
-    if ((!earlierLookup || earlierLookup.kind === "unavailable") && stagedResult?.inspected) {
+    if (lookupUnresolved(earlierLookup) && stagedResult?.inspected) {
       earlierLookup = stagedResult.inspected;
     }
-    const staged: StagedSecretEntry | undefined = stagedResult
+    let staged: StagedSecretEntry | undefined = stagedResult
       ? {
           ref: stagedResult.ref,
           version: stagedResult.version,
@@ -1000,38 +1015,47 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
           ? await options.keys.keepHidden(keepInput)
           : undefined;
     if (!ref) throw new Error(SECRETS_LOCKED);
+    if (keepCopy && !staged && options.keys.hiddenEntryIdentity) {
+      const copyLookup = await options.keys.hiddenEntryIdentity(ref);
+      if (copyLookup.kind === "entry") staged = copyLookup.identity;
+    }
     if (
       wantEarlierIdentity &&
       earlier &&
       earlier.secret !== ref &&
-      (!earlierLookup || earlierLookup.kind === "unavailable") &&
+      lookupUnresolved(earlierLookup) &&
       options.keys.hiddenEntryIdentity
     ) {
       earlierLookup = await options.keys.hiddenEntryIdentity(earlier.secret);
     }
     // Enforce target validity synchronously immediately before publication: zero `await`
-    // between `canPublish()` and `clients.write()` so a concurrent account removal or
-    // replacement during staging or identity lookup never recreates a removed folder.
-    if (guard && !guard.canPublish()) {
+    // between `canPublish()` and `clients.write()` on both recovery and Give (`keepCopy`)
+    // paths so a concurrent account removal or replacement never recreates a removed folder
+    // or overwrites a newer client.
+    if (canPublish && !canPublish()) {
       await shared.discardStagedSecret(staged ?? { ref });
       options.changed();
       throw new Error(m.integrationsMcpEditChanged());
     }
     // Never publish a replacement when a known unshared old entry's identity read remained
-    // unavailable (e.g., locked custody): discard the staged secret and refuse publication.
+    // unavailable (locked custody) or failed with an open-vault OS I/O error: discard the
+    // staged secret and refuse publication with wording that matches live custody state.
     if (
       wantEarlierIdentity &&
       earlier &&
       earlier.secret !== ref &&
       !shared.secretKept(earlier.secret, self) &&
       options.keys.hiddenEntryIdentity &&
-      (!earlierLookup || earlierLookup.kind === "unavailable")
+      lookupUnresolved(earlierLookup)
     ) {
       await shared.discardStagedSecret(staged ?? { ref });
       options.changed();
-      throw new Error(SECRETS_LOCKED);
+      throw new Error(
+        earlierLookup?.kind === "io-error" ? m.integrationsMcpKeyUnreadable() : SECRETS_LOCKED,
+      );
     }
     clients.write({ id, secret: ref });
+    ownClientVersion += 1;
     shared.bumpClientGeneration();
     clientUnreadable = false;
     clientRecovery = false;
@@ -1064,6 +1088,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
   const adopt = (other: GoogleOtherSignIn) => {
     if (other.own) {
       clients.write({ id: other.own.id, secret: other.own.secret });
+      ownClientVersion += 1;
       shared.bumpClientGeneration();
     }
     access = { token: other.issued.accessToken, expiresAt: other.issued.expiresAt };
@@ -1328,6 +1353,7 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       const record = store.read();
       return record?.key === ref ? renewingClient(record) : undefined;
     },
+    clientVersion: () => ownClientVersion,
     keepClient,
     signIn,
     adopt,
