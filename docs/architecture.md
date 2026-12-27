@@ -441,6 +441,9 @@ by combined disk bytes (`MAX_IDLE_BYTES`,
 4 GiB,
 measured through `plainFs` without following symbolic links) and by age,
 and boot finishes any return a quit interrupted.
+Before retiring a parked slot,
+the pool verifies that its `HEAD` and any handover ref are reachable from common repository refs and that no custom worktree-local ref exists (`slotHasUnreachableHistory`);
+otherwise it keeps the checkout and refs intact and strips only regenerable git-ignored `node_modules` trees (`stripSlotDependencyTrees`).
 A tree the pool cannot give is **cloned where the disk clones** (APFS on a Mac; `src/core/workspace/worktreeSeeds.ts`, issue #276) from one clean detached checkout per repository kept in `userData/worktree-seeds/<repo key>`, so its tracked files share blocks with that checkout until either side changes one; a clone git does not read clean falls back to `git worktree add`.
 
 ### A task's branch
