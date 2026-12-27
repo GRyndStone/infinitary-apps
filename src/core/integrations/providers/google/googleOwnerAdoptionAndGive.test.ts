@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as m from "@shared/i18n/messages.generated";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
@@ -803,6 +803,688 @@ describe("Google Add corrupt-queued refusal and Secrets Give target lifetime", (
       expect(existsSync(vaultValuePath(secretsDir, newer.secret))).toBe(true);
       expect(existsSync(vaultValuePath(secretsDir, unrelatedRef))).toBe(true);
       expect(new GoogleClientStore(world.dir).read()).toEqual(newer);
+    }
+  }, 30_000);
+
+  it("keeps published Google Give client live, renewing, and honestly reported when post-publication old-client retirement fails", async () => {
+    const setupPublishedGiveWorld = async (options?: {
+      wrapPlace?: (
+        place: ReturnType<IntegrationsService["keyHandOver"]["places"]>[number],
+      ) => ReturnType<IntegrationsService["keyHandOver"]["places"]>[number];
+    }) => {
+      const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+      await world.binding.close?.();
+
+      const heard: SecretGiveEnded[] = [];
+      const custody = disposableCustody();
+      const secretsDir = scratchDir("give-postpub-secrets-");
+      let activeOwner: ProtectedSecrets | undefined;
+      const f = secretsFixture({
+        joined: {
+          open: async (initialize) => {
+            activeOwner = await ProtectedSecrets.open({
+              dir: secretsDir,
+              custody,
+              initialize,
+              environment: () => ({}),
+              authentication: { available: async () => true, confirm: async () => true },
+              copiesReplaced: (refs) => f.settings.copiesReplaced(refs),
+            });
+            return activeOwner;
+          },
+          connections: () =>
+            ({ holding: () => [], restart: async () => {} }) as never as GiveConnections,
+          gave: (_task, ended) => heard.push(ended),
+          notGiven: () => {},
+        },
+      });
+      const entries = async () => {
+        await f.settings.view();
+        return activeOwner ? activeOwner.metadata() : [];
+      };
+
+      await f.settings.put({
+        label: "Google Give Secret",
+        value: SECOND_CLIENT_SECRET,
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: 0,
+        expectedRevision: null,
+      });
+      const secretRef = (await entries()).find((entry) => entry.discoverable)?.ref;
+      if (!secretRef) throw new Error("expected discoverable give secret");
+      const unrelatedRef = await f.settings.keepHidden({
+        label: "Other service token",
+        value: Buffer.from("unrelated-postpub-preserved", "utf8"),
+      });
+      if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
+
+      let service: IntegrationsService | undefined;
+      const binding = googleIntegration({
+        root: world.dir,
+        keys: f.settings,
+        endpoints: world.setup.endpoints,
+        open: async (url) => {
+          await (await fetch(url)).text();
+        },
+        now: () => world.clock.now,
+        changed: () => service?.changed(),
+        mcpPolicy: () => NO_MCP_POLICY,
+      });
+      cleanup.push(() => binding.close?.());
+      service = new IntegrationsService({
+        store: new IntegrationSettingsStore(world.dir),
+        bindings: [binding],
+      });
+      cleanup.push(() => service?.dispose());
+      for (const place of service.keyHandOver.places()) {
+        f.settings.registerPlace(options?.wrapPlace ? options.wrapPlace(place) : place);
+      }
+      return { world, f, custody, secretsDir, entries, heard, secretRef, unrelatedRef, service };
+    };
+
+    // 1. Open custody: real OS error writing `google-staged-cleanup.json` after `clients.write`
+    //    keeps the published client live, reports `given`, still retires the old entry, and renews cleanly.
+    {
+      const { world, f, secretsDir, entries, heard, secretRef, unrelatedRef, service } =
+        await setupPublishedGiveWorld();
+      await service.keepClient("google", DESKTOP_FILE);
+      await service.signIn("google", NOTICE_ACCEPTED);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected primary client");
+
+      // Block `google-staged-cleanup.json` with a non-empty directory so ledger rename throws EISDIR/ENOTEMPTY
+      // while `clients.write` (`google-client.json`) succeeds normally.
+      const ledgerObstacle = join(world.dir, "google-staged-cleanup.json");
+      mkdirSync(ledgerObstacle, { recursive: true });
+      writeFileSync(join(ledgerObstacle, "keep"), "blocks-rename", "utf8");
+
+      const originalKeepHiddenEntry = f.settings.keepHiddenEntry.bind(f.settings);
+      let giveCopy: HiddenSecretIdentity | undefined;
+      f.settings.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (kept && input.source?.ref === secretRef) {
+          giveCopy = { ref: kept.ref, version: kept.version, revision: kept.revision };
+        }
+        return kept;
+      };
+
+      const askAnswer = await f.settings.commandFor({ task: "task-postpub-open" }).give?.({
+        id: "give-postpub-open",
+        reason: "Replace primary Google client secret despite cleanup ledger write error",
+        secret: secretRef,
+        to: { place: "google-client", name: "Google", with: { client: SECOND_CLIENT_ID } },
+      });
+      expect(askAnswer).toEqual({ give: "give-postpub-open", state: "waiting" });
+
+      const card = f.up().find((one) => one.id === cardOfUse(f));
+      if (!card) throw new Error("expected Give approval card");
+      await f.click(SECRET_GIVE_WORDS.allow, card);
+      await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+
+      if (!giveCopy) throw new Error("expected published Give copy identity");
+      expect(heard[0]?.state).toBe("given");
+      expect(new GoogleClientStore(world.dir).read()).toEqual({
+        id: SECOND_CLIENT_ID,
+        secret: giveCopy.ref,
+      });
+      expect(existsSync(vaultValuePath(secretsDir, giveCopy.ref))).toBe(true);
+      expect(existsSync(vaultValuePath(secretsDir, earlier.secret))).toBe(false);
+      expect((await entries()).some((entry) => entry.ref === unrelatedRef)).toBe(true);
+
+      await service.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+      world.clock.now += 4_000_000;
+      await expect(service.check("google")).resolves.toBeDefined();
+      expect(service.view().integrations.find((row) => row.id === "google")?.health).toBe("ok");
+    }
+
+    // 2. Relock + ledger write error: published client stays live and `given`, retirement state is
+    //    safely retained in memory, persists once writable, and retires the old entry on unlock.
+    {
+      const { world, f, custody, secretsDir, entries, heard, secretRef, unrelatedRef, service } =
+        await setupPublishedGiveWorld();
+      await service.keepClient("google", DESKTOP_FILE);
+      await service.signIn("google", NOTICE_ACCEPTED);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected primary client");
+      const earlierMeta = (await entries()).find((entry) => entry.ref === earlier.secret);
+      if (!earlierMeta) throw new Error("expected earlier client metadata");
+
+      const ledgerObstacle = join(world.dir, "google-staged-cleanup.json");
+      mkdirSync(ledgerObstacle, { recursive: true });
+      writeFileSync(join(ledgerObstacle, "keep"), "blocks-rename", "utf8");
+
+      const originalKeepHiddenEntry = f.settings.keepHiddenEntry.bind(f.settings);
+      let giveCopy: HiddenSecretIdentity | undefined;
+      f.settings.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (kept && input.source?.ref === secretRef) {
+          giveCopy = { ref: kept.ref, version: kept.version, revision: kept.revision };
+        }
+        return kept;
+      };
+
+      // Relock custody right when post-publication retirement tries to forget `earlier.secret`.
+      const originalForgetHidden = f.settings.forgetHidden.bind(f.settings);
+      let lockedOnce = false;
+      f.settings.forgetHidden = async (ref, expected) => {
+        if (ref === earlier.secret && !lockedOnce) {
+          lockedOnce = true;
+          custody.state = "locked";
+        }
+        return originalForgetHidden(ref, expected);
+      };
+
+      const askAnswer = await f.settings.commandFor({ task: "task-postpub-lock" }).give?.({
+        id: "give-postpub-lock",
+        reason: "Replace primary Google client secret across ledger write error and relock",
+        secret: secretRef,
+        to: { place: "google-client", name: "Google", with: { client: SECOND_CLIENT_ID } },
+      });
+      expect(askAnswer).toEqual({ give: "give-postpub-lock", state: "waiting" });
+
+      const card = f.up().find((one) => one.id === cardOfUse(f));
+      if (!card) throw new Error("expected Give approval card");
+      await f.click(SECRET_GIVE_WORDS.allow, card);
+      await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+
+      if (!giveCopy) throw new Error("expected published Give copy identity");
+      expect(heard[0]?.state).toBe("given");
+      expect(new GoogleClientStore(world.dir).read()).toEqual({
+        id: SECOND_CLIENT_ID,
+        secret: giveCopy.ref,
+      });
+      expect(existsSync(vaultValuePath(secretsDir, giveCopy.ref))).toBe(true);
+      expect(existsSync(vaultValuePath(secretsDir, earlier.secret))).toBe(true);
+
+      // Clear the ledger obstacle while custody is still locked; next check drains & persists
+      // the retained retirement state to disk safely before unlock.
+      rmSync(ledgerObstacle, { recursive: true, force: true });
+      await service.check("google").catch(() => undefined);
+      await vi.waitFor(
+        async () => {
+          expect(await new GoogleStagedCleanupStore(world.dir).read()).toEqual([
+            {
+              ref: earlier.secret,
+              version: earlierMeta.version,
+              revision: earlierMeta.revision,
+            },
+          ]);
+        },
+        { timeout: 5_000 },
+      );
+
+      // Unlock custody: retained retirement drains cleanly and published client renews to `ok`.
+      custody.state = "open";
+      expect((await f.settings.view()).availability).toBe("available");
+      expect(existsSync(vaultValuePath(secretsDir, earlier.secret))).toBe(false);
+      expect(await new GoogleStagedCleanupStore(world.dir).read()).toEqual([]);
+      expect(existsSync(vaultValuePath(secretsDir, giveCopy.ref))).toBe(true);
+      expect((await entries()).some((entry) => entry.ref === unrelatedRef)).toBe(true);
+
+      await service.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+      world.clock.now += 4_000_000;
+      await expect(service.check("google")).resolves.toBeDefined();
+      expect(service.view().integrations.find((row) => row.id === "google")?.health).toBe("ok");
+    }
+
+    // 3. Defense-in-depth in `SecretGives`: even if a KeyPlace throws AFTER publishing our exact
+    //    written copy, `give.ts` never classifies or deletes the live committed copy.
+    {
+      const { world, f, secretsDir, entries, heard, secretRef, unrelatedRef, service } =
+        await setupPublishedGiveWorld({
+          wrapPlace: (place) => ({
+            ...place,
+            find: async (to, caller) => {
+              const found = await place.find(to, caller);
+              if ("refused" in found) return found;
+              return {
+                ...found,
+                give: async (key) => {
+                  await found.give(key);
+                  throw new Error("Simulated post-publication error after clients.write");
+                },
+              };
+            },
+          }),
+        });
+      await service.keepClient("google", DESKTOP_FILE);
+      await service.signIn("google", NOTICE_ACCEPTED);
+
+      const originalKeepHiddenEntry = f.settings.keepHiddenEntry.bind(f.settings);
+      let giveCopy: HiddenSecretIdentity | undefined;
+      f.settings.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (kept && input.source?.ref === secretRef) {
+          giveCopy = { ref: kept.ref, version: kept.version, revision: kept.revision };
+        }
+        return kept;
+      };
+      const originalForgetHidden = f.settings.forgetHidden.bind(f.settings);
+      let forgotPublishedCopy = false;
+      f.settings.forgetHidden = async (ref, expected) => {
+        if (giveCopy && ref === giveCopy.ref) forgotPublishedCopy = true;
+        return originalForgetHidden(ref, expected);
+      };
+
+      const askAnswer = await f.settings.commandFor({ task: "task-postpub-throw" }).give?.({
+        id: "give-postpub-throw",
+        reason: "Guard published Give copy against post-publication place throw",
+        secret: secretRef,
+        to: { place: "google-client", name: "Google", with: { client: SECOND_CLIENT_ID } },
+      });
+      expect(askAnswer).toEqual({ give: "give-postpub-throw", state: "waiting" });
+
+      const card = f.up().find((one) => one.id === cardOfUse(f));
+      if (!card) throw new Error("expected Give approval card");
+      await f.click(SECRET_GIVE_WORDS.allow, card);
+      await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+
+      if (!giveCopy) throw new Error("expected published Give copy identity");
+      expect(heard[0]?.state).toBe("given");
+      expect(forgotPublishedCopy).toBe(false);
+      expect(new GoogleClientStore(world.dir).read()).toEqual({
+        id: SECOND_CLIENT_ID,
+        secret: giveCopy.ref,
+      });
+      expect(existsSync(vaultValuePath(secretsDir, giveCopy.ref))).toBe(true);
+      expect((await entries()).some((entry) => entry.ref === unrelatedRef)).toBe(true);
+
+      await service.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+      world.clock.now += 4_000_000;
+      await expect(service.check("google")).resolves.toBeDefined();
+      expect(service.view().integrations.find((row) => row.id === "google")?.health).toBe("ok");
+    }
+  }, 30_000);
+
+  it("prevents Secrets Replace on the source from stranding a refused Give copy (open custody and across relock/reopen) while still updating a published Give copy", async () => {
+    const setupReplaceGiveWorld = async (asksFile?: string) => {
+      const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+      await world.binding.close?.();
+
+      const heard: SecretGiveEnded[] = [];
+      const custody = disposableCustody();
+      const secretsDir = scratchDir("give-replace-source-secrets-");
+      let activeOwner: ProtectedSecrets | undefined;
+      const f = secretsFixture({
+        joined: {
+          ...(asksFile ? { asksFile } : {}),
+          open: async (initialize) => {
+            activeOwner = await ProtectedSecrets.open({
+              dir: secretsDir,
+              custody,
+              initialize,
+              environment: () => ({}),
+              authentication: { available: async () => true, confirm: async () => true },
+              copiesReplaced: (refs) => f.settings.copiesReplaced(refs),
+            });
+            return activeOwner;
+          },
+          connections: () =>
+            ({ holding: () => [], restart: async () => {} }) as never as GiveConnections,
+          gave: (_task, ended) => heard.push(ended),
+          notGiven: () => {},
+        },
+      });
+      const entries = async () => {
+        await f.settings.view();
+        return activeOwner ? activeOwner.metadata() : [];
+      };
+
+      await f.settings.put({
+        label: "Google Give Secret",
+        value: SECOND_CLIENT_SECRET,
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: 0,
+        expectedRevision: null,
+      });
+      const secretEntry = (await entries()).find((entry) => entry.discoverable);
+      if (!secretEntry) throw new Error("expected discoverable give secret");
+      const unrelatedRef = await f.settings.keepHidden({
+        label: "Other service token",
+        value: Buffer.from("unrelated-replace-preserved", "utf8"),
+      });
+      if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
+
+      let service: IntegrationsService | undefined;
+      const binding = googleIntegration({
+        root: world.dir,
+        keys: f.settings,
+        endpoints: world.setup.endpoints,
+        open: async (url) => {
+          await (await fetch(url)).text();
+        },
+        now: () => world.clock.now,
+        changed: () => service?.changed(),
+        mcpPolicy: () => NO_MCP_POLICY,
+      });
+      cleanup.push(() => binding.close?.());
+      service = new IntegrationsService({
+        store: new IntegrationSettingsStore(world.dir),
+        bindings: [binding],
+      });
+      cleanup.push(() => service?.dispose());
+      for (const place of service.keyHandOver.places()) f.settings.registerPlace(place);
+      return {
+        world,
+        f,
+        custody,
+        secretsDir,
+        entries,
+        heard,
+        secretRef: secretEntry.ref,
+        unrelatedRef,
+        service,
+      };
+    };
+
+    // 1. Open custody: Secrets Replace runs on source while Give is paused between staging and refusal.
+    {
+      const { world, f, secretsDir, entries, heard, secretRef, unrelatedRef, service } =
+        await setupReplaceGiveWorld();
+      await service.keepClient("google", DESKTOP_FILE);
+      await service.signIn("google", NOTICE_ACCEPTED);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected primary client");
+
+      const originalKeepHiddenEntry = f.settings.keepHiddenEntry.bind(f.settings);
+      let giveCopy: HiddenSecretIdentity | undefined;
+      f.settings.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (kept && input.source?.ref === secretRef) {
+          giveCopy = { ref: kept.ref, version: kept.version, revision: kept.revision };
+        }
+        return kept;
+      };
+
+      const originalIdentity = f.settings.hiddenEntryIdentity.bind(f.settings);
+      let callsForEarlier = 0;
+      let fallbackReached!: () => void;
+      const onFallback = new Promise<void>((resolve) => {
+        fallbackReached = resolve;
+      });
+      let releaseFallback!: () => void;
+      const fallbackGate = new Promise<void>((resolve) => {
+        releaseFallback = resolve;
+      });
+      f.settings.hiddenEntryIdentity = async (ref) => {
+        if (ref === earlier.secret) {
+          callsForEarlier += 1;
+          if (callsForEarlier === 1) return { kind: "unavailable" };
+          if (callsForEarlier === 2) {
+            fallbackReached();
+            await fallbackGate;
+          }
+        }
+        return originalIdentity(ref);
+      };
+
+      const askAnswer = await f.settings.commandFor({ task: "task-replace-open" }).give?.({
+        id: "give-replace-open",
+        reason: "Replace Google client secret while source Replace races refusal",
+        secret: secretRef,
+        to: { place: "google-client", name: "Google", with: { client: SECOND_CLIENT_ID } },
+      });
+      expect(askAnswer).toEqual({ give: "give-replace-open", state: "waiting" });
+
+      const card = f.up().find((one) => one.id === cardOfUse(f));
+      if (!card) throw new Error("expected Give approval card");
+      const clickPromise = f.click(SECRET_GIVE_WORDS.allow, card);
+      await within(onFallback, "Give fallback for source Replace (open custody)");
+
+      const beforeSource = (await entries()).find((entry) => entry.ref === secretRef);
+      if (!beforeSource || !giveCopy) throw new Error("expected source & staged Give copy");
+
+      // Replace the source secret while the unpublished Give copy is paused before refusal.
+      const replaceView = await f.settings.put({
+        ref: secretRef,
+        label: beforeSource.label,
+        value: "replaced-source-value-v2",
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: beforeSource.version,
+        expectedRevision: beforeSource.revision,
+      });
+      expect(replaceView.saved).toEqual({ ref: secretRef, version: 2 });
+
+      // Another window replaces primary's Google client so Give refuses.
+      await service.keepClient("google", CLIENT_A_FILE, { connection: "google" });
+      const newer = new GoogleClientStore(world.dir).read();
+      if (newer?.id !== "111111111111-stagedcleanup.apps.googleusercontent.com")
+        throw new Error("expected newer client");
+
+      releaseFallback();
+      await clickPromise;
+      await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+
+      expect(heard[0]?.state).toBe("failed");
+      expect(existsSync(vaultValuePath(secretsDir, giveCopy.ref))).toBe(false);
+      const remaining = await entries();
+      expect(remaining.find((entry) => entry.ref === giveCopy?.ref)).toBeUndefined();
+      expect(remaining.find((entry) => entry.ref === secretRef)?.version).toBe(2);
+      expect(remaining.some((entry) => entry.ref === newer.secret)).toBe(true);
+      expect(remaining.some((entry) => entry.ref === unrelatedRef)).toBe(true);
+      expect(new GoogleClientStore(world.dir).read()).toEqual(newer);
+    }
+
+    // 2. Across relock + restart + reopen (including an immediate Replace after unlock before
+    //    drain completes): refused copy is never advanced and is cleanly removed on unlock.
+    {
+      const asksFile = join(scratchDir("give-replace-relock-asks-"), "secret-asks.json");
+      const cleanupFile = join(dirname(asksFile), "secret-gives-cleanup.json");
+      const { world, f, custody, secretsDir, entries, heard, secretRef, unrelatedRef, service } =
+        await setupReplaceGiveWorld(asksFile);
+      await service.keepClient("google", DESKTOP_FILE);
+      await service.signIn("google", NOTICE_ACCEPTED);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected primary client");
+
+      const originalKeepHiddenEntry = f.settings.keepHiddenEntry.bind(f.settings);
+      let giveCopy: HiddenSecretIdentity | undefined;
+      f.settings.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (kept && input.source?.ref === secretRef) {
+          giveCopy = { ref: kept.ref, version: kept.version, revision: kept.revision };
+        }
+        return kept;
+      };
+
+      const originalIdentity = f.settings.hiddenEntryIdentity.bind(f.settings);
+      let callsForEarlier = 0;
+      let fallbackReached!: () => void;
+      const onFallback = new Promise<void>((resolve) => {
+        fallbackReached = resolve;
+      });
+      let releaseFallback!: () => void;
+      const fallbackGate = new Promise<void>((resolve) => {
+        releaseFallback = resolve;
+      });
+      f.settings.hiddenEntryIdentity = async (ref) => {
+        if (ref === earlier.secret) {
+          callsForEarlier += 1;
+          if (callsForEarlier === 1) return { kind: "unavailable" };
+          if (callsForEarlier === 2) {
+            fallbackReached();
+            await fallbackGate;
+          }
+        }
+        return originalIdentity(ref);
+      };
+
+      const askAnswer = await f.settings.commandFor({ task: "task-replace-relock" }).give?.({
+        id: "give-replace-relock",
+        reason: "Replace Google client secret across source Replace and custody relock",
+        secret: secretRef,
+        to: { place: "google-client", name: "Google", with: { client: SECOND_CLIENT_ID } },
+      });
+      expect(askAnswer).toEqual({ give: "give-replace-relock", state: "waiting" });
+
+      const card = f.up().find((one) => one.id === cardOfUse(f));
+      if (!card) throw new Error("expected Give approval card");
+      const clickPromise = f.click(SECRET_GIVE_WORDS.allow, card);
+      await within(onFallback, "Give fallback for source Replace (relock)");
+
+      const beforeSource = (await entries()).find((entry) => entry.ref === secretRef);
+      if (!beforeSource || !giveCopy) throw new Error("expected source & staged Give copy");
+
+      // Replace source secret while Give is paused, then replace Google client and relock custody.
+      const replaceV2 = await f.settings.put({
+        ref: secretRef,
+        label: beforeSource.label,
+        value: "replaced-source-value-v2",
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: beforeSource.version,
+        expectedRevision: beforeSource.revision,
+      });
+      expect(replaceV2.saved).toEqual({ ref: secretRef, version: 2 });
+      const v2Source = (await entries()).find((entry) => entry.ref === secretRef);
+      if (!v2Source) throw new Error("expected v2 source");
+
+      await service.keepClient("google", SECOND_CLIENT_FILE, { connection: "google" });
+      const newer = new GoogleClientStore(world.dir).read();
+      if (newer?.id !== SECOND_CLIENT_ID) throw new Error("expected replacement client");
+      custody.state = "locked";
+
+      releaseFallback();
+      await clickPromise;
+      await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+
+      expect(heard[0]?.state).toBe("failed");
+      expect(existsSync(cleanupFile)).toBe(true);
+      expect(existsSync(vaultValuePath(secretsDir, giveCopy.ref))).toBe(true);
+
+      // Reopen Secrets after restart while locked, unlock, and immediately run ANOTHER Replace
+      // on the source BEFORE `view()` drains pending cleanup.
+      let reopenedOwner: ProtectedSecrets | undefined;
+      const reopened = new SecretsSettings({
+        open: async (initialize) => {
+          reopenedOwner = await ProtectedSecrets.open({
+            dir: secretsDir,
+            custody,
+            initialize,
+            environment: () => ({}),
+            authentication: { available: async () => true, confirm: async () => true },
+          });
+          return reopenedOwner;
+        },
+        asksFile,
+        raise: () => {},
+        withdraw: () => {},
+        changed: () => {},
+      });
+      custody.state = "open";
+      const replaceV3 = await reopened.put({
+        ref: secretRef,
+        label: v2Source.label,
+        value: "replaced-source-value-v3",
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: v2Source.version,
+        expectedRevision: v2Source.revision,
+      });
+      expect(replaceV3.saved).toEqual({ ref: secretRef, version: 3 });
+
+      const unlockedView = await reopened.view();
+      expect(unlockedView.availability).toBe("available");
+      expect(existsSync(vaultValuePath(secretsDir, giveCopy.ref))).toBe(false);
+      expect(existsSync(cleanupFile)).toBe(false);
+      const afterMeta = reopenedOwner ? await reopenedOwner.metadata() : [];
+      expect(afterMeta.find((entry) => entry.ref === secretRef)?.version).toBe(3);
+      expect(existsSync(vaultValuePath(secretsDir, newer.secret))).toBe(true);
+      expect(existsSync(vaultValuePath(secretsDir, unrelatedRef))).toBe(true);
+      expect(new GoogleClientStore(world.dir).read()).toEqual(newer);
+    }
+
+    // 3. Positive control: if Secrets Replace runs while Give is paused and Give SUCCEEDS,
+    //    the published copy is synced to the replaced source value and renews cleanly with it.
+    {
+      const { world, f, entries, heard, secretRef, service } = await setupReplaceGiveWorld();
+      await service.keepClient("google", DESKTOP_FILE);
+      await service.signIn("google", NOTICE_ACCEPTED);
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected primary client");
+
+      const originalKeepHiddenEntry = f.settings.keepHiddenEntry.bind(f.settings);
+      let giveCopy: HiddenSecretIdentity | undefined;
+      f.settings.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (kept && input.source?.ref === secretRef) {
+          giveCopy = { ref: kept.ref, version: kept.version, revision: kept.revision };
+        }
+        return kept;
+      };
+
+      const originalIdentity = f.settings.hiddenEntryIdentity.bind(f.settings);
+      let callsForEarlier = 0;
+      let fallbackReached!: () => void;
+      const onFallback = new Promise<void>((resolve) => {
+        fallbackReached = resolve;
+      });
+      let releaseFallback!: () => void;
+      const fallbackGate = new Promise<void>((resolve) => {
+        releaseFallback = resolve;
+      });
+      f.settings.hiddenEntryIdentity = async (ref) => {
+        if (ref === earlier.secret) {
+          callsForEarlier += 1;
+          if (callsForEarlier === 1) return { kind: "unavailable" };
+          if (callsForEarlier === 2) {
+            fallbackReached();
+            await fallbackGate;
+          }
+        }
+        return originalIdentity(ref);
+      };
+
+      const askAnswer = await f.settings.commandFor({ task: "task-replace-succeed" }).give?.({
+        id: "give-replace-succeed",
+        reason: "Replace Google client secret while source Replace races successful Give",
+        secret: secretRef,
+        to: { place: "google-client", name: "Google", with: { client: SECOND_CLIENT_ID } },
+      });
+      expect(askAnswer).toEqual({ give: "give-replace-succeed", state: "waiting" });
+
+      const card = f.up().find((one) => one.id === cardOfUse(f));
+      if (!card) throw new Error("expected Give approval card");
+      const clickPromise = f.click(SECRET_GIVE_WORDS.allow, card);
+      await within(onFallback, "Give fallback for source Replace (success control)");
+
+      const beforeSource = (await entries()).find((entry) => entry.ref === secretRef);
+      if (!beforeSource || !giveCopy) throw new Error("expected source & staged Give copy");
+
+      // Rotate the source secret AND update Google's stand-in to accept ONLY the rotated secret.
+      const rotatedSecret = "GOCSPX-rotated-during-give-v2";
+      world.google.knobs.clients.set(SECOND_CLIENT_ID, rotatedSecret);
+      const replaceV2 = await f.settings.put({
+        ref: secretRef,
+        label: beforeSource.label,
+        value: rotatedSecret,
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: beforeSource.version,
+        expectedRevision: beforeSource.revision,
+      });
+      expect(replaceV2.saved).toEqual({ ref: secretRef, version: 2 });
+
+      releaseFallback();
+      await clickPromise;
+      await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+
+      expect(heard[0]?.state).toBe("given");
+      expect(new GoogleClientStore(world.dir).read()).toEqual({
+        id: SECOND_CLIENT_ID,
+        secret: giveCopy.ref,
+      });
+      const publishedMeta = (await entries()).find((entry) => entry.ref === giveCopy?.ref);
+      expect(publishedMeta?.source).toEqual({ ref: secretRef, version: 2 });
+
+      // Signing in and renewing succeeds ONLY if the published copy received `rotatedSecret`.
+      await service.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+      world.clock.now += 4_000_000;
+      await expect(service.check("google")).resolves.toBeDefined();
+      expect(service.view().integrations.find((row) => row.id === "google")?.health).toBe("ok");
     }
   }, 30_000);
 });

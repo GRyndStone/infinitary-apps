@@ -1063,19 +1063,25 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     // now, as its next renewal would, so the row offers Sign in again.
     const signedIn = store.read();
     if (signedIn && !renewingClient(signedIn)) setHealth("needs_reauth");
+    options.changed();
+    // Publication succeeded (`clients.write`); post-publication old-client retirement
+    // failures never un-commit the live client or turn publication into a refusal.
     if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self)) {
-      if (earlierLookup?.kind === "entry") {
-        await shared.discardStagedSecret(earlierLookup.identity);
-      } else if (earlierLookup?.kind === "corrupt") {
-        await shared.discardStagedSecret({
-          ref: earlier.secret,
-          corruptDigest: earlierLookup.corruptDigest,
-        });
-      } else if (!options.keys.hiddenEntryIdentity) {
-        await options.keys.forgetHidden(earlier.secret);
+      try {
+        if (earlierLookup?.kind === "entry") {
+          await shared.discardStagedSecret(earlierLookup.identity);
+        } else if (earlierLookup?.kind === "corrupt") {
+          await shared.discardStagedSecret({
+            ref: earlier.secret,
+            corruptDigest: earlierLookup.corruptDigest,
+          });
+        } else if (!options.keys.hiddenEntryIdentity) {
+          await options.keys.forgetHidden(earlier.secret);
+        }
+      } catch {
+        // Safe retirement state stays recorded in `GoogleStagedCleanupStore`.
       }
     }
-    options.changed();
   };
 
   /**

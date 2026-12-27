@@ -192,21 +192,19 @@ function isWrittenCopy(value: unknown): value is HiddenSecretIdentity {
 
 /**
  * Verifies that the vault entry currently at `copy.ref` is still this Give run's
- * written copy (either its exact `{ version, revision }` or an in-place `putWithCopies`
- * update advancing both entry version and source version for the same discoverable secret).
- * A reused ref written by another client starts at `version === copy.version` with a
- * different `revision` (and no matching source), so it never passes as `Given`.
+ * exact written copy (`{ version, revision }`). Unpublished Give copies are excluded
+ * from `putWithCopies` advancement while in flight, so a reused ref written by another
+ * client or another Give never matches and never passes as `Given`.
  */
 function entryMatchesWrittenCopy(
   entry: VaultEntry | undefined,
   copy: HiddenSecretIdentity,
-  secret: string,
-  version: number,
 ): boolean {
-  if (!entry || entry.discoverable) return false;
-  if (entry.version === copy.version && entry.revision === copy.revision) return true;
   return (
-    entry.version > copy.version && entry.source?.ref === secret && entry.source.version > version
+    entry !== undefined &&
+    !entry.discoverable &&
+    entry.version === copy.version &&
+    entry.revision === copy.revision
   );
 }
 
@@ -219,6 +217,8 @@ function entryMatchesWrittenCopy(
  */
 export class SecretGives {
   private readonly gives = new Map<string, Kept>();
+  private readonly stagingRefs = new Set<string>();
+  private readonly inFlightCopies: HiddenSecretIdentity[] = [];
   private readonly pendingCleanup: HiddenSecretIdentity[] = [];
   private readonly cleanupFile: string | undefined;
   private cleanupLoaded: boolean;
@@ -237,7 +237,13 @@ export class SecretGives {
         notGiven?: (secret: string, connection: string, place?: string) => void;
         taskOpen?: (task: string) => boolean;
       };
-      keepHiddenEntry: (input: HiddenEntryInput) => Promise<HiddenSecretIdentity | undefined>;
+      keepHiddenEntry: (
+        input: HiddenEntryInput & {
+          onPick?: (ref: string) => void;
+          onWritten?: (identity: HiddenSecretIdentity) => void;
+          onAbort?: (ref: string) => void;
+        },
+      ) => Promise<HiddenSecretIdentity | undefined>;
       forgetHidden: (ref: string, expected?: ForgetHiddenExpected) => Promise<boolean>;
       onAvailable?: (listener: () => Promise<void> | void) => () => void;
       requesters: UseRequesters;
@@ -380,54 +386,111 @@ export class SecretGives {
         const source: SecretSource = { ref: secret, version };
         const copies: HiddenSecretIdentity[] = [];
         let threw = false;
-        // What was saved, never an error or its absence, says whether a program
-        // connection has it: a stop of the earlier program can fail once the new
-        // line is saved. A key place throws only when nothing changed, and
-        // `Given` success is always bound to this run's exact written copy identity.
-        await target
-          .give(value, async (copy) => {
-            const kept = await this.host.keepHiddenEntry({
-              ...copy,
-              value: Buffer.from(value),
-              source,
+        const releaseInFlight = (copy: HiddenSecretIdentity) => {
+          const index = this.inFlightCopies.findIndex((item) => sameCopy(item, copy));
+          if (index !== -1) this.inFlightCopies.splice(index, 1);
+        };
+        try {
+          // What was saved, never an error or its absence, says whether a connection
+          // or key place holds the key: a post-publication step (such as stopping an
+          // earlier program or retiring an old client) can fail once the new entry is
+          // saved, and `Given` success is bound to this run's exact written copy identity.
+          await target
+            .give(value, async (copy) => {
+              const kept = await this.host.keepHiddenEntry({
+                ...copy,
+                value: Buffer.from(value),
+                source,
+                onPick: (ref) => {
+                  this.stagingRefs.add(ref);
+                },
+                onWritten: (written) => {
+                  copies.push(written);
+                  this.inFlightCopies.push(written);
+                  this.stagingRefs.delete(written.ref);
+                },
+                onAbort: (ref) => {
+                  this.stagingRefs.delete(ref);
+                },
+              });
+              if (kept && !copies.some((existing) => sameCopy(existing, kept))) {
+                const identity = { ref: kept.ref, version: kept.version, revision: kept.revision };
+                copies.push(identity);
+                this.inFlightCopies.push(identity);
+              }
+              return kept?.ref;
+            })
+            .catch(() => {
+              threw = true;
             });
-            if (kept)
-              copies.push({ ref: kept.ref, version: kept.version, revision: kept.revision });
-            return kept?.ref;
-          })
-          .catch(() => {
-            threw = true;
+          const heldByTarget = copies.filter((copy) => target.holds(copy.ref));
+          const entries = heldByTarget.length > 0 ? await this.liveMetadata() : undefined;
+          const held = heldByTarget.filter((copy) => {
+            if (entries !== undefined) {
+              const current = entries.find((entry) => entry.ref === copy.ref);
+              return entryMatchesWrittenCopy(current, copy);
+            }
+            // Custody locked after `target.give` settled: accept only when `target.give`
+            // completed cleanly, since no replacement entry can be written while locked.
+            return !threw;
           });
-        const placeFailed = Boolean(target.facts.place && threw);
-        const heldByTarget = placeFailed ? [] : copies.filter((copy) => target.holds(copy.ref));
-        const entries = heldByTarget.length > 0 ? await this.liveMetadata() : undefined;
-        const held = heldByTarget.filter((copy) => {
-          if (entries !== undefined) {
-            const current = entries.find((entry) => entry.ref === copy.ref);
-            return entryMatchesWrittenCopy(current, copy, secret, version);
+          for (const copy of copies) {
+            if (held.some((kept) => sameCopy(kept, copy))) {
+              releaseInFlight(copy);
+            } else if (entries === undefined && target.holds(copy.ref)) {
+              // Custody is locked while the approved target still names `copy.ref`: never
+              // delete or queue deletion of a potentially live published copy.
+              releaseInFlight(copy);
+            } else {
+              await this.discardRefusedCopy(copy);
+              releaseInFlight(copy);
+            }
           }
-          // Custody locked after `target.give` settled: accept only when `target.give`
-          // completed cleanly, since no replacement entry can be written while locked.
-          return !threw;
-        });
-        for (const copy of copies) {
-          if (!held.some((kept) => sameCopy(kept, copy))) {
-            await this.discardRefusedCopy(copy);
+          if (held.length === 0) throw new NothingChanged();
+          // Replaced while this copy was unpublished: advance the published copy now
+          // and tell its target to take the new value.
+          for (const copy of held) {
+            const synced = await this.syncCopyIfSourceAdvanced(copy, secret, version);
+            const currentVersion =
+              entries?.find((entry) => entry.ref === copy.ref)?.source?.version ??
+              (await this.versionOf(copy.ref));
+            if (synced || (currentVersion !== undefined && currentVersion !== version)) {
+              target.replaced(copy.ref);
+            }
           }
+          return null;
+        } finally {
+          for (const copy of copies) releaseInFlight(copy);
         }
-        if (held.length === 0) throw new NothingChanged();
-        // Replaced between this opening and the save: what got it holds the earlier value.
-        for (const copy of held) {
-          const currentVersion =
-            entries?.find((entry) => entry.ref === copy.ref)?.source?.version ??
-            (await this.versionOf(copy.ref));
-          if (currentVersion !== undefined && currentVersion !== version) {
-            target.replaced(copy.ref);
-          }
-        }
-        return null;
       },
     };
+  }
+
+  /**
+   * Whether `entry` is an unpublished in-flight Give copy or a refused Give copy
+   * still awaiting unlock drain, so `putWithCopies` never advances its version/revision
+   * out from under identity-bound refusal cleanup.
+   */
+  async skipReplaceCopy(entry: VaultEntry): Promise<boolean> {
+    if (this.stagingRefs.has(entry.ref)) return true;
+    if (this.inFlightCopies.some((copy) => sameCopy(copy, entry))) return true;
+    await this.cleanupQueue.catch(() => undefined);
+    await this.loadCleanup();
+    return this.pendingCleanup.some((copy) => sameCopy(copy, entry));
+  }
+
+  private async syncCopyIfSourceAdvanced(
+    copy: HiddenSecretIdentity,
+    sourceRef: string,
+    fromSourceVersion: number,
+  ): Promise<boolean> {
+    try {
+      const owner = await this.host.ready();
+      if (!owner) return false;
+      return await owner.protected.syncCopyFromSource(copy, sourceRef, fromSourceVersion);
+    } catch {
+      return false;
+    }
   }
 
   private async liveMetadata(): Promise<VaultEntry[] | undefined> {
@@ -506,7 +569,7 @@ export class SecretGives {
       .forgetHidden(copy.ref, { version: copy.version, revision: copy.revision })
       .catch(() => false);
     if (forgotten) return;
-    await this.enqueueCleanup(copy);
+    await this.enqueueCleanup(copy).catch(() => undefined);
     if (this.availableCount !== seenAvailable) {
       await this.drainPendingCleanup();
     }
@@ -528,7 +591,7 @@ export class SecretGives {
           const forgotten = await this.host
             .forgetHidden(entry.ref, { version: entry.version, revision: entry.revision })
             .catch(() => false);
-          if (forgotten) await this.removeCleanup(entry);
+          if (forgotten) await this.removeCleanup(entry).catch(() => undefined);
         }
         if (this.cleanupVersion === version) return;
       }

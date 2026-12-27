@@ -212,7 +212,13 @@ export class SecretAppServices {
    * custody is open during the write so lock -> open -> relock never misses it.
    */
   async keepHiddenEntry(
-    input: HiddenEntryInput & { inspectRef?: string; avoidRef?: string },
+    input: HiddenEntryInput & {
+      inspectRef?: string;
+      avoidRef?: string;
+      onPick?: (ref: string) => void;
+      onWritten?: (identity: { ref: string; version: number; revision: string }) => void;
+      onAbort?: (ref: string) => void;
+    },
   ): Promise<
     | {
         ref: string;
@@ -255,20 +261,33 @@ export class SecretAppServices {
           input.avoidRef ?? input.inspectRef,
         );
         const inspected = await inspect();
-        const written = await owner.protected
-          .putSecret(ref, input.label, input.value, {
-            ...hidden,
-            expectedVersion: 0,
-            expectedRevision: null,
-          })
-          .finally(() => this.unwritten.delete(ref));
-        if (written)
-          return {
+        input.onPick?.(ref);
+        let written: Awaited<ReturnType<ProtectedSecrets["putSecret"]>>;
+        try {
+          written = await owner.protected
+            .putSecret(ref, input.label, input.value, {
+              ...hidden,
+              expectedVersion: 0,
+              expectedRevision: null,
+            })
+            .finally(() => this.unwritten.delete(ref));
+        } catch (error) {
+          input.onAbort?.(ref);
+          throw error;
+        }
+        if (written) {
+          const identity = {
             ref: written.ref,
             version: written.version,
             revision: written.revision,
+          };
+          input.onWritten?.(identity);
+          return {
+            ...identity,
             ...(inspected ? { inspected } : {}),
           };
+        }
+        input.onAbort?.(ref);
         // Refused because another writer, such as the captain saving a secret,
         // took the reference after it was picked: the next pick passes it.
         if (!(await owner.protected.metadata()).some((entry) => entry.ref === ref))
