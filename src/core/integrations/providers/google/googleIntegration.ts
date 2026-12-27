@@ -329,36 +329,62 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     );
   const secretHeld = (ref: string): boolean =>
     held?.other.own?.secret === ref || held?.other.key === ref;
+  // Refs currently undergoing `forgetHidden` + cleanup removal (ref-counted across
+  // concurrent immediate discard and availability drain) so `answerOtherAccount`
+  // never adopts a secret whose deletion is already in flight or just completed.
+  const deletingRefs = new Map<string, number>();
+  const markDeleting = (ref: string) => {
+    deletingRefs.set(ref, (deletingRefs.get(ref) ?? 0) + 1);
+  };
+  const unmarkDeleting = (ref: string) => {
+    const next = (deletingRefs.get(ref) ?? 0) - 1;
+    if (next <= 0) deletingRefs.delete(ref);
+    else deletingRefs.set(ref, next);
+  };
 
   /**
    * Deletes only the specifically tracked rejected staged client secret(s) once
    * live custody is open, conditioned on each staged entry's exact version/revision
    * so ref reuse never deletes a newer credential and unrelated entries are never swept.
-   * Always rechecks live account ownership first so a ref adopted by a late Add survives.
+   * Always rechecks live account ownership, held Add offers, and in-flight deletions.
    */
   const drainStagedSecrets = (): Promise<void> => {
     if (hasStagedCleanup === false) return Promise.resolve();
-    drainingStaged ??= (async () => {
-      const version = stagedCleanupVersion;
-      const pending = await stagedCleanup.read();
-      if (pending.length === 0) {
-        if (stagedCleanupVersion === version) hasStagedCleanup = false;
-        return;
-      }
-      hasStagedCleanup = true;
-      for (const entry of pending) {
-        if (secretOwned(entry.ref)) {
-          await stagedCleanup.remove(entry);
+    const run = async () => {
+      for (;;) {
+        const version = stagedCleanupVersion;
+        const pending = await stagedCleanup.read();
+        if (pending.length === 0) {
+          if (stagedCleanupVersion === version) {
+            hasStagedCleanup = false;
+            return;
+          }
           continue;
         }
-        if (secretHeld(entry.ref)) continue;
-        const expected = expectedFor(entry);
-        const forgotten = await options.keys.forgetHidden(entry.ref, expected).catch(() => false);
-        if (forgotten) await stagedCleanup.remove(entry);
+        hasStagedCleanup = true;
+        for (const entry of pending) {
+          if (secretOwned(entry.ref)) {
+            await stagedCleanup.remove(entry);
+            continue;
+          }
+          if (secretHeld(entry.ref)) continue;
+          const expected = expectedFor(entry);
+          markDeleting(entry.ref);
+          try {
+            const forgotten = await options.keys
+              .forgetHidden(entry.ref, expected)
+              .catch(() => false);
+            if (forgotten) await stagedCleanup.remove(entry);
+          } finally {
+            unmarkDeleting(entry.ref);
+          }
+        }
+        const remaining = await stagedCleanup.read();
+        hasStagedCleanup = remaining.length > 0 || stagedCleanupVersion !== version;
+        if (stagedCleanupVersion === version) return;
       }
-      const remaining = await stagedCleanup.read();
-      hasStagedCleanup = remaining.length > 0 || stagedCleanupVersion !== version;
-    })().finally(() => {
+    };
+    drainingStaged ??= run().finally(() => {
       drainingStaged = undefined;
     });
     return drainingStaged;
@@ -385,6 +411,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       }),
     secretKept: (ref, except) =>
       all().some((entry) => entry !== except && entry.clients.read()?.secret === ref),
+    secretHeld,
     clientGeneration: () => clientGeneration,
     bumpClientGeneration: () => {
       clientGeneration += 1;
@@ -433,14 +460,19 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         return;
       }
       if (secretHeld(staged.ref)) return;
-      const forgotten = await options.keys
-        .forgetHidden(staged.ref, expectedFor(staged))
-        .catch(() => false);
-      if (forgotten) {
-        const version = stagedCleanupVersion;
-        await stagedCleanup.remove(staged);
-        const remaining = await stagedCleanup.read();
-        if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
+      markDeleting(staged.ref);
+      try {
+        const forgotten = await options.keys
+          .forgetHidden(staged.ref, expectedFor(staged))
+          .catch(() => false);
+        if (forgotten) {
+          const version = stagedCleanupVersion;
+          await stagedCleanup.remove(staged);
+          const remaining = await stagedCleanup.read();
+          if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
+        }
+      } finally {
+        unmarkDeleting(staged.ref);
       }
     },
   };
@@ -702,7 +734,12 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     const { other } = was;
     if (!shared.grantKept(other.account, other.own?.id)) await revoke(other.issued.accessToken);
     await options.keys.forgetHidden(other.key);
-    void drainStagedSecrets();
+    if (hasStagedCleanup !== false) {
+      stagedCleanupVersion += 1;
+      if (!drainingStaged && !(other.own?.secret && deletingRefs.has(other.own.secret))) {
+        await drainStagedSecrets();
+      }
+    }
     options.changed();
   };
 
@@ -808,6 +845,38 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         await letHeldGo();
         if (add) throw new Error(m.integrationsGoogleAccountTaken({ account: was.other.account }));
         return undefined;
+      }
+      const ownRef = was.other.own?.secret;
+      if (ownRef) {
+        if (deletingRefs.has(ownRef)) {
+          await letHeldGo();
+          throw new Error(m.integrationsGoogleOtherAccountGone());
+        }
+        if (!secretOwned(ownRef)) {
+          const pending = await stagedCleanup.read();
+          if (held !== was) throw new Error(m.integrationsGoogleOtherAccountGone());
+          if (holderOf(was.other.account)) {
+            await letHeldGo();
+            throw new Error(m.integrationsGoogleAccountTaken({ account: was.other.account }));
+          }
+          const queued = pending.filter((entry) => entry.ref === ownRef);
+          if (deletingRefs.has(ownRef) || (!secretOwned(ownRef) && queued.length === 0)) {
+            await letHeldGo();
+            throw new Error(m.integrationsGoogleOtherAccountGone());
+          }
+          held = undefined;
+          was.stop();
+          const account = accountAt(freshPlace());
+          account.adopt(was.other);
+          const version = stagedCleanupVersion;
+          for (const entry of queued) {
+            await stagedCleanup.remove(entry);
+          }
+          const remaining = await stagedCleanup.read();
+          if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
+          options.changed();
+          return account.id;
+        }
       }
       held = undefined;
       was.stop();

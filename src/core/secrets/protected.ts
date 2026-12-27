@@ -1659,6 +1659,50 @@ export class ProtectedSecrets implements SecretsBackend {
     return { kind: "ok" };
   }
 
+  /**
+   * Typed state of a single hidden entry under live open custody, distinguishing
+   * locked/unavailable custody or discoverable captain entries from confirmed
+   * `ENOENT` absence or unparseable JSON/MAC corruption.
+   */
+  async hiddenEntryIdentity(
+    ref: string,
+  ): Promise<
+    | { kind: "entry"; identity: { ref: string; version: number; revision: string } }
+    | { kind: "absent" }
+    | { kind: "corrupt" }
+    | { kind: "unavailable" }
+  > {
+    if (this.recovering || this.retired || !this.ready) return { kind: "unavailable" };
+    const liveBefore = await this.status().catch(() => "unavailable" as const);
+    if (liveBefore !== "available") return { kind: "unavailable" };
+    const vault = this.ready.vault;
+    const current = await vault.entry(ref);
+    const liveAfter = await this.status().catch(() => "unavailable" as const);
+    if (liveAfter !== "available") return { kind: "unavailable" };
+    if (current) {
+      if (current.discoverable) return { kind: "unavailable" };
+      return {
+        kind: "entry",
+        identity: { ref: current.ref, version: current.version, revision: current.revision },
+      };
+    }
+    const inspected = await vault.inspectEntries([ref]);
+    const liveAfterInspect = await this.status().catch(() => "unavailable" as const);
+    if (liveAfterInspect !== "available") return { kind: "unavailable" };
+    if (inspected.kind === "missing") return { kind: "absent" };
+    if (inspected.kind === "unreadable") return { kind: "corrupt" };
+    const after = await vault.entry(ref);
+    const liveFinal = await this.status().catch(() => "unavailable" as const);
+    if (liveFinal !== "available") return { kind: "unavailable" };
+    if (after && !after.discoverable) {
+      return {
+        kind: "entry",
+        identity: { ref: after.ref, version: after.version, revision: after.revision },
+      };
+    }
+    return { kind: "unavailable" };
+  }
+
   /** Custody is read again at every consumption: a locked or replaced root stops the use. */
   private async custodyCurrent(): Promise<boolean> {
     const ready = this.ready;

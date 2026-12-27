@@ -22,6 +22,20 @@ export type HiddenSecretIdentity = {
   revision: string;
 };
 
+/**
+ * Typed result of reading one hidden entry's identity under live custody:
+ * - `entry`: custody is open and the hidden entry exists with exact `{ ref, version, revision }`.
+ * - `absent`: custody is open and the vault entry is confirmed `ENOENT`.
+ * - `corrupt`: custody is open and the vault file exists on disk with unparseable JSON/MAC.
+ * - `unavailable`: custody is locked/uninitialized/unavailable (or entry is discoverable/unreadable
+ *   for retirement), never mistaken for confirmed absence.
+ */
+export type HiddenEntryIdentityResult =
+  | { kind: "entry"; identity: HiddenSecretIdentity }
+  | { kind: "absent" }
+  | { kind: "corrupt" }
+  | { kind: "unavailable" };
+
 /** Optional version/revision guard for `forgetHidden` so a delayed forget only deletes that exact record. */
 export type ForgetHiddenExpected = {
   version?: number;
@@ -59,12 +73,12 @@ export interface IntegrationKeys {
     forProgram?: true;
     consumer?: SecretConsumer;
     inspectRef?: string;
-  }): Promise<(HiddenSecretIdentity & { inspected?: HiddenSecretIdentity }) | undefined>;
+  }): Promise<(HiddenSecretIdentity & { inspected?: HiddenEntryIdentityResult }) | undefined>;
   /**
-   * Reads the current `{ ref, version, revision }` identity of one hidden entry under
-   * open custody so a caller can retire a replaced entry safely across a custody relock.
+   * Reads the current typed identity state of one hidden entry under live custody,
+   * distinguishing an unavailable/locked read from confirmed absence (`ENOENT`).
    */
-  hiddenEntryIdentity?(ref: string): Promise<HiddenSecretIdentity | undefined>;
+  hiddenEntryIdentity?(ref: string): Promise<HiddenEntryIdentityResult>;
   /** Every key kept for a program, so the binding can forget one nothing names; undefined when Secrets cannot answer now. */
   programKeys(): Promise<string[] | undefined>;
   /**

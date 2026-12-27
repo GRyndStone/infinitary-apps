@@ -1,4 +1,5 @@
 import type { SecretConsumer } from "@shared/secrets";
+import type { HiddenEntryIdentityResult } from "../integrations/secrets";
 import { namedSecrets } from "./authority";
 import { type BrokeredUse, type SecretBroker, validBrokeredUse } from "./brokers";
 import type { ProtectedSecrets, SecretEntriesInspection } from "./protected";
@@ -215,7 +216,7 @@ export class SecretAppServices {
         ref: string;
         version: number;
         revision: string;
-        inspected?: { ref: string; version: number; revision: string };
+        inspected?: HiddenEntryIdentityResult;
       }
     | undefined
   > {
@@ -228,15 +229,8 @@ export class SecretAppServices {
         ...(input.consumer ? { consumer: input.consumer } : {}),
         ...(input.source ? { source: input.source } : {}),
       };
-      const inspect = async () => {
-        if (!input.inspectRef) return undefined;
-        const found = (await owner.protected.metadata()).find(
-          (entry) => entry.ref === input.inspectRef && !entry.discoverable,
-        );
-        return found
-          ? { ref: found.ref, version: found.version, revision: found.revision }
-          : undefined;
-      };
+      const inspect = async (): Promise<HiddenEntryIdentityResult | undefined> =>
+        input.inspectRef ? this.hiddenEntryIdentityOn(owner, input.inspectRef) : undefined;
       if (input.ref) {
         const current = (await owner.protected.metadata()).find((entry) => entry.ref === input.ref);
         // A consumer replaces only its own hidden entry, never one the captain added.
@@ -325,22 +319,21 @@ export class SecretAppServices {
   }
 
   /**
-   * Current `{ ref, version, revision }` identity of one hidden entry under open custody,
-   * or undefined when custody is unavailable, the entry is absent/discoverable, or its
-   * metadata cannot be authenticated.
+   * Typed identity state of one hidden entry under live custody, distinguishing
+   * locked/unavailable custody from confirmed `ENOENT` absence or unparseable JSON/MAC.
    */
-  async hiddenEntryIdentity(
-    ref: string,
-  ): Promise<{ ref: string; version: number; revision: string } | undefined> {
+  async hiddenEntryIdentity(ref: string): Promise<HiddenEntryIdentityResult> {
     try {
       const owner = await this.host.ready();
-      if (!owner || (await owner.protected.status()) !== "available") return undefined;
-      const current = (await owner.protected.metadata()).find((entry) => entry.ref === ref);
-      if (!current || current.discoverable) return undefined;
-      return { ref: current.ref, version: current.version, revision: current.revision };
+      if (!owner) return { kind: "unavailable" };
+      return await this.hiddenEntryIdentityOn(owner, ref);
     } catch {
-      return undefined;
+      return { kind: "unavailable" };
     }
+  }
+
+  private hiddenEntryIdentityOn(owner: Owner, ref: string): Promise<HiddenEntryIdentityResult> {
+    return owner.protected.hiddenEntryIdentity(ref);
   }
 
   /**

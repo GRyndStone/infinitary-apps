@@ -215,6 +215,8 @@ export type GoogleShared = {
   ) => boolean;
   /** Whether an account other than `except` keeps its client's secret under this Secrets reference. */
   secretKept: (ref: string, except: GoogleAccount) => boolean;
+  /** Whether a pending held Add sign-in offer currently references this Secrets entry. */
+  secretHeld: (ref: string) => boolean;
   /** Current client-record generation, captured before a use that may clear a missing client. */
   clientGeneration: () => number;
   /** Advances the client-record generation whenever client credentials are saved, adopted, or removed. */
@@ -904,7 +906,14 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         await shared.revoke(bearer);
       }
       if (record?.key) await options.keys.forgetHidden(record.key);
-      if (own && !shared.secretKept(own.secret, self)) await options.keys.forgetHidden(own.secret);
+      if (own && !shared.secretKept(own.secret, self)) {
+        const lookup = await options.keys.hiddenEntryIdentity?.(own.secret);
+        if (lookup?.kind === "entry") {
+          await shared.discardStagedSecret(lookup.identity);
+        } else if (!lookup) {
+          await shared.discardStagedSecret({ ref: own.secret });
+        }
+      }
       try {
         moved?.remove();
       } catch {
@@ -932,21 +941,23 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     // claimed their reserved generation before staging.
     if (!guard) shared.bumpClientGeneration();
     const earlier = clients.read();
-    // The same client's new secret replaces the old in place, unless another account
-    // keeps that entry too, `keepCopy` writes a tied copy, or a guarded recovery save
-    // stages a fresh entry so a superseded write never clobbers a concurrent repair's secret.
+    // The same client's new secret replaces the old in place, unless another saved account
+    // or pending held Add offer keeps that entry too, `keepCopy` writes a tied copy, or a
+    // guarded recovery save stages a fresh entry so a superseded write never clobbers a
+    // concurrent repair's secret.
     const inPlace =
       !keepCopy &&
       !guard?.freshSecret &&
       earlier?.id === id &&
-      !shared.secretKept(earlier.secret, self);
-    // Capture the replaced unshared entry's exact identity before and during open-custody
-    // staging so lock -> open -> relock still captures { ref, version, revision } for
-    // retirement without undoing publication or touching a reused ref.
+      !shared.secretKept(earlier.secret, self) &&
+      !shared.secretHeld(earlier.secret);
+    // Capture the replaced unshared entry's typed identity before and during open-custody
+    // staging, distinguishing unavailable/locked reads from confirmed absence so we never
+    // publish a replacement whose known old entry cannot be safely retired/identity-bound.
     const wantEarlierIdentity = Boolean(
       earlier && !inPlace && !shared.secretKept(earlier.secret, self),
     );
-    let earlierIdentity =
+    let earlierLookup =
       wantEarlierIdentity && earlier
         ? await options.keys.hiddenEntryIdentity?.(earlier.secret)
         : undefined;
@@ -954,7 +965,9 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     const label = "Google client";
     const keepInput = {
       ...(inPlace && earlier ? { ref: earlier.secret } : {}),
-      ...(wantEarlierIdentity && !earlierIdentity && earlier ? { inspectRef: earlier.secret } : {}),
+      ...(wantEarlierIdentity && earlier && (!earlierLookup || earlierLookup.kind === "unavailable")
+        ? { inspectRef: earlier.secret }
+        : {}),
       label,
       value: secret,
     };
@@ -962,7 +975,9 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       !keepCopy && options.keys.keepHiddenEntry
         ? await options.keys.keepHiddenEntry(keepInput)
         : undefined;
-    if (!earlierIdentity && stagedResult?.inspected) earlierIdentity = stagedResult.inspected;
+    if ((!earlierLookup || earlierLookup.kind === "unavailable") && stagedResult?.inspected) {
+      earlierLookup = stagedResult.inspected;
+    }
     const staged: StagedSecretEntry | undefined = stagedResult
       ? {
           ref: stagedResult.ref,
@@ -978,13 +993,36 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
           ? await options.keys.keepHidden(keepInput)
           : undefined;
     if (!ref) throw new Error(SECRETS_LOCKED);
+    if (
+      wantEarlierIdentity &&
+      earlier &&
+      earlier.secret !== ref &&
+      (!earlierLookup || earlierLookup.kind === "unavailable") &&
+      options.keys.hiddenEntryIdentity
+    ) {
+      earlierLookup = await options.keys.hiddenEntryIdentity(earlier.secret);
+    }
+    // Enforce target validity synchronously immediately before publication: zero `await`
+    // between `canPublish()` and `clients.write()` so a concurrent account removal or
+    // replacement during staging or identity lookup never recreates a removed folder.
     if (guard && !guard.canPublish()) {
       await shared.discardStagedSecret(staged ?? { ref });
       options.changed();
       throw new Error(m.integrationsMcpEditChanged());
     }
-    if (wantEarlierIdentity && !earlierIdentity && earlier && earlier.secret !== ref) {
-      earlierIdentity = await options.keys.hiddenEntryIdentity?.(earlier.secret);
+    // Never publish a replacement when a known unshared old entry's identity read remained
+    // unavailable (e.g., locked custody): discard the staged secret and refuse publication.
+    if (
+      wantEarlierIdentity &&
+      earlier &&
+      earlier.secret !== ref &&
+      !shared.secretKept(earlier.secret, self) &&
+      options.keys.hiddenEntryIdentity &&
+      (!earlierLookup || earlierLookup.kind === "unavailable")
+    ) {
+      await shared.discardStagedSecret(staged ?? { ref });
+      options.changed();
+      throw new Error(SECRETS_LOCKED);
     }
     clients.write({ id, secret: ref });
     shared.bumpClientGeneration();
@@ -997,8 +1035,11 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     const signedIn = store.read();
     if (signedIn && !renewingClient(signedIn)) setHealth("needs_reauth");
     if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self)) {
-      if (earlierIdentity) await shared.discardStagedSecret(earlierIdentity);
-      else await options.keys.forgetHidden(earlier.secret);
+      if (earlierLookup?.kind === "entry") {
+        await shared.discardStagedSecret(earlierLookup.identity);
+      } else if (!options.keys.hiddenEntryIdentity) {
+        await options.keys.forgetHidden(earlier.secret);
+      }
     }
     options.changed();
   };
