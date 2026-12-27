@@ -7,7 +7,9 @@ import {
   readSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
+  watch,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -27,6 +29,7 @@ import { DeviceOutOfReachError } from "../connection/connection";
 import {
   BATCH_STAGING_MAX_BYTES,
   backupDatabaseTo,
+  ExternalWalWatchers,
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
   resolveBatchPrefix,
@@ -34,6 +37,18 @@ import {
 } from "./databaseChanges";
 import { readStandbyState, STANDBY_COPY, StandbyKeeper } from "./keeper";
 import { StandbyStream, type StandbyStreamHost } from "./stream";
+
+const folderWatchControl = vi.hoisted(() => ({ silent: false }));
+vi.mock("./watchThread", async () => {
+  const actual = await vi.importActual<typeof import("./watchThread")>("./watchThread");
+  return {
+    ...actual,
+    watchHere: (
+      ...args: Parameters<typeof actual.watchHere>
+    ): ReturnType<typeof actual.watchHere> =>
+      folderWatchControl.silent ? () => {} : actual.watchHere(...args),
+  };
+});
 
 /**
  * StandbyStream batch prefix resolution, local staging quotas, deferred blob
@@ -69,6 +84,7 @@ type Computer = {
 
 const closers: (() => void)[] = [];
 afterEach(() => {
+  folderWatchControl.silent = false;
   vi.useRealTimers();
   for (const close of closers.splice(0).reverse()) close();
 });
@@ -131,7 +147,14 @@ function createStream(
   home: Home,
   computers: Computer[],
   overrides: Partial<
-    Pick<StandbyStreamHost, "dbDebounceMs" | "dbMaxWaitMs" | "backupDatabase" | "maxStagingBytes">
+    Pick<
+      StandbyStreamHost,
+      | "dbDebounceMs"
+      | "dbMaxWaitMs"
+      | "backupDatabase"
+      | "maxStagingBytes"
+      | "maxExternalWalWatchers"
+    >
   > = {},
 ) {
   const listeners = new Set<(deviceId: string) => void>();
@@ -148,6 +171,9 @@ function createStream(
     ...(overrides.backupDatabase ? { backupDatabase: overrides.backupDatabase } : {}),
     ...(overrides.maxStagingBytes !== undefined
       ? { maxStagingBytes: overrides.maxStagingBytes }
+      : {}),
+    ...(overrides.maxExternalWalWatchers !== undefined
+      ? { maxExternalWalWatchers: overrides.maxExternalWalWatchers }
       : {}),
     pagesDatabases: () => [
       { path: "firstmate.db", connection: () => home.db },
@@ -231,6 +257,15 @@ function readCopyTurns(computer: Computer): { id: number; body: string }[] {
   } finally {
     copyDb.close();
   }
+}
+
+const AGY_REL = "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/c1.db";
+
+function applyChangesOf(computer: Computer, fromIndex = 0): StandbyChange[] {
+  return computer.orders
+    .slice(fromIndex)
+    .filter((o) => o.channel === STANDBY_APPLY_ORDER)
+    .flatMap((o) => (o.args as [{ changes: StandbyChange[] }])[0]?.changes ?? []);
 }
 
 describe("StandbyStream batch staging, cutoff, deferred uploads, and settlement", () => {
@@ -1293,5 +1328,184 @@ describe("StandbyStream batch staging, cutoff, deferred uploads, and settlement"
     expect(finalYState.stream).toBe(newStream);
     expect(finalYState.seq).toBeGreaterThanOrEqual(targetSeq);
     expect(readCopyTurns(keeperY)[0]?.body.startsWith("snap-B-")).toBe(true);
+  });
+
+  it("detects passive external SQLite WAL appends with unchanged parent .db mtime via bounded WAL watcher and debounces into bounded backups without copying sidecars", async () => {
+    // Silence recursive folder watches to model macOS APFS where in-place WAL appends
+    // emit zero recursive FSEvents and only direct -wal inode watching or LookThread sees them.
+    folderWatchControl.silent = true;
+    const home = createHome();
+    const follower = createComputer("passive-wal");
+    let backupCalls = 0;
+    const { stream, synced } = createStream(home, [follower], {
+      dbDebounceMs: 120,
+      dbMaxWaitMs: 350,
+      backupDatabase: async (abs, dest) => {
+        backupCalls += 1;
+        return backupDatabaseTo(abs, dest);
+      },
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await synced(follower.id);
+
+    const seedBackups = backupCalls;
+    const markPostSeed = follower.orders.length;
+    const dbStatBefore = statSync(home.agyDbPath);
+    const walBefore = statSync(`${home.agyDbPath}-wal`).size;
+
+    // Perform 10 real SQLite WAL commits without modifying parent .db mtime, calling rescan(), or calling flush().
+    for (let id = 2; id <= 11; id += 1) {
+      home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(id, `passive-wal-${id}`);
+      await new Promise((resolve) => setTimeout(resolve, 18));
+    }
+    const dbStatAfter = statSync(home.agyDbPath);
+    expect(dbStatAfter.mtimeMs).toBe(dbStatBefore.mtimeMs);
+    expect(dbStatAfter.size).toBe(dbStatBefore.size);
+    expect(statSync(`${home.agyDbPath}-wal`).size).toBeGreaterThan(walBefore);
+
+    // Wait for replication to finish BEFORE opening the keeper copy with SQLite (which would create local WAL sidecars).
+    await vi.waitFor(
+      () => {
+        expect(
+          applyChangesOf(follower, markPostSeed).some(
+            (c) => c.kind === "file" && c.path === AGY_REL,
+          ),
+        ).toBe(true);
+        expect(stream.view(follower.id)?.state).toBe("in-sync");
+      },
+      { timeout: 3_000, interval: 25 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await vi.waitFor(() => expect(stream.view(follower.id)?.state).toBe("in-sync"), {
+      timeout: 2_000,
+      interval: 25,
+    });
+    const postSeedBackups = backupCalls - seedBackups;
+    expect(postSeedBackups).toBeGreaterThanOrEqual(1);
+    expect(postSeedBackups).toBeLessThanOrEqual(3);
+
+    const copyDir = join(
+      follower.workDir,
+      "standby",
+      STANDBY_COPY,
+      "crewmates",
+      "t1",
+      "sessions",
+      "antigravity",
+      "antigravity-cli",
+      "conversations",
+    );
+    expect(readdirSync(copyDir).sort()).toEqual(["c1.db"]);
+    expect(
+      applyChangesOf(follower, 0).some((c) => c.path.endsWith("-wal") || c.path.endsWith("-shm")),
+    ).toBe(false);
+
+    const turns = readCopyTurns(follower);
+    expect(turns).toHaveLength(11);
+    expect(turns.at(-1)).toEqual({ id: 11, body: "passive-wal-11" });
+
+    // Verify bounded LRU eviction, symlink refusal, and subtree unwatch on ExternalWalWatchers.
+    const capDir = scratchDir("infinitary-external-wal-cap-");
+    const touched: string[] = [];
+    const watchers = new ExternalWalWatchers((p) => touched.push(p), {
+      watchFile: (file, listener) => watch(file, { persistent: false }, listener),
+      maxWatchers: 2,
+    });
+    try {
+      for (const name of ["a.db", "b.db", "c.db"]) {
+        const dbFile = join(capDir, name);
+        writeFileSync(dbFile, "db");
+        writeFileSync(`${dbFile}-wal`, "wal");
+        watchers.ensure(`crewmates/t1/${name}`, dbFile);
+      }
+      expect(watchers.size()).toBe(2);
+      if (process.platform !== "win32") {
+        const symDb = join(capDir, "sym.db");
+        writeFileSync(symDb, "db");
+        symlinkSync(join(capDir, "a.db-wal"), `${symDb}-wal`);
+        watchers.ensure("crewmates/t1/sym.db", symDb);
+        expect(watchers.size()).toBe(2);
+      }
+      watchers.unwatchSubtree("crewmates/t1");
+      expect(watchers.size()).toBe(0);
+    } finally {
+      watchers.clear();
+    }
+  });
+
+  it("falls back to LookThread -wal tracking when external WAL watchers are unavailable, routing through debounce with bounded backups and quiet subsequent scans", async () => {
+    folderWatchControl.silent = true;
+    const home = createHome();
+    const follower = createComputer("look-wal-fallback");
+    let backupCalls = 0;
+    const { stream, synced } = createStream(home, [follower], {
+      dbDebounceMs: 120,
+      dbMaxWaitMs: 500,
+      maxExternalWalWatchers: 0,
+      backupDatabase: async (abs, dest) => {
+        backupCalls += 1;
+        return backupDatabaseTo(abs, dest);
+      },
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await synced(follower.id);
+
+    const seedBackups = backupCalls;
+    const markPostSeed = follower.orders.length;
+    const dbStatBefore = statSync(home.agyDbPath);
+    for (let id = 2; id <= 6; id += 1) {
+      home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(id, `look-wal-${id}`);
+    }
+    expect(statSync(home.agyDbPath).mtimeMs).toBe(dbStatBefore.mtimeMs);
+    expect(statSync(home.agyDbPath).size).toBe(dbStatBefore.size);
+
+    // Without rescan, neither silenced recursive watch nor disabled external WAL watcher fires.
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(backupCalls).toBe(seedBackups);
+
+    // Periodic LookThread scan detects the -wal change and feeds the parent .db into DatabaseDebounce.
+    await stream.rescan();
+    expect(backupCalls).toBe(seedBackups);
+
+    await vi.waitFor(
+      () => {
+        expect(
+          applyChangesOf(follower, markPostSeed).some(
+            (c) => c.kind === "file" && c.path === AGY_REL,
+          ),
+        ).toBe(true);
+        expect(stream.view(follower.id)?.state).toBe("in-sync");
+      },
+      { timeout: 3_000, interval: 25 },
+    );
+    expect(backupCalls).toBe(seedBackups + 1);
+
+    const copyDir = join(
+      follower.workDir,
+      "standby",
+      STANDBY_COPY,
+      "crewmates",
+      "t1",
+      "sessions",
+      "antigravity",
+      "antigravity-cli",
+      "conversations",
+    );
+    expect(readdirSync(copyDir).sort()).toEqual(["c1.db"]);
+    expect(
+      applyChangesOf(follower, 0).some((c) => c.path.endsWith("-wal") || c.path.endsWith("-shm")),
+    ).toBe(false);
+
+    const turns = readCopyTurns(follower);
+    expect(turns).toHaveLength(6);
+    expect(turns.at(-1)).toEqual({ id: 6, body: "look-wal-6" });
+
+    // Subsequent scan with no further writes is quiet because flushDue updated LookThread.seen() wal stats.
+    await stream.rescan();
+    stream.flush();
+    await stream.settled();
+    expect(backupCalls).toBe(seedBackups + 1);
   });
 });

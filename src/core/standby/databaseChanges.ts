@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, type FSWatcher, lstatSync, type Stats } from "node:fs";
 import { lstat, mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -52,12 +52,22 @@ export function unpackToWire(packed: Buffer, pageSize: number): { pgno: number; 
   return pages;
 }
 
-export function isFolder(abs: string): boolean {
+function lstatOrNull(abs: string): Stats | null {
   try {
-    return lstatSync(abs).isDirectory();
+    return lstatSync(abs);
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isFolder(abs: string): boolean {
+  return lstatOrNull(abs)?.isDirectory() ?? false;
+}
+
+/** Regular-file size and mtime without following symlinks, or null when missing or not a regular file. */
+export function regularFileFacts(abs: string): { size: number; mtimeMs: number } | null {
+  const facts = lstatOrNull(abs);
+  return facts?.isFile() ? { size: facts.size, mtimeMs: facts.mtimeMs } : null;
 }
 
 /** Quiet window after a non-pages database's last watch touch before backing it up. */
@@ -65,6 +75,121 @@ export const OTHER_DB_DEBOUNCE_MS = 10_000;
 
 /** Longest a continuously written non-pages database waits between standby backups. */
 export const OTHER_DB_MAX_WAIT_MS = 60_000;
+
+/**
+ * Maximum concurrent inode watchers held on non-pages SQLite `-wal` sidecars so
+ * passive in-place WAL appends (which macOS recursive FSEvents does not report)
+ * still feed `DatabaseDebounce` promptly while keeping file descriptors bounded.
+ */
+export const MAX_EXTERNAL_WAL_WATCHERS = 64;
+
+/**
+ * Bounded LRU set of direct file watchers for non-pages SQLite `-wal` files.
+ * Watches only regular files (never symlinks or directories) and closes on
+ * rename, error, deletion, subtree removal, or cap eviction; any evicted or
+ * unwatched database remains covered by `LookThread`'s periodic `-wal` scan.
+ */
+export class ExternalWalWatchers {
+  private readonly watchers = new Map<
+    string,
+    { walAbs: string; dev: number; ino: number; watcher: FSWatcher }
+  >();
+  private generation = 0;
+
+  constructor(
+    private readonly onTouch: (path: string) => void,
+    private readonly options: {
+      watchFile: (file: string, listener: (event: string) => void) => FSWatcher;
+      maxWatchers?: number;
+    },
+  ) {}
+
+  ensure(path: string, dbAbs: string): void {
+    const cap = this.options.maxWatchers ?? MAX_EXTERNAL_WAL_WATCHERS;
+    if (cap <= 0) return;
+    const walAbs = `${dbAbs}-wal`;
+    const dbStats = lstatOrNull(dbAbs);
+    const walStats = dbStats?.isFile() ? lstatOrNull(walAbs) : null;
+    if (!walStats?.isFile()) {
+      this.unwatch(path);
+      return;
+    }
+    const existing = this.watchers.get(path);
+    if (existing) {
+      if (
+        existing.walAbs === walAbs &&
+        existing.dev === walStats.dev &&
+        existing.ino === walStats.ino
+      ) {
+        this.watchers.delete(path);
+        this.watchers.set(path, existing);
+        return;
+      }
+      this.unwatch(path);
+    }
+    const gen = this.generation;
+    let watcher: FSWatcher;
+    try {
+      watcher = this.options.watchFile(walAbs, (event) => {
+        if (this.generation !== gen || this.watchers.get(path)?.watcher !== watcher) return;
+        if (event === "rename") {
+          this.unwatch(path);
+          setImmediate(() => {
+            if (this.generation === gen && !this.watchers.has(path)) this.ensure(path, dbAbs);
+          });
+        }
+        this.onTouch(path);
+      });
+    } catch {
+      return;
+    }
+    watcher.on("error", () => {
+      if (this.generation !== gen || this.watchers.get(path)?.watcher !== watcher) return;
+      this.unwatch(path);
+      this.onTouch(path);
+    });
+    while (this.watchers.size >= cap) {
+      const oldest = this.watchers.keys().next().value;
+      if (oldest === undefined) break;
+      this.unwatch(oldest);
+    }
+    this.watchers.set(path, { walAbs, dev: walStats.dev, ino: walStats.ino, watcher });
+  }
+
+  unwatch(path: string): void {
+    const entry = this.watchers.get(path);
+    if (!entry) return;
+    this.watchers.delete(path);
+    try {
+      entry.watcher.close();
+    } catch {
+      // Already closed.
+    }
+  }
+
+  unwatchSubtree(prefix: string): void {
+    const childPrefix = `${prefix}/`;
+    for (const path of [...this.watchers.keys()]) {
+      if (path === prefix || path.startsWith(childPrefix)) this.unwatch(path);
+    }
+  }
+
+  clear(): void {
+    this.generation += 1;
+    for (const entry of this.watchers.values()) {
+      try {
+        entry.watcher.close();
+      } catch {
+        // Already closed.
+      }
+    }
+    this.watchers.clear();
+  }
+
+  size(): number {
+    return this.watchers.size;
+  }
+}
 
 /**
  * Maximum total local staging bytes held simultaneously across deferred blobs

@@ -1660,7 +1660,7 @@ any other its whole content,
 and another database its own consistent copy,
 taken page by page through a fail-fast pinned SQLite backup (`backupDatabaseTo`,
 `src/core/standby/databaseChanges.ts`).
-Watch touches on a non-pages SQLite database coalesce behind a quiet window (`OTHER_DB_DEBOUNCE_MS`,
+Watch touches on a non-pages SQLite database (including bounded direct `-wal` inode watchers via `ExternalWalWatchers` up to `MAX_EXTERNAL_WAL_WATCHERS` and `LookThread` periodic `-wal` sidecar tracking that emits the parent database without copying `-wal`/`-shm` sidecars) coalesce behind a quiet window (`OTHER_DB_DEBOUNCE_MS`,
 10 s) and a ceiling (`OTHER_DB_MAX_WAIT_MS`,
 60 s,
 `DatabaseDebounce`),
