@@ -1329,7 +1329,7 @@ export class StandbyStream {
         preferFirstPath: follower.lastRefusedPath,
         readPages: (entry) => readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`)),
         fileChange: (entry, batchSent, onRelease) =>
-          this.fileChange(follower, entry, batchSent, onRelease),
+          this.fileChange(follower, stream, entry, batchSent, onRelease),
       });
     } catch (error) {
       if (stream !== this.stream) return;
@@ -1381,6 +1381,7 @@ export class StandbyStream {
   /** What a touched file is now, as a change: gone, added to, or whole, with blob upload deferred. */
   private async fileChange(
     follower: Follower,
+    stream: string,
     entry: Extract<Entry, { kind: "touch" }>,
     sentNow: BatchSent,
     onRelease: (release: () => Promise<void>) => void,
@@ -1406,7 +1407,7 @@ export class StandbyStream {
     if (looksLikeDatabase(abs)) {
       const dbResult = await buildDatabaseChange({
         backups: this.dbBackups,
-        key: `${entry.seq}:${entry.path}`,
+        key: `${stream}:${entry.seq}:${entry.path}`,
         abs,
         base,
         before,

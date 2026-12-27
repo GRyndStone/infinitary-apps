@@ -61,6 +61,10 @@ type Computer = {
     reached: () => void;
     release: Promise<void>;
   } | null;
+  holdNextPiece?: {
+    reached: () => void;
+    release: Promise<void>;
+  } | null;
 };
 
 const closers: (() => void)[] = [];
@@ -154,6 +158,13 @@ function createStream(
       if (gone || !there?.reach) throw new DeviceOutOfReachError();
       const order = JSON.parse(JSON.stringify(args));
       there.orders.push({ channel, args: order });
+      if (channel === STANDBY_PIECE_ORDER && there.holdNextPiece) {
+        const hold = there.holdNextPiece;
+        there.holdNextPiece = null;
+        hold.reached();
+        await hold.release;
+        if (gone || !there.reach) throw new DeviceOutOfReachError();
+      }
       const answer = await there.keeper.answer(channel as StandbyOrderChannel, order);
       if (channel === STANDBY_APPLY_ORDER && there.holdNextApplyReply) {
         const [{ changes }] = order as [{ changes: StandbyChange[] }];
@@ -1149,5 +1160,138 @@ describe("StandbyStream batch staging, cutoff, deferred uploads, and settlement"
       }
       stream.dispose();
     }
+  });
+
+  it("keys SharedDatabaseBackups by (stream, seq, path) so a held old-stream lease at seq n never serves stale snapshot A at new-stream seq n", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const home = createHome();
+    const makeBigBody = (tag: string) =>
+      `${tag}-`.repeat(Math.ceil((PLACED_COPY_CHUNK_BYTES * 0.65) / (tag.length + 1)));
+    home.agyDb.prepare("UPDATE turns SET body = ? WHERE id = 1").run(makeBigBody("init"));
+
+    const keeperX = createComputer("x");
+    const keeperY = createComputer("y");
+    const { stream, stagingDir, reach, synced } = createStream(home, [keeperX, keeperY], {
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+    });
+    stream.start();
+    stream.name(keeperX.id, true);
+    stream.name(keeperY.id, true);
+    await synced(keeperX.id);
+    await synced(keeperY.id);
+
+    const oldStream = readStandbyState(keeperY.workDir).stream;
+    expect(oldStream).not.toBeNull();
+    // Pause keeperY while keeperX starts uploading snapshot A at old-stream seq n.
+    reach(keeperY.id, false);
+    await vi.waitFor(() => expect(stream.view(keeperY.id)?.state).toBe("away"), {
+      timeout: 2_000,
+      interval: 10,
+    });
+
+    const seqBeforeA = readStandbyState(keeperX.workDir).seq;
+    const targetSeq = seqBeforeA + 1;
+
+    let markXPieceHeld = () => {};
+    const xPieceHeld = new Promise<void>((resolve) => {
+      markXPieceHeld = resolve;
+    });
+    let releaseXPiece = () => {};
+    const xPieceGate = new Promise<void>((resolve) => {
+      releaseXPiece = resolve;
+    });
+    keeperX.holdNextPiece = { reached: markXPieceHeld, release: xPieceGate };
+
+    // Save snapshot A and flush at old-stream seq = targetSeq so keeperX holds a live
+    // SharedDatabaseBackups lease for (oldStream, targetSeq, c1.db) with snapshot A.
+    home.agyDb.prepare("UPDATE turns SET body = ? WHERE id = 1").run(makeBigBody("snap-A"));
+    utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+    await stream.rescan();
+    stream.flush();
+    await xPieceHeld;
+
+    // Trigger restartStream() via real home log-write refusal while keeperX still holds its lease.
+    const logDir = join(stagingDir, "log");
+    chmodSync(logDir, 0o500);
+    try {
+      home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(1, "rotate-stream");
+      stream.flush();
+    } finally {
+      chmodSync(logDir, 0o700);
+    }
+
+    // Bring keeperY back so it completes replacement FULL on the new stream holding snapshot A.
+    reach(keeperY.id, true);
+    await vi.waitFor(
+      () => {
+        const st = readStandbyState(keeperY.workDir);
+        expect(st.stream).not.toBeNull();
+        expect(st.stream).not.toBe(oldStream);
+        expect(stream.view(keeperY.id)?.state).toBe("in-sync");
+      },
+      { timeout: 4_000, interval: 15 },
+    );
+    const newStream = readStandbyState(keeperY.workDir).stream;
+    expect(readCopyTurns(keeperY)[0]?.body.startsWith("snap-A-")).toBe(true);
+
+    // Advance newStream to seq = targetSeq - 1 so saving B lands on the exact same numeric seq n
+    // while keeperX's old-stream lease for (seq n, c1.db) with snapshot A is STILL held.
+    let currentYSeq = readStandbyState(keeperY.workDir).seq;
+    let nextItemId = 2;
+    while (currentYSeq < targetSeq - 1) {
+      home.db
+        .prepare("INSERT INTO items (id, text) VALUES (?, ?)")
+        .run(nextItemId, `pad-${nextItemId}`);
+      nextItemId += 1;
+      stream.flush();
+      const wantSeq = currentYSeq + 1;
+      await vi.waitFor(
+        () => expect(readStandbyState(keeperY.workDir).seq).toBeGreaterThanOrEqual(wantSeq),
+        {
+          timeout: 3_000,
+          interval: 15,
+        },
+      );
+      currentYSeq = readStandbyState(keeperY.workDir).seq;
+    }
+    expect(currentYSeq).toBe(targetSeq - 1);
+
+    // Hold keeperY's APPLY reply at newStream seq = targetSeq so we can observe settlement holding
+    // after dropping keeperX, while keeperX still holds the old-stream lease during Y's backup acquire.
+    let markYApplyHeld = () => {};
+    const yApplyHeld = new Promise<void>((resolve) => {
+      markYApplyHeld = resolve;
+    });
+    let releaseYApply = () => {};
+    const yApplyGate = new Promise<void>((resolve) => {
+      releaseYApply = resolve;
+    });
+    keeperY.holdNextApplyReply = { reached: markYApplyHeld, release: yApplyGate };
+
+    // Save snapshot B and flush at newStream seq = targetSeq.
+    home.agyDb.prepare("UPDATE turns SET body = ? WHERE id = 1").run(makeBigBody("snap-B"));
+    utimesSync(home.agyDbPath, new Date(Date.now() + 10_000), new Date(Date.now() + 10_000));
+    await stream.rescan();
+    let settledDone = false;
+    const waitSettled = stream.settled().then(() => {
+      settledDone = true;
+    });
+    await yApplyHeld;
+
+    // Drop keeperX (releasing its old-stream piece upload) and confirm settled() still holds
+    // until keeperY's APPLY for snapshot B finishes.
+    reach(keeperX.id, false);
+    releaseXPiece();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(settledDone).toBe(false);
+
+    releaseYApply();
+    await waitSettled;
+    expect(settledDone).toBe(true);
+    const finalYState = readStandbyState(keeperY.workDir);
+    expect(finalYState.stream).toBe(newStream);
+    expect(finalYState.seq).toBeGreaterThanOrEqual(targetSeq);
+    expect(readCopyTurns(keeperY)[0]?.body.startsWith("snap-B-")).toBe(true);
   });
 });

@@ -1664,7 +1664,7 @@ Watch touches on a non-pages SQLite database coalesce behind a quiet window (`OT
 10 s) and a ceiling (`OTHER_DB_MAX_WAIT_MS`,
 60 s,
 `DatabaseDebounce`),
-share one backup across concurrent followers (`SharedDatabaseBackups`),
+share one backup per `(stream, seq, path)` across concurrent followers (`SharedDatabaseBackups`),
 stream copies past half a piece as blobs (validated by streaming during restart recovery too),
 distinguish confirmed absence from read/staging/walk refusals (using a strict full-copy walk across both app-record and Claude roots and stating the source directly) so low disk space,
 unreadable directories or locks resolve the whole candidate batch before transferring blobs (bounding live local staging leases across passes and probes via `BATCH_STAGING_MAX_BYTES`,
