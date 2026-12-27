@@ -170,6 +170,156 @@ export class SnapshotRefused extends Error {
   }
 }
 
+/** A file path that the keeper may hold as a regular file was replaced by a live directory: reconcile via fullCopy instead of recursive `gone`. */
+export class DirectoryReplacedFile extends Error {
+  constructor(readonly path: string) {
+    // i18n-exempt: internal standby log message, never shown to users.
+    super(`file replaced by live directory at ${path}`);
+    this.name = "DirectoryReplacedFile";
+  }
+}
+
+export type BatchEntry =
+  | {
+      kind: "pages";
+      seq: number;
+      at: number;
+      path: string;
+      pageSize: number;
+      dbPages: number;
+      bytes: number;
+    }
+  | { kind: "touch"; seq: number; at: number; path: string; bytes: number };
+
+/**
+ * Selects a candidate batch after `ack` and resolves a prefix whose coalesced
+ * touches never skip an earlier touch whose final occurrence sits past a
+ * wire-byte or older-keeper refusal cutoff.
+ */
+export async function resolveBatchPrefix(options: {
+  entries: readonly BatchEntry[];
+  ack: number;
+  initialAt: number;
+  pieceBytes: number;
+  tracksSealed: boolean;
+  readPages: (entry: Extract<BatchEntry, { kind: "pages" }>) => Buffer;
+  sendBlob: (data: Buffer) => Promise<string>;
+  fileChange: (
+    entry: Extract<BatchEntry, { kind: "touch" }>,
+    sentNow: BatchSent,
+  ) => Promise<StandbyChange | null>;
+  onRefused: (error: SnapshotRefused) => void;
+}): Promise<{
+  changes: StandbyChange[];
+  sentNow: BatchSent;
+  last: number;
+  lastAt: number;
+}> {
+  const { entries, ack, initialAt, pieceBytes, tracksSealed } = options;
+  const batch: BatchEntry[] = [];
+  for (let queuedBytes = 0, i = 0; i < entries.length; i += 1) {
+    const entry = entries[i] as BatchEntry;
+    if (entry.seq <= ack) continue;
+    if (queuedBytes >= pieceBytes || batch.length >= STANDBY_FILES_PER_ORDER) break;
+    batch.push(entry);
+    queuedBytes += entry.bytes;
+  }
+  let limit = batch.length;
+  for (;;) {
+    const { firstTouch, lastTouch } = touchBounds(batch, limit);
+    const skipped = new Set<string>();
+    const changes: StandbyChange[] = [];
+    const sentNow = new BatchSent();
+    let last = ack;
+    let lastAt = initialAt;
+    let bytes = 0;
+    let narrowed = false;
+    for (let index = 0; index < limit; index += 1) {
+      const entry = batch[index] as BatchEntry;
+      if (bytes >= pieceBytes) {
+        if (skipped.size > 0) {
+          limit = index;
+          narrowed = true;
+        }
+        break;
+      }
+      if (entry.kind === "pages") {
+        last = entry.seq;
+        lastAt = entry.at;
+        const packed = options.readPages(entry);
+        const base = {
+          kind: "pages" as const,
+          seq: entry.seq,
+          at: entry.at,
+          path: entry.path,
+          pageSize: entry.pageSize,
+          dbPages: entry.dbPages,
+        };
+        if (packed.length <= pieceBytes / 2) {
+          changes.push({ ...base, pages: unpackToWire(packed, entry.pageSize) });
+          bytes += packed.length;
+        } else {
+          changes.push({ ...base, blob: await options.sendBlob(packed) });
+        }
+        continue;
+      }
+      if (lastTouch.get(entry.path) !== entry.seq) {
+        skipped.add(entry.path);
+        last = entry.seq;
+        lastAt = entry.at;
+        continue;
+      }
+      skipped.delete(entry.path);
+      let change: StandbyChange | null;
+      try {
+        change = await options.fileChange(entry, sentNow);
+      } catch (error) {
+        if (error instanceof SnapshotRefused) {
+          options.onRefused(error);
+          if (!tracksSealed) {
+            if (last > ack && firstTouch.get(entry.path) === entry.seq) {
+              if (skipped.size > 0) {
+                limit = index;
+                narrowed = true;
+              }
+              break;
+            }
+            throw error;
+          }
+          last = entry.seq;
+          lastAt = entry.at;
+          sentNow.markRefused(entry.path, error.message);
+          continue;
+        }
+        throw error;
+      }
+      last = entry.seq;
+      lastAt = entry.at;
+      if (change) {
+        changes.push(change);
+        bytes += "data" in change && change.data ? change.data.length : 0;
+      }
+    }
+    if (!narrowed) return { changes, sentNow, last, lastAt };
+  }
+}
+
+/** Computes first and last touch sequence numbers for each path within `entries[0..limit)`. */
+export function touchBounds(
+  entries: readonly { kind: string; seq: number; path: string }[],
+  limit = entries.length,
+): { firstTouch: Map<string, number>; lastTouch: Map<string, number> } {
+  const firstTouch = new Map<string, number>();
+  const lastTouch = new Map<string, number>();
+  for (let i = 0; i < limit; i += 1) {
+    const entry = entries[i];
+    if (entry?.kind !== "touch") continue;
+    if (!firstTouch.has(entry.path)) firstTouch.set(entry.path, entry.seq);
+    lastTouch.set(entry.path, entry.seq);
+  }
+  return { firstTouch, lastTouch };
+}
+
 export function isMissingFile(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return code === "ENOENT" || code === "ENOTDIR";
@@ -275,6 +425,23 @@ export class PathIndex<T> {
     return visited;
   }
 
+  /** Removes only `path` (preserving any descendants under `path/`), returning visited entries. */
+  deleteExact(path: string): number {
+    const existed = this.files.delete(path);
+    if (!existed || this.children.has(path)) return 1;
+    let child = path;
+    for (let slash = child.lastIndexOf("/"); slash > 0; slash = child.lastIndexOf("/")) {
+      const parent = child.slice(0, slash);
+      const set = this.children.get(parent);
+      if (!set) break;
+      set.delete(child);
+      if (set.size > 0 || this.files.has(parent)) break;
+      this.children.delete(parent);
+      child = parent;
+    }
+    return 1;
+  }
+
   /** Collects every stored key at or under `path` into `out`, returning visited entries. */
   collectSubtreeKeys(path: string, out: Set<string>): number {
     let visited = 1;
@@ -310,6 +477,7 @@ export class SentIndex extends PathIndex<Known> {
 type BatchOp =
   | { kind: "set"; path: string; known: Known }
   | { kind: "gone"; path: string }
+  | { kind: "cleared"; path: string }
   | { kind: "refused"; path: string; reason: string };
 
 /**
@@ -339,6 +507,13 @@ export class BatchSent {
     this.step += 1;
     const op: BatchOp = { kind: "gone", path };
     this.latest.set(path, { step: this.step, op });
+    this.order.push(op);
+  }
+
+  /** Clears a stale exact-path refusal (e.g. file replaced by a live directory) without erasing descendants. */
+  markClearedExact(path: string): void {
+    this.step += 1;
+    const op: BatchOp = { kind: "cleared", path };
     this.order.push(op);
   }
 
@@ -378,6 +553,7 @@ export class BatchSent {
     const net = new PathIndex<string>();
     for (const op of this.order) {
       if (op.kind === "refused") net.set(op.path, op.reason);
+      else if (op.kind === "cleared") net.deleteExact(op.path);
       else net.deleteSubtree(op.path);
     }
     for (const path of net.keys()) {
@@ -386,19 +562,40 @@ export class BatchSent {
     }
   }
 
-  /** Whether `existingRefused` will still be non-empty after `applyTo` runs, in O(|batch| + |matched|). */
-  hasRemainingRefused(existingRefused: PathIndex<string>): boolean {
+  /**
+   * Predicts whether `existingRefused` will still be non-empty after `applyTo`
+   * runs, returning both the boolean result and how many candidates were
+   * examined in `existingRefused`, in O(|batch| + |matched|).
+   */
+  predictRemainingRefused(existingRefused: PathIndex<string>): {
+    remaining: boolean;
+    refusedVisited: number;
+  } {
     const net = new PathIndex<string>();
     const cleared = new Set<string>();
+    let refusedVisited = 0;
     for (const op of this.order) {
       if (op.kind === "refused") {
         net.set(op.path, op.reason);
+      } else if (op.kind === "cleared") {
+        net.deleteExact(op.path);
+        if (existingRefused.size > 0) {
+          refusedVisited += 1;
+          if (existingRefused.has(op.path)) cleared.add(op.path);
+        }
       } else {
         net.deleteSubtree(op.path);
-        if (existingRefused.size > 0) existingRefused.collectSubtreeKeys(op.path, cleared);
+        if (existingRefused.size > 0) {
+          refusedVisited += existingRefused.collectSubtreeKeys(op.path, cleared);
+        }
       }
     }
-    return net.size > 0 || cleared.size < existingRefused.size;
+    return { remaining: net.size > 0 || cleared.size < existingRefused.size, refusedVisited };
+  }
+
+  /** Whether `existingRefused` will still be non-empty after `applyTo` runs, in O(|batch| + |matched|). */
+  hasRemainingRefused(existingRefused: PathIndex<string>): boolean {
+    return this.predictRemainingRefused(existingRefused).remaining;
   }
 
   applyTo(
@@ -414,6 +611,8 @@ export class BatchSent {
       } else if (op.kind === "gone") {
         sentVisited += sent.deleteSubtree(op.path);
         if (refused) refusedVisited += refused.deleteSubtree(op.path);
+      } else if (op.kind === "cleared") {
+        if (refused) refusedVisited += refused.deleteExact(op.path);
       } else if (refused) {
         refused.set(op.path, op.reason);
       }

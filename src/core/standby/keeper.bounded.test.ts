@@ -5,11 +5,13 @@ import {
   readFileSync,
   readSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
+  STANDBY_APPLY_ORDER,
   STANDBY_FULL_ORDER,
   STANDBY_HELLO_ORDER,
   STANDBY_LACKS_ORDER,
@@ -390,4 +392,95 @@ it("restart recovery validates whole-file blobs by streaming and refuses corrupt
   expect(readStandbyState(validDir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
   expect(existsSync(join(validAt, "redo.json"))).toBe(false);
   expect(existsSync(join(validAt, "blobs", sha256))).toBe(false);
+});
+
+it("recovers an interrupted unsealed-to-sealed promotion from redo.json without mutating sealed copy before seal commits", async () => {
+  const workDir = scratchDir("infinitary-keeper-unsealed-redo-");
+  const at = join(workDir, STANDBY_DIR);
+  const keeper = new StandbyKeeper({
+    workDir,
+    log: (line) => {
+      throw new Error(line);
+    },
+  });
+  await untilWhole(
+    keeper,
+    {
+      "crewmates/t1/keep.txt": "sealed-keep",
+      "crewmates/t2/child.txt": "sealed-child",
+    },
+    1,
+  );
+  // Unsealed partial apply removes t2 and appends to keep.txt in staging without mutating `copy/`.
+  const partial = (await keeper.answer(
+    STANDBY_APPLY_ORDER,
+    [
+      {
+        stream: STREAM,
+        from: 1,
+        through: 2,
+        at: 2,
+        sealed: false,
+        changes: [
+          { kind: "gone", seq: 2, at: 2, path: "crewmates/t2" },
+          {
+            kind: "append",
+            seq: 2,
+            at: 2,
+            path: "crewmates/t1/keep.txt",
+            offset: "sealed-keep".length,
+            data: Buffer.from("-more").toString("base64"),
+          },
+        ].map((c, idx) => ({ ...c, seq: idx === 0 ? 2 : 3 })),
+      },
+    ].map((o) => ({ ...o, through: 3 })),
+  )) as { ok: boolean; seq: number };
+  expect(partial).toEqual({ ok: true, stream: STREAM, seq: 3 });
+  expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 1, at: 1 });
+  expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+    "sealed-child",
+  );
+  expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+    "sealed-keep",
+  );
+
+  // Simulate a crash mid-promotion: write sealing redo.json after partial promotion deleted copy/t2,
+  // before sealed state.json committed, then restart StandbyKeeper.
+  const sealPayload = Buffer.from("recreated-child");
+  const sealOrder = {
+    stream: STREAM,
+    from: 3,
+    through: 4,
+    at: 4,
+    changes: [
+      {
+        kind: "file" as const,
+        seq: 4,
+        at: 4,
+        path: "crewmates/t2/child.txt",
+        sha256: sha256Of(sealPayload),
+        size: sealPayload.length,
+        data: sealPayload.toString("base64"),
+      },
+    ],
+  };
+  writeFileSync(join(at, "redo.json"), JSON.stringify(sealOrder));
+  rmSync(join(at, STANDBY_COPY, "crewmates", "t2"), { recursive: true, force: true });
+
+  new StandbyKeeper({
+    workDir,
+    log: (line) => {
+      throw new Error(line);
+    },
+  });
+  expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 4, at: 4 });
+  expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+    "sealed-keep-more",
+  );
+  expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+    "recreated-child",
+  );
+  expect(existsSync(join(at, "unsealed"))).toBe(false);
+  expect(existsSync(join(at, "unsealed-gone.json"))).toBe(false);
+  expect(existsSync(join(at, "redo.json"))).toBe(false);
 });

@@ -54,11 +54,13 @@ import type { LogFolding } from "../storage/sqliteThread";
 import { type CopyFile, CopySender, CopyStopped } from "./copyPacks";
 import {
   type BackedUpDb,
-  BatchSent,
+  type BatchEntry,
+  type BatchSent,
   backupDatabaseTo,
   buildDatabaseChange,
   buildPlainFileChange,
   DatabaseDebounce,
+  DirectoryReplacedFile,
   FULL_PART_BYTES,
   fullParts,
   isConfirmedAbsent,
@@ -68,12 +70,12 @@ import {
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
   PathIndex,
+  resolveBatchPrefix,
   SentIndex,
   SharedDatabaseBackups,
   SnapshotRefused,
   sendBlobPieces,
   sendFileBlobPieces,
-  unpackToWire,
 } from "./databaseChanges";
 import { packPages } from "./keeper";
 import { Endings, type Known, knownFile } from "./known";
@@ -150,19 +152,7 @@ export const STANDBY_TIMES_FILE = "devices/standby-times.json";
 const timesSchema = z.record(z.string().min(1).max(64), z.number().int().nonnegative());
 
 /** One change of the stream as the home keeps it until every copy has it. */
-type Entry =
-  | {
-      kind: "pages";
-      seq: number;
-      at: number;
-      path: string;
-      pageSize: number;
-      dbPages: number;
-      /** The kept file of its packed pages, and their bytes. */
-      bytes: number;
-    }
-  /** A file of the record changed, appeared or went: its content is read when it is sent. */
-  | { kind: "touch"; seq: number; at: number; path: string; bytes: number };
+type Entry = BatchEntry;
 
 type Follower = {
   deviceId: string;
@@ -178,6 +168,8 @@ type Follower = {
   copyAt: number | null;
   /** What it holds of each plain file, indexed by parent dir for bounded invalidation on delete. */
   sent: SentIndex;
+  /** True after a lost answer clears `sent` until the next `fullCopy` re-establishes known files. */
+  sentUncertain: boolean;
   /** Paths whose latest snapshot failed locally, indexed by parent dir for bounded bulk deletes. */
   refused: PathIndex<string>;
   /** Earliest timestamp to retry paths in `refused`. */
@@ -1133,6 +1125,7 @@ export class StandbyStream {
       phase: "hello",
       copyAt,
       sent: new SentIndex(),
+      sentUncertain: false,
       refused: new PathIndex(),
       refuseRetryAt: 0,
       retryMs: ASK_AGAIN_MS,
@@ -1238,6 +1231,7 @@ export class StandbyStream {
           // An order whose answer was lost may or may not have been applied:
           // until the copy says, each changed file crosses whole, never as an append or not at all.
           follower.sent.clear();
+          follower.sentUncertain = true;
           if (error instanceof DeviceOutOfReachError) this.setPhase(follower, "away");
           else {
             this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
@@ -1336,89 +1330,37 @@ export class StandbyStream {
         continue;
       }
       this.setPhase(follower, "sending");
-      await this.sendBatch(follower, ack);
+      try {
+        await this.sendBatch(follower, ack);
+      } catch (error) {
+        if (error instanceof DirectoryReplacedFile) {
+          follower.ack = null;
+          await this.fullCopy(follower);
+          continue;
+        }
+        throw error;
+      }
       this.trim();
       this.emit();
     }
   }
 
   private async sendBatch(follower: Follower, ack: number): Promise<void> {
-    const changes: StandbyChange[] = [];
-    let bytes = 0;
-    // The batch is chosen once: a file touched again later in it is read
-    // once, at its last touch, and nothing past the batch is passed over.
-    const batch: Entry[] = [];
-    const firstTouch = new Map<string, number>();
-    const lastTouch = new Map<string, number>();
-    for (const entry of this.entries) {
-      if (entry.seq <= ack) continue;
-      if (bytes >= PIECE || batch.length >= STANDBY_FILES_PER_ORDER) break;
-      batch.push(entry);
-      if (entry.kind === "touch") {
-        if (!firstTouch.has(entry.path)) firstTouch.set(entry.path, entry.seq);
-        lastTouch.set(entry.path, entry.seq);
-      }
-      bytes += entry.bytes;
-    }
-    bytes = 0;
-    const sentNow = new BatchSent();
     const tracksSealed = this.host.speaksSealedProgress?.(follower.deviceId) ?? false;
-    let last = ack;
-    let lastAt = follower.ackAt ?? this.now();
-    for (const entry of batch) {
-      if (bytes >= PIECE) break;
-      if (entry.kind === "pages") {
-        last = entry.seq;
-        lastAt = entry.at;
-        const packed = readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`));
-        const base = {
-          kind: "pages" as const,
-          seq: entry.seq,
-          at: entry.at,
-          path: entry.path,
-          pageSize: entry.pageSize,
-          dbPages: entry.dbPages,
-        };
-        if (packed.length <= PIECE / 2) {
-          changes.push({ ...base, pages: unpackToWire(packed, entry.pageSize) });
-          bytes += packed.length;
-        } else {
-          const sha256 = await this.sendBlob(follower, packed);
-          changes.push({ ...base, blob: sha256 });
-        }
-        continue;
-      }
-      if (lastTouch.get(entry.path) !== entry.seq) {
-        last = entry.seq;
-        lastAt = entry.at;
-        continue;
-      }
-      let change: StandbyChange | null;
-      try {
-        change = await this.fileChange(follower, entry, sentNow);
-      } catch (error) {
-        if (error instanceof SnapshotRefused) {
-          // i18n-exempt: internal standby log line.
-          this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
-          if (!tracksSealed) {
-            // An older keeper cannot separate transport from sealed failover seq: never cross a refusal.
-            if (last > ack && firstTouch.get(entry.path) === entry.seq) break;
-            throw error;
-          }
-          last = entry.seq;
-          lastAt = entry.at;
-          sentNow.markRefused(entry.path, error.message);
-          continue;
-        }
-        throw error;
-      }
-      last = entry.seq;
-      lastAt = entry.at;
-      if (change) {
-        changes.push(change);
-        bytes += "data" in change && change.data ? change.data.length : 0;
-      }
-    }
+    const { changes, sentNow, last, lastAt } = await resolveBatchPrefix({
+      entries: this.entries,
+      ack,
+      initialAt: follower.ackAt ?? this.now(),
+      pieceBytes: PIECE,
+      tracksSealed,
+      readPages: (entry) => readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`)),
+      sendBlob: (packed) => this.sendBlob(follower, packed),
+      fileChange: (entry, batchSent) => this.fileChange(follower, entry, batchSent),
+      onRefused: (error) => {
+        // i18n-exempt: internal standby log line.
+        this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
+      },
+    });
     const unsealed = tracksSealed && sentNow.hasRemainingRefused(follower.refused);
     if (sentNow.hasRefusals) {
       sentNow.recordRefusals(follower.refused);
@@ -1459,22 +1401,33 @@ export class StandbyStream {
   ): Promise<StandbyChange | null> {
     const base = { seq: entry.seq, at: entry.at, path: entry.path };
     const abs = this.abs(entry.path);
+    const before = sentNow.known(follower.sent, entry.path);
     let size: number;
     try {
       const facts = await lstat(abs);
+      if (facts.isDirectory()) {
+        // Never emit recursive `gone` for a live directory: that erases already-replicated children.
+        // If the keeper may still hold a regular file here, reconcile cleanly via `fullCopy`;
+        // otherwise clear only this exact stale file refusal and keep any children intact.
+        if (before !== undefined || follower.sentUncertain) {
+          throw new DirectoryReplacedFile(entry.path);
+        }
+        sentNow.markClearedExact(entry.path);
+        return null;
+      }
       if (!facts.isFile()) {
         sentNow.markGone(entry.path);
         return { kind: "gone", ...base };
       }
       size = facts.size;
     } catch (error) {
+      if (error instanceof DirectoryReplacedFile) throw error;
       if (isMissingFile(error)) {
         sentNow.markGone(entry.path);
         return { kind: "gone", ...base };
       }
       throw new SnapshotRefused(entry.path, error instanceof Error ? error.message : String(error));
     }
-    const before = sentNow.known(follower.sent, entry.path);
     if (looksLikeDatabase(abs)) {
       const dbResult = await buildDatabaseChange({
         backups: this.dbBackups,
@@ -1736,6 +1689,7 @@ export class StandbyStream {
       follower.ackAt = at;
       follower.sealedSeq = seq;
       follower.sent = SentIndex.fromMap(sent);
+      follower.sentUncertain = false;
       follower.refused.clear();
       follower.refuseRetryAt = 0;
       follower.copyAt = at;
