@@ -727,6 +727,9 @@ export class CrewSessions {
     task.session?.dispose();
     this.core.tasks.delete(task.id);
     this.core.cards.deleteRowsForTask(task.id);
+    // Record a targeted hold before dropping the task row so a quit before
+    // `removePurgedFolders` completes still cleans up `crewmates/<taskId>/` on boot.
+    this.core.options.purgedFolders?.hold([task.id]);
     if (this.core.options.tasks.get(task.id)) {
       this.core.options.tasks.archive.discardFailedSpawn(task.id);
     }
