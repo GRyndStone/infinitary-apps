@@ -204,12 +204,21 @@ export class WorktreePool {
       const key = repoKey(common);
       const now = Date.now();
       for (const slot of this.idleSlots(key)) {
+        const boundary = await validateWithinPoolRoot(
+          this.poolDir,
+          slot.dir,
+          this.options.scanIo ?? defaultScanIo,
+        );
+        if (boundary.kind !== "ok") {
+          console.warn(`[worktree-pool] skipped ${slot.dir} during acquire: ${boundary.kind}`);
+          continue;
+        }
         if (now - slot.parkedAt > this.maxIdleAgeMs) {
-          await this.retireOrStrip(slot.dir);
+          await this.retire(slot.dir);
           continue;
         }
         if (!(await isPristineSlot(slot.dir, common))) {
-          await this.retireOrStrip(slot.dir);
+          await this.retire(slot.dir);
           continue;
         }
         try {
@@ -221,7 +230,10 @@ export class WorktreePool {
           return true;
         } catch (caught) {
           console.warn(`[worktree-pool] could not take ${slot.dir}:`, caught);
-          if (existsSync(slot.dir)) await this.retire(slot.dir);
+          if (existsSync(slot.dir)) {
+            await git(slot.dir, ["update-ref", "-d", HANDOVER_REF]).catch(() => {});
+            await this.retire(slot.dir);
+          }
         }
       }
       return false;
@@ -261,34 +273,46 @@ export class WorktreePool {
    * slot of its own is retired. Never throws.
    */
   async sweep(): Promise<void> {
-    let keys: string[];
-    try {
-      keys = readdirSync(this.poolDir);
-    } catch {
-      return;
-    }
-    for (const key of keys) {
-      let entries: string[];
+    await this.serial(async () => {
+      let keys: string[];
       try {
-        entries = readdirSync(join(this.poolDir, key));
+        keys = readdirSync(this.poolDir);
       } catch {
-        // A stray file where a repository's directory belongs.
-        await this.serial(() => this.retire(join(this.poolDir, key)));
-        continue;
+        return;
       }
-      for (const entry of entries) {
-        const dir = join(this.poolDir, key, entry);
-        if (entry.startsWith(RETURNING_PREFIX)) this.inBackground(this.finishReturn(dir));
-        else if (parkedAt(entry) === null) await this.serial(() => this.retire(dir));
+      const io = this.options.scanIo ?? defaultScanIo;
+      for (const key of keys) {
+        const keyDir = join(this.poolDir, key);
+        const boundary = await validateWithinPoolRoot(this.poolDir, keyDir, io);
+        if (boundary.kind === "device-boundary" || boundary.kind === "unreadable") {
+          console.warn(`[worktree-pool] skipped ${keyDir} during sweep: ${boundary.kind}`);
+          continue;
+        }
+        let entries: string[];
+        try {
+          entries = readdirSync(keyDir);
+        } catch {
+          // A stray file where a repository's directory belongs.
+          await this.retire(keyDir);
+          continue;
+        }
+        for (const entry of entries) {
+          const dir = join(keyDir, entry);
+          if (entry.startsWith(RETURNING_PREFIX)) this.inBackground(this.finishReturn(dir));
+          else if (parkedAt(entry) === null) await this.retire(dir);
+        }
       }
-    }
-    await this.serial(() => this.enforceBudget());
+      await this.enforceBudget();
+    });
   }
 
-  /** Resolves once every background return started so far has finished. */
+  /** Resolves once every queued pool change and background return started so far has finished. */
   async settled(): Promise<void> {
-    while (this.returns.size > 0) await Promise.all([...this.returns]);
-    await this.serial(async () => {});
+    for (;;) {
+      await this.serial(async () => {});
+      if (this.returns.size === 0) return;
+      await Promise.all([...this.returns]);
+    }
   }
 
   /** The idle slots of every repository, for tests and the budget. */
@@ -331,7 +355,7 @@ export class WorktreePool {
   private async enforceBudget(): Promise<void> {
     const measure =
       this.options.measureSlotBytes ??
-      ((dir: string) => measureDirectoryBytes(dir, this.options.scanIo));
+      ((dir: string) => measureDirectoryBytes(dir, this.options.scanIo, this.poolDir));
     const plan = await planIdleBudget(
       this.allIdleSlots(),
       {
@@ -346,30 +370,28 @@ export class WorktreePool {
     for (const { slot, reason } of plan.refused) {
       console.warn(`[worktree-pool] skipped ${slot.dir} during budget scan: ${reason}`);
     }
-    for (const slot of plan.retire) await this.retireOrStrip(slot.dir);
+    for (const slot of plan.retire) await this.retire(slot.dir);
   }
 
   /**
-   * Retires a parked slot only when every commit its `HEAD` and `refs/worktree/*`
-   * hold is reachable from common repository refs and no custom worktree-local
-   * ref sits there; otherwise preserves the checkout and its refs and strips
-   * only regenerable git-ignored `node_modules` directories.
-   */
-  private async retireOrStrip(dir: string): Promise<void> {
-    if (await slotHasUnreachableHistory(dir)) {
-      await stripSlotDependencyTrees(dir, this.discard, this.options.scanIo);
-      return;
-    }
-    await this.retire(dir);
-  }
-
-  /**
-   * A slot leaves the pool for good: verifies no mount/device boundary or
-   * unreadable subtree sits inside before moving it out via `discard` and
-   * pruning git's worktree metadata. Never throws.
+   * Sole disposal owner for any pool entry: validates every segment below
+   * `this.poolDir` against symlinks and device boundaries, preserves slots
+   * holding unreachable commits or custom worktree-local refs (stripping only
+   * regenerable `node_modules`), verifies no nested boundary/unreadable subtree
+   * sits inside before calling `discard`, and prunes git metadata. Never throws.
    */
   private async retire(dir: string): Promise<void> {
-    const refusal = await slotRemovalRefusal(dir, this.options.scanIo);
+    const io = this.options.scanIo ?? defaultScanIo;
+    const ancestor = await validateWithinPoolRoot(this.poolDir, dir, io);
+    if (ancestor.kind === "device-boundary" || ancestor.kind === "unreadable") {
+      console.warn(`[worktree-pool] refused to retire ${dir}: ${ancestor.kind}`);
+      return;
+    }
+    if (ancestor.kind === "ok" && (await slotHasUnreachableHistory(dir))) {
+      await stripSlotDependencyTrees(dir, this.discard, io, this.poolDir);
+      return;
+    }
+    const refusal = await slotRemovalRefusal(dir, io, undefined, this.poolDir);
     if (refusal) {
       console.warn(`[worktree-pool] refused to retire ${dir}: ${refusal}`);
       return;
@@ -615,16 +637,31 @@ export async function slotHasUnreachableHistory(dir: string): Promise<boolean> {
  * Removes only regenerable git-ignored `node_modules` directories inside a
  * parked worktree through `discard`, leaving the checkout, `HEAD`, reflogs,
  * worktree-local refs and git registration untouched. Never follows symlinks
- * and refuses any tree containing a device boundary or unreadable subtree.
+ * and validates every segment below `poolDir` (when given) plus every
+ * descendant subtree against device boundaries and readability.
  */
 export async function stripSlotDependencyTrees(
   dir: string,
   discard: (path: string) => Promise<void>,
   io: DirectoryScanIo = defaultScanIo,
+  poolDir?: string,
 ): Promise<string[]> {
   const root = resolve(dir);
-  const rootStat = await io.lstat(root, { bigint: true }).catch(() => undefined);
-  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+  let rootDev: bigint;
+  if (poolDir !== undefined) {
+    const boundary = await validateWithinPoolRoot(poolDir, root, io);
+    if (boundary.kind !== "ok" || !boundary.targetStat.isDirectory()) {
+      if (boundary.kind === "device-boundary" || boundary.kind === "unreadable") {
+        console.warn(`[worktree-pool] refused to strip ${root}: ${boundary.kind}`);
+      }
+      return [];
+    }
+    rootDev = boundary.poolDev;
+  } else {
+    const rootStat = await io.lstat(root, { bigint: true }).catch(() => undefined);
+    if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+    rootDev = rootStat.dev;
+  }
   let status: string;
   try {
     status = await git(dir, ["status", "--porcelain=v2", "--ignored", "--untracked-files=normal"]);
@@ -638,7 +675,7 @@ export async function stripSlotDependencyTrees(
     const target = resolve(root, rel);
     const within = relative(root, target);
     if (!within || within.startsWith(`..${sep}`) || within === ".." || isAbsolute(within)) continue;
-    const refusal = await slotRemovalRefusal(target, io, rootStat.dev);
+    const refusal = await slotRemovalRefusal(target, io, rootDev, poolDir ?? root);
     if (refusal) {
       console.warn(`[worktree-pool] refused to strip ${target}: ${refusal}`);
       continue;
@@ -707,33 +744,98 @@ function isMissingFsError(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
+type PoolBoundaryResult =
+  | { kind: "ok"; poolDev: bigint; targetStat: Awaited<ReturnType<DirectoryScanIo["lstat"]>> }
+  | { kind: "missing"; poolDev?: bigint }
+  | { kind: "device-boundary" }
+  | { kind: "unreadable" };
+
 /**
- * Checks whether recursively deleting `dir` would cross a filesystem/device
- * boundary or an unreadable/unverified subtree. A missing directory returns
- * `null` so stale git worktree metadata can still be pruned.
+ * Validates every path segment strictly below `poolDir` down to `target`:
+ * refuses any symlinked or mounted ancestor/target so neither budget scans nor
+ * recursive disposals/strips can escape the trusted pool filesystem.
+ */
+export async function validateWithinPoolRoot(
+  poolDir: string,
+  target: string,
+  io: DirectoryScanIo = defaultScanIo,
+): Promise<PoolBoundaryResult> {
+  const trustedRoot = resolve(poolDir);
+  const resolvedTarget = resolve(target);
+  const rel = relative(trustedRoot, resolvedTarget);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    return { kind: "unreadable" };
+  }
+  let poolStat: Awaited<ReturnType<DirectoryScanIo["lstat"]>>;
+  try {
+    poolStat = await io.lstat(trustedRoot, { bigint: true });
+  } catch (error) {
+    return isMissingFsError(error) ? { kind: "missing" } : { kind: "unreadable" };
+  }
+  if (poolStat.isSymbolicLink() || !poolStat.isDirectory()) return { kind: "unreadable" };
+  const poolDev = poolStat.dev;
+  const segments = rel.split(sep).filter(Boolean);
+  let current = trustedRoot;
+  let lastStat: Awaited<ReturnType<DirectoryScanIo["lstat"]>> = poolStat;
+  for (let i = 0; i < segments.length; i += 1) {
+    current = join(current, segments[i] as string);
+    let stat: Awaited<ReturnType<DirectoryScanIo["lstat"]>>;
+    try {
+      stat = await io.lstat(current, { bigint: true });
+    } catch (error) {
+      return isMissingFsError(error) ? { kind: "missing", poolDev } : { kind: "unreadable" };
+    }
+    if (stat.isSymbolicLink()) return { kind: "unreadable" };
+    if (stat.dev !== poolDev) return { kind: "device-boundary" };
+    if (i < segments.length - 1 && !stat.isDirectory()) return { kind: "unreadable" };
+    lastStat = stat;
+  }
+  return { kind: "ok", poolDev, targetStat: lastStat };
+}
+
+/**
+ * Checks whether recursively deleting `dir` would cross a symlinked ancestor,
+ * a filesystem/device boundary, or an unreadable/unverified subtree. A missing
+ * path under a valid pool root returns `null` so stale git worktree metadata
+ * can still be pruned.
  */
 export async function slotRemovalRefusal(
   dir: string,
   io: DirectoryScanIo = defaultScanIo,
   expectedDev?: bigint,
+  poolDir?: string,
 ): Promise<"device-boundary" | "unreadable" | null> {
   let rootStat: Awaited<ReturnType<DirectoryScanIo["lstat"]>>;
-  try {
-    rootStat = await io.lstat(dir, { bigint: true });
-  } catch (error) {
-    return isMissingFsError(error) ? null : "unreadable";
+  let rootDev: bigint;
+  if (poolDir !== undefined) {
+    const boundary = await validateWithinPoolRoot(poolDir, dir, io);
+    if (boundary.kind === "missing") return null;
+    if (boundary.kind === "device-boundary" || boundary.kind === "unreadable") {
+      return boundary.kind;
+    }
+    if (expectedDev !== undefined && boundary.poolDev !== expectedDev) return "device-boundary";
+    rootStat = boundary.targetStat;
+    rootDev = boundary.poolDev;
+    if (!rootStat.isDirectory()) return null;
+  } else {
+    try {
+      rootStat = await io.lstat(dir, { bigint: true });
+    } catch (error) {
+      return isMissingFsError(error) ? null : "unreadable";
+    }
+    if (rootStat.isSymbolicLink()) return "unreadable";
+    if (!rootStat.isDirectory()) return null;
+    let parentDev = expectedDev;
+    if (parentDev === undefined) {
+      const parentStat = await io
+        .lstat(dirname(resolve(dir)), { bigint: true })
+        .catch(() => undefined);
+      if (!parentStat?.isDirectory()) return "unreadable";
+      parentDev = parentStat.dev;
+    }
+    if (rootStat.dev !== parentDev) return "device-boundary";
+    rootDev = rootStat.dev;
   }
-  if (rootStat.isSymbolicLink()) return "unreadable";
-  if (!rootStat.isDirectory()) return null;
-  let parentDev = expectedDev;
-  if (parentDev === undefined) {
-    const parentStat = await io
-      .lstat(dirname(resolve(dir)), { bigint: true })
-      .catch(() => undefined);
-    if (!parentStat || !parentStat.isDirectory()) return "unreadable";
-    parentDev = parentStat.dev;
-  }
-  if (rootStat.dev !== parentDev) return "device-boundary";
   const stack: string[] = [dir];
   while (stack.length > 0) {
     const current = stack.pop();
@@ -745,7 +847,7 @@ export async function slotRemovalRefusal(
       const stat = await io.lstat(child, { bigint: true }).catch(() => undefined);
       if (!stat) return "unreadable";
       if (stat.isSymbolicLink()) continue;
-      if (stat.dev !== rootStat.dev) return "device-boundary";
+      if (stat.dev !== rootDev) return "device-boundary";
       if (stat.isDirectory()) stack.push(child);
     }
   }
@@ -755,29 +857,41 @@ export async function slotRemovalRefusal(
 /**
  * Real disk bytes under `root`, read through `plainFs` so `.asar` archives in
  * `node_modules/electron` are counted as files rather than traversed as virtual
- * folders. Never follows symlinks, stays on `root`'s filesystem device, counts
- * each hardlinked inode under `root` once, and distinguishes missing paths,
- * device boundaries, and unreadable subtrees from measured bytes.
+ * folders. Never follows symlinks, validates every segment below `poolDir`
+ * (when given), stays on one filesystem device, counts each hardlinked inode
+ * under `root` once, and distinguishes missing paths, device boundaries, and
+ * unreadable subtrees from measured bytes.
  */
 export async function measureDirectoryBytes(
   root: string,
   io: DirectoryScanIo = defaultScanIo,
+  poolDir?: string,
 ): Promise<DirectorySizeResult> {
   let rootStat: Awaited<ReturnType<DirectoryScanIo["lstat"]>>;
-  try {
-    rootStat = await io.lstat(root, { bigint: true });
-  } catch (error) {
-    return isMissingFsError(error) ? { kind: "missing" } : { kind: "unreadable" };
+  let rootDev: bigint;
+  if (poolDir !== undefined) {
+    const boundary = await validateWithinPoolRoot(poolDir, root, io);
+    if (boundary.kind !== "ok") return { kind: boundary.kind };
+    rootStat = boundary.targetStat;
+    rootDev = boundary.poolDev;
+    if (rootStat.isFile()) return { kind: "ok", bytes: fileDiskBytes(rootStat) };
+    if (!rootStat.isDirectory()) return { kind: "unreadable" };
+  } else {
+    try {
+      rootStat = await io.lstat(root, { bigint: true });
+    } catch (error) {
+      return isMissingFsError(error) ? { kind: "missing" } : { kind: "unreadable" };
+    }
+    if (rootStat.isSymbolicLink()) return { kind: "unreadable" };
+    if (rootStat.isFile()) return { kind: "ok", bytes: fileDiskBytes(rootStat) };
+    if (!rootStat.isDirectory()) return { kind: "unreadable" };
+    const parentStat = await io
+      .lstat(dirname(resolve(root)), { bigint: true })
+      .catch(() => undefined);
+    if (!parentStat?.isDirectory()) return { kind: "unreadable" };
+    if (rootStat.dev !== parentStat.dev) return { kind: "device-boundary" };
+    rootDev = rootStat.dev;
   }
-  if (rootStat.isSymbolicLink()) return { kind: "unreadable" };
-  if (rootStat.isFile()) return { kind: "ok", bytes: fileDiskBytes(rootStat) };
-  if (!rootStat.isDirectory()) return { kind: "unreadable" };
-  const parentStat = await io
-    .lstat(dirname(resolve(root)), { bigint: true })
-    .catch(() => undefined);
-  if (!parentStat || !parentStat.isDirectory()) return { kind: "unreadable" };
-  if (rootStat.dev !== parentStat.dev) return { kind: "device-boundary" };
-  const rootDev = rootStat.dev;
   const seenInodes = new Set<string>();
   let total = 0;
   const stack: string[] = [root];
