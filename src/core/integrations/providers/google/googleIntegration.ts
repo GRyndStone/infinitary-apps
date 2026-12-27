@@ -208,6 +208,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
   const stagedCleanup = new GoogleStagedCleanupStore(options.root);
   /** Undefined until disk is checked once; false skips I/O when no rejected staged ref is pending. */
   let hasStagedCleanup: boolean | undefined;
+  let stagedCleanupVersion = 0;
   let drainingStaged: Promise<void> | undefined;
   const deleteRecovery = (token: string) => {
     const entry = recoveries.get(token);
@@ -322,21 +323,27 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
   const drainStagedSecrets = (): Promise<void> => {
     if (hasStagedCleanup === false) return Promise.resolve();
     drainingStaged ??= (async () => {
+      const version = stagedCleanupVersion;
       const pending = await stagedCleanup.read();
       if (pending.length === 0) {
-        hasStagedCleanup = false;
+        if (stagedCleanupVersion === version) hasStagedCleanup = false;
         return;
       }
       hasStagedCleanup = true;
       for (const ref of pending) {
-        if (all().some((account) => account.clients.read()?.secret === ref)) {
+        if (
+          all().some(
+            (account) => account.clients.read()?.secret === ref || account.record()?.key === ref,
+          )
+        ) {
           await stagedCleanup.remove(ref);
           continue;
         }
         const forgotten = await options.keys.forgetHidden(ref).catch(() => false);
         if (forgotten) await stagedCleanup.remove(ref);
       }
-      hasStagedCleanup = (await stagedCleanup.read()).length > 0;
+      const remaining = await stagedCleanup.read();
+      hasStagedCleanup = remaining.length > 0 || stagedCleanupVersion !== version;
     })().finally(() => {
       drainingStaged = undefined;
     });
@@ -400,12 +407,15 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     recoveryFor,
     clearRecovery,
     discardStagedSecret: async (ref) => {
+      stagedCleanupVersion += 1;
       hasStagedCleanup = true;
       await stagedCleanup.add(ref);
       const forgotten = await options.keys.forgetHidden(ref).catch(() => false);
       if (forgotten) {
+        const version = stagedCleanupVersion;
         await stagedCleanup.remove(ref);
-        hasStagedCleanup = (await stagedCleanup.read()).length > 0;
+        const remaining = await stagedCleanup.read();
+        if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
       }
     },
   };
