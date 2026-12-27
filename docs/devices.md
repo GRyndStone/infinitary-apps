@@ -1658,14 +1658,16 @@ finds it changed:
 a file that only grew sends what it added,
 any other its whole content,
 and another database its own consistent copy,
-taken page by page through a pinned SQLite backup (`backupDatabaseTo`,
+taken page by page through a fail-fast pinned SQLite backup (`backupDatabaseTo`,
 `src/core/standby/databaseChanges.ts`).
 Watch touches on a non-pages SQLite database coalesce behind a quiet window (`OTHER_DB_DEBOUNCE_MS`,
 10 s) and a ceiling (`OTHER_DB_MAX_WAIT_MS`,
 60 s,
 `DatabaseDebounce`),
 share one backup across concurrent followers (`SharedDatabaseBackups`),
-stream copies past half a piece as blobs,
+stream copies past half a piece as blobs (validated by streaming during restart recovery too),
+distinguish confirmed absence from read/staging refusals so low disk space or locks retry instead of emitting `gone`,
+invalidate descendant hashes when a parent directory is removed,
 and send no file change when the backed-up SHA-256 matches what the follower already holds;
 `flush()` and `settled()` drain pending touches at once.
 What the home keeps of each file a copy holds is its size and SHA-256 alone, so a record of a million files costs the home a few hundred bytes a file, never its last bytes.

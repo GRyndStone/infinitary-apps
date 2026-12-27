@@ -11,7 +11,7 @@ import {
   watch,
   writeFileSync,
 } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { lstat, open, readFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import {
   STANDBY_APPLY_ORDER,
@@ -55,11 +55,18 @@ import { privateCopyApart } from "../storage/privateCopyApart";
 import type { LogFolding } from "../storage/sqliteThread";
 import { type CopyFile, CopySender, CopyStopped } from "./copyPacks";
 import {
+  applySentUpdates,
+  type BackedUpDb,
   backupDatabaseTo,
   DatabaseDebounce,
+  isConfirmedAbsent,
+  isMissingFile,
+  knownInBatch,
+  looksLikeDatabase,
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
   SharedDatabaseBackups,
+  SnapshotRefused,
 } from "./databaseChanges";
 import { packPages } from "./keeper";
 import { Endings, type Known, knownFile } from "./known";
@@ -119,6 +126,8 @@ export type StandbyStreamHost = {
   dbDebounceMs?: number;
   /** Ceiling between backups while a non-pages database is written continuously. */
   dbMaxWaitMs?: number;
+  /** Snapshots a non-pages SQLite database into a staging file; defaults to `backupDatabaseTo`. */
+  backupDatabase?: (abs: string, dest: string) => Promise<BackedUpDb>;
 };
 
 /**
@@ -292,7 +301,10 @@ export class StandbyStream {
         this.schedule();
       },
     });
-    this.dbBackups = new SharedDatabaseBackups(() => join(this.host.stagingDir, "db"));
+    this.dbBackups = new SharedDatabaseBackups(
+      () => join(this.host.stagingDir, "db"),
+      host.backupDatabase ?? backupDatabaseTo,
+    );
   }
 
   private now(): number {
@@ -1193,16 +1205,24 @@ export class StandbyStream {
         await this.serve(follower);
       } catch (error) {
         if (follower.stopped || this.disposed) return;
-        follower.ack = null;
-        this.told.delete(follower.deviceId);
-        this.checkSettled();
-        // An order whose answer was lost may or may not have been applied:
-        // until the copy says, each changed file crosses whole, never as an append or not at all.
-        follower.sent.clear();
-        if (error instanceof DeviceOutOfReachError) this.setPhase(follower, "away");
-        else {
+        if (error instanceof SnapshotRefused) {
+          // No apply order was sent, so the follower's ack and sent hashes stay
+          // intact and `settled()` keeps waiting until a retry succeeds.
+          // i18n-exempt: internal standby log line.
           this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
-          this.setPhase(follower, "hello");
+          this.setPhase(follower, follower.ack === null ? "hello" : "sending");
+        } else {
+          follower.ack = null;
+          this.told.delete(follower.deviceId);
+          this.checkSettled();
+          // An order whose answer was lost may or may not have been applied:
+          // until the copy says, each changed file crosses whole, never as an append or not at all.
+          follower.sent.clear();
+          if (error instanceof DeviceOutOfReachError) this.setPhase(follower, "away");
+          else {
+            this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
+            this.setPhase(follower, "hello");
+          }
         }
         // The whole wait, though the home saves meanwhile: only a stop or a change of reach ends it.
         const until = Date.now() + follower.retryMs;
@@ -1323,10 +1343,7 @@ export class StandbyStream {
     }
     follower.ack = answer.seq;
     follower.ackAt = lastAt;
-    for (const [path, sent] of sentNow) {
-      if (sent) follower.sent.set(path, sent);
-      else follower.sent.delete(path);
-    }
+    applySentUpdates(follower.sent, sentNow);
   }
 
   /** What a touched file is now, as a change: gone, added to, or whole. */
@@ -1339,24 +1356,27 @@ export class StandbyStream {
     const abs = this.abs(entry.path);
     let size: number;
     try {
-      const facts = lstatSync(abs);
-      if (!facts.isFile()) throw new Error("not a file");
+      const facts = await lstat(abs);
+      if (!facts.isFile()) {
+        sentNow.set(entry.path, null);
+        return { kind: "gone", ...base };
+      }
       size = facts.size;
-    } catch {
-      sentNow.set(entry.path, null);
-      return { kind: "gone", ...base };
+    } catch (error) {
+      if (isMissingFile(error)) {
+        sentNow.set(entry.path, null);
+        return { kind: "gone", ...base };
+      }
+      throw new SnapshotRefused(entry.path, error instanceof Error ? error.message : String(error));
     }
+    const before = knownInBatch(follower.sent, sentNow, entry.path);
     if (looksLikeDatabase(abs)) {
-      const before = follower.sent.get(entry.path);
       return this.dbBackups.use(`${entry.seq}:${entry.path}`, abs, async (backup) => {
         if (backup.kind === "gone") {
           sentNow.set(entry.path, null);
           return { kind: "gone", ...base };
         }
-        if (backup.kind === "busy") {
-          if (this.active && !this.disposed) this.dbDebounce.touch(entry.path);
-          return null;
-        }
+        if (backup.kind === "refused") throw new SnapshotRefused(entry.path, backup.error);
         if (before?.sha256 === backup.sha256) return null;
         sentNow.set(entry.path, { size: backup.size, sha256: backup.sha256 });
         if (backup.size <= PIECE / 2) {
@@ -1367,7 +1387,6 @@ export class StandbyStream {
         return { kind: "file", ...base, sha256: backup.sha256, size: backup.size };
       });
     }
-    const before = follower.sent.get(entry.path);
     if (before && size > before.size && size - before.size <= PIECE / 2) {
       const grown = await this.endings.grown(abs, before, size);
       if (grown) {
@@ -1384,9 +1403,15 @@ export class StandbyStream {
       let data: Buffer;
       try {
         data = await readFile(abs);
-      } catch {
-        sentNow.set(entry.path, null);
-        return { kind: "gone", ...base };
+      } catch (error) {
+        if (await isConfirmedAbsent(abs, error)) {
+          sentNow.set(entry.path, null);
+          return { kind: "gone", ...base };
+        }
+        throw new SnapshotRefused(
+          entry.path,
+          error instanceof Error ? error.message : String(error),
+        );
       }
       const known = this.endings.of(data);
       if (before?.sha256 === known.sha256) return null;
@@ -1395,13 +1420,19 @@ export class StandbyStream {
     }
     // A long file written anew: its own copy, read in pieces, so what is hashed is what crosses.
     const own = join(this.host.stagingDir, "now", randomUUID());
-    mkdirSync(dirname(own), { recursive: true, mode: 0o700 });
     try {
+      mkdirSync(dirname(own), { recursive: true, mode: 0o700 });
       try {
         await privateCopyApart(abs, own);
-      } catch {
-        sentNow.set(entry.path, null);
-        return { kind: "gone", ...base };
+      } catch (error) {
+        if (await isConfirmedAbsent(abs, error)) {
+          sentNow.set(entry.path, null);
+          return { kind: "gone", ...base };
+        }
+        throw new SnapshotRefused(
+          entry.path,
+          error instanceof Error ? error.message : String(error),
+        );
       }
       const known = await this.endings.ofFile(own);
       if (before?.sha256 === known.sha256) return null;
@@ -1534,12 +1565,14 @@ export class StandbyStream {
         });
       }
       const sent = new Map<string, Known>();
+      const backupDb = this.host.backupDatabase ?? backupDatabaseTo;
       for (const entry of listed) {
         going();
         if (looksLikeDatabase(entry.abs)) {
           const abs = join(dir, `${files.length}.file`);
-          const backup = await backupDatabaseTo(entry.abs, abs);
-          if (backup.kind !== "ok") continue;
+          const backup = await backupDb(entry.abs, abs);
+          if (backup.kind === "gone") continue;
+          if (backup.kind === "refused") throw new SnapshotRefused(entry.path, backup.error);
           files.push({
             path: entry.path,
             abs,
@@ -1560,8 +1593,12 @@ export class StandbyStream {
             this.known.set(entry.path, read);
             known = read;
           }
-        } catch {
-          continue;
+        } catch (error) {
+          if (await isConfirmedAbsent(entry.abs, error)) continue;
+          throw new SnapshotRefused(
+            entry.path,
+            error instanceof Error ? error.message : String(error),
+          );
         }
         files.push({
           path: entry.path,
@@ -1713,16 +1750,6 @@ export function fullParts<T extends { size: number }>(files: readonly T[]): T[][
   }
   parts.push(part);
   return parts;
-}
-
-/**
- * Whether a file is a database by its name or the files SQLite keeps beside
- * it, without opening it: a plain read of a database file in a process that
- * holds it would drop SQLite's locks there.
- */
-function looksLikeDatabase(abs: string): boolean {
-  if (/\.(db|sqlite|sqlite3)$/.test(abs)) return true;
-  return DATABASE_SIDECARS.some((suffix) => existsSync(`${abs}${suffix}`));
 }
 
 function unpackToWire(packed: Buffer, pageSize: number): { pgno: number; data: string }[] {

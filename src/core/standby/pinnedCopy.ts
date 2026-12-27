@@ -12,8 +12,12 @@ export const COPY_BYTES_PER_TURN = 4 * 1024 * 1024;
  * whatever is written after, it reads the database as of this turn. SQLite
  * starts a read at its first statement, not at BEGIN.
  */
-export function pinRead(abs: string): Database.Database {
-  const reader = new Database(abs, { readonly: true, fileMustExist: true });
+export function pinRead(abs: string, options?: { timeout?: number }): Database.Database {
+  const reader = new Database(abs, {
+    readonly: true,
+    fileMustExist: true,
+    ...(options?.timeout !== undefined ? { timeout: options.timeout } : {}),
+  });
   try {
     reader.exec("BEGIN");
     // i18n-exempt: SQL, never shown

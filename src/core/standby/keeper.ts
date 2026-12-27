@@ -8,6 +8,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -672,9 +673,20 @@ export class StandbyKeeper {
       data === null ||
       (!this.trusted.has(sha256) && createHash("sha256").update(data).digest("hex") !== sha256)
     )
-      throw new Refused(`the blob ${sha256} it names is not here`);
+      throw missingBlob(sha256);
     used.push(sha256);
     return data;
+  }
+
+  private verifiedBlobSize(blob: string, sha256: string): number {
+    if (!existsSync(blob)) throw missingBlob(sha256);
+    if (this.trusted.has(sha256)) return statSync(blob).size;
+    // Stream in fixed chunks so restart recovery (`recover()`) never reads a
+    // multi-gigabyte whole-file blob into one Buffer.
+    const verified = hashFileStreamedSync(blob);
+    if (verified.sha256 !== sha256) throw missingBlob(sha256);
+    this.trusted.add(sha256);
+    return verified.size;
   }
 
   private applyOne(change: StandbyChange, used: string[]): void {
@@ -705,22 +717,22 @@ export class StandbyKeeper {
         return;
       }
       case "file": {
+        if (change.data !== undefined) {
+          const data = Buffer.from(change.data, "base64");
+          if (data.length !== change.size) throw wrongSize(change.path);
+          replaceWhole(file, (temp) => {
+            writeFileSync(temp, data, { mode: 0o600 });
+          });
+          return;
+        }
         const blob = join(this.at(BLOBS), change.sha256);
-        const clones =
-          change.data === undefined && this.trusted.has(change.sha256) && existsSync(blob);
-        const data = clones
-          ? null
-          : change.data !== undefined
-            ? Buffer.from(change.data, "base64")
-            : this.blobOf(change.sha256, used);
-        if ((data?.length ?? statSync(blob).size) !== change.size)
-          throw new Refused(`${change.path} arrived at another size`);
+        const size = this.verifiedBlobSize(blob, change.sha256);
+        if (size !== change.size) throw wrongSize(change.path);
         replaceWhole(file, (temp) => {
-          if (data) writeFileSync(temp, data, { mode: 0o600 });
-          else privateCopy(blob, temp);
+          privateCopy(blob, temp);
         });
         // Let go only once the whole apply is done, since a restart asks for it again.
-        if (clones) used.push(change.sha256);
+        used.push(change.sha256);
         return;
       }
       case "append": {
@@ -749,6 +761,35 @@ export class StandbyKeeper {
         return;
     }
   }
+}
+
+const VERIFY_CHUNK_BYTES = 64 * 1024;
+
+function missingBlob(sha256: string): Refused {
+  return new Refused(`the blob ${sha256} it names is not here`);
+}
+
+function wrongSize(path: string): Refused {
+  return new Refused(`${path} arrived at another size`);
+}
+
+/** Hashes a file in fixed-size chunks without reading the whole file into memory. */
+function hashFileStreamedSync(path: string): { size: number; sha256: string } {
+  const hash = createHash("sha256");
+  const chunk = Buffer.allocUnsafe(VERIFY_CHUNK_BYTES);
+  const fd = openSync(path, "r");
+  let size = 0;
+  try {
+    for (;;) {
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      hash.update(read === chunk.length ? chunk : chunk.subarray(0, read));
+      size += read;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return { size, sha256: hash.digest("hex") };
 }
 
 /** Puts a file in place whole: written beside it, flushed to disk, then renamed over it. */

@@ -1,7 +1,17 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import {
   STANDBY_APPLY_ORDER,
+  STANDBY_FULL_ORDER,
   STANDBY_PIECE_ORDER,
   type StandbyChange,
   type StandbyOrderChannel,
@@ -115,7 +125,9 @@ function createComputer(id: string): Computer {
 function createStream(
   home: Home,
   computers: Computer[],
-  overrides: Partial<Pick<StandbyStreamHost, "dbDebounceMs" | "dbMaxWaitMs" | "watchApart">> = {},
+  overrides: Partial<
+    Pick<StandbyStreamHost, "dbDebounceMs" | "dbMaxWaitMs" | "watchApart" | "backupDatabase">
+  > = {},
 ) {
   const listeners = new Set<(deviceId: string) => void>();
   let views: StandbyView[] = [];
@@ -128,6 +140,7 @@ function createStream(
     watchApart: false,
     dbDebounceMs: overrides.dbDebounceMs ?? OTHER_DB_DEBOUNCE_MS,
     dbMaxWaitMs: overrides.dbMaxWaitMs ?? OTHER_DB_MAX_WAIT_MS,
+    ...(overrides.backupDatabase ? { backupDatabase: overrides.backupDatabase } : {}),
     pagesDatabases: () => [
       { path: "firstmate.db", connection: () => home.db },
       { path: "knowledge/knowledge.db", connection: () => home.knowledge },
@@ -377,26 +390,204 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     expect(readCopyTurns(first).at(-1)?.body.length).toBe(PLACED_COPY_CHUNK_BYTES);
     expect(readCopyTurns(second).at(-1)?.body.length).toBe(PLACED_COPY_CHUNK_BYTES);
 
-    // 5. Lost apply answer clears follower.sent so a subsequent touch re-sends rather than falsely deduping.
+    // 5. Lost apply answer clears follower.sent so a follow-up touch with unchanged bytes
+    // actually re-sends instead of falsely deduping, then dedupe resumes once acknowledged.
     first.loseApplyAnswer = true;
     home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(4, "after-lost-ack");
     utimesSync(home.agyDbPath, new Date(Date.now() + 25_000), new Date(Date.now() + 25_000));
     await stream.rescan();
     stream.flush();
     await synced(first.id);
+    const markAfterLostAck = first.orders.length;
+    utimesSync(home.agyDbPath, new Date(Date.now() + 30_000), new Date(Date.now() + 30_000));
+    await stream.rescan();
+    stream.flush();
+    await stream.settled();
+    const resent = applyChangesOf(first, markAfterLostAck).filter((c) => c.path === AGY_REL);
+    expect(resent).toHaveLength(1);
+    expect(resent[0]).toMatchObject({ kind: "file", path: AGY_REL });
     expect(readCopyTurns(first).at(-1)).toEqual({ id: 4, body: "after-lost-ack" });
 
-    // 6. Deleting the database replicates `{ kind: "gone" }` cleanly.
+    // Once that resend is acknowledged, another unchanged touch dedupes again.
+    const markAfterResend = first.orders.length;
+    utimesSync(home.agyDbPath, new Date(Date.now() + 35_000), new Date(Date.now() + 35_000));
+    await stream.rescan();
+    stream.flush();
+    await stream.settled();
+    expect(applyChangesOf(first, markAfterResend)).toEqual([]);
+
+    // 6. Deleting a parent directory invalidates descendant hashes so recreating the DB
+    // with the exact same bytes is never skipped.
+    const savedCopy = join(scratchDir("infinitary-standby-saved-db-"), "c1.db");
+    home.agyDb.pragma("wal_checkpoint(TRUNCATE)");
     home.agyDb.close();
+    copyFileSync(home.agyDbPath, savedCopy);
+    const convDir = dirname(home.agyDbPath);
+    rmSync(convDir, { recursive: true, force: true });
+    await stream.rescan();
+    stream.flush();
+    await stream.settled();
+    const copyPath = join(first.workDir, "standby", STANDBY_COPY, ...AGY_REL.split("/"));
+    expect(existsSync(copyPath)).toBe(false);
+
+    const markRecreate = first.orders.length;
+    mkdirSync(convDir, { recursive: true });
+    copyFileSync(savedCopy, home.agyDbPath);
+    await stream.rescan();
+    stream.flush();
+    await stream.settled();
+    expect(applyChangesOf(first, markRecreate).filter((c) => c.path === AGY_REL)).toHaveLength(1);
+    expect(existsSync(copyPath)).toBe(true);
+    expect(readCopyTurns(first).at(-1)).toEqual({ id: 4, body: "after-lost-ack" });
+
+    // 7. Deleting the database file directly replicates `{ kind: "gone" }` cleanly.
     rmSync(home.agyDbPath, { force: true });
     rmSync(`${home.agyDbPath}-wal`, { force: true });
     rmSync(`${home.agyDbPath}-shm`, { force: true });
     await stream.rescan();
     stream.flush();
     await stream.settled();
-    expect(existsSync(join(first.workDir, "standby", STANDBY_COPY, ...AGY_REL.split("/")))).toBe(
-      false,
+    expect(existsSync(copyPath)).toBe(false);
+  });
+
+  it("fails fast on a locked external database and retries snapshot refusals without emitting gone, advancing settled, or swapping an incomplete full copy", async () => {
+    const home = createHome();
+    // 1. Fail-fast pin: an exclusively locked external DB (rollback journal or exclusive lock)
+    // returns refused immediately (<1s, not SQLite's default 5s busy timeout).
+    const lockedDbPath = join(scratchDir("infinitary-standby-locked-src-"), "exclusive.db");
+    const locker = new Database(lockedDbPath);
+    closers.push(() => {
+      try {
+        locker.exec("ROLLBACK");
+      } catch {}
+      try {
+        locker.close();
+      } catch {}
+    });
+    locker.pragma("journal_mode = DELETE");
+    locker.exec("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    locker.exec("BEGIN EXCLUSIVE");
+    locker.prepare("INSERT INTO t (id) VALUES (1)").run();
+    const dest = join(scratchDir("infinitary-standby-locked-"), "out.db");
+    const startedAt = Date.now();
+    const lockedResult = await backupDatabaseTo(lockedDbPath, dest);
+    const elapsedMs = Date.now() - startedAt;
+    expect(lockedResult).toMatchObject({ kind: "refused", transient: true });
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(existsSync(dest)).toBe(false);
+    locker.exec("ROLLBACK");
+    locker.close();
+
+    // 2. Incremental ENOSPC/SQLITE_FULL refusal: never emits gone, preserves follower copy, holds settled().
+    let refuse = false;
+    let refusedCount = 0;
+    const follower = createComputer("mini");
+    const fresh = createComputer("fresh");
+    const { stream, reach, synced } = createStream(home, [follower, fresh], {
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+      backupDatabase: async (abs, target) => {
+        if (refuse) {
+          refusedCount += 1;
+          return { kind: "refused", transient: false, error: "ENOSPC: no space left on device" };
+        }
+        return backupDatabaseTo(abs, target);
+      },
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await synced(follower.id);
+    expect(readCopyTurns(follower)).toEqual([{ id: 1, body: "initial" }]);
+
+    const markRefused = follower.orders.length;
+    refuse = true;
+    home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "during-enospc");
+    utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+    await stream.rescan();
+    stream.flush();
+    let settledDone = false;
+    const waitSettled = stream.settled().then(() => {
+      settledDone = true;
+    });
+    await vi.waitFor(() => expect(refusedCount).toBeGreaterThanOrEqual(1), {
+      timeout: 3_000,
+      interval: 15,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(applyChangesOf(follower, markRefused).some((c) => c.kind === "gone")).toBe(false);
+    expect(readCopyTurns(follower)).toEqual([{ id: 1, body: "initial" }]);
+    expect(settledDone).toBe(false);
+
+    // 3. Full copy refusal: never swaps an incomplete full copy into place while refused.
+    const beforeFreshRefusals = refusedCount;
+    stream.name(fresh.id, true);
+    await vi.waitFor(() => expect(refusedCount).toBeGreaterThan(beforeFreshRefusals), {
+      timeout: 3_000,
+      interval: 15,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fresh.orders.filter((order) => order.channel === STANDBY_FULL_ORDER)).toEqual([]);
+
+    // Once disk space returns, both incremental retry (resolving settled) and full copy complete cleanly.
+    refuse = false;
+    reach(follower.id, true);
+    reach(fresh.id, true);
+    await waitSettled;
+    expect(settledDone).toBe(true);
+    await synced(fresh.id);
+    expect(readCopyTurns(follower)).toEqual([
+      { id: 1, body: "initial" },
+      { id: 2, body: "during-enospc" },
+    ]);
+    expect(readCopyTurns(fresh)).toEqual([
+      { id: 1, body: "initial" },
+      { id: 2, body: "during-enospc" },
+    ]);
+  });
+
+  it("coalesces a real fs.watch WAL write burst into bounded backup attempts and staged bytes", async () => {
+    const home = createHome();
+    const follower = createComputer("mini");
+    let backupAttempts = 0;
+    let stagedBytes = 0;
+    const { stream, stagingDir, synced } = createStream(home, [follower], {
+      dbDebounceMs: 250,
+      dbMaxWaitMs: 2_000,
+      backupDatabase: async (abs, target) => {
+        backupAttempts += 1;
+        const result = await backupDatabaseTo(abs, target);
+        if (result.kind === "ok") stagedBytes += result.size;
+        return result;
+      },
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await synced(follower.id);
+
+    backupAttempts = 0;
+    stagedBytes = 0;
+    const insert = home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)");
+    for (let i = 2; i <= 21; i += 1) {
+      insert.run(i, `burst-turn-${i}-${"b".repeat(2_000)}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    await vi.waitFor(
+      () => {
+        expect(readCopyTurns(follower)).toHaveLength(21);
+      },
+      { timeout: 4_000, interval: 25 },
     );
+    const finalDbBytes = statSync(
+      join(follower.workDir, "standby", STANDBY_COPY, ...AGY_REL.split("/")),
+    ).size;
+    // 20 rapid WAL commits coalesced into a few backups instead of 20 full copies.
+    expect(backupAttempts).toBeGreaterThanOrEqual(1);
+    expect(backupAttempts).toBeLessThanOrEqual(4);
+    expect(stagedBytes).toBeGreaterThan(0);
+    expect(stagedBytes).toBeLessThanOrEqual(finalDbBytes * 4);
+    const dbTmpDir = join(stagingDir, "db");
+    expect(existsSync(dbTmpDir) ? readdirSync(dbTmpDir) : []).toEqual([]);
   });
 
   it("debounces live WAL watch events without delaying pages-database writes", async () => {
