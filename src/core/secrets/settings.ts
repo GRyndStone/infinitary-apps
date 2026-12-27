@@ -42,6 +42,7 @@ import type {
 } from "@shared/workSecrets";
 import { askingView, askingViewLists } from "../askedFromAView";
 import type { HostSecretsRecovery, ScreenReading } from "../host";
+import type { HiddenEntryIdentityResult } from "../integrations/secrets";
 import { checkedFacts, secretAllowsWhere } from "./approvalCard";
 import { approvalCode, type ChallengeNonce, type RemoteDecision } from "./approvals";
 import { type HiddenEntryInput, SecretAppServices } from "./appServices";
@@ -1541,16 +1542,14 @@ export class SecretsSettings {
         ref: string;
         version: number;
         revision: string;
-        inspected?: { ref: string; version: number; revision: string };
+        inspected?: HiddenEntryIdentityResult;
       }
     | undefined
   > {
     return this.appServices.keepHiddenEntry(input);
   }
 
-  hiddenEntryIdentity(
-    ref: string,
-  ): Promise<{ ref: string; version: number; revision: string } | undefined> {
+  hiddenEntryIdentity(ref: string): Promise<HiddenEntryIdentityResult> {
     return this.appServices.hiddenEntryIdentity(ref);
   }
 
