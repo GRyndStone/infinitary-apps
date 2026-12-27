@@ -846,6 +846,7 @@ export class SecretsSettings {
                 ...namedSecrets(owner.protected.authority()),
                 ...owner.protected.history().flatMap((item) => item.secrets),
               ]));
+        let openVaultRefusal = false;
         const written =
           ref && !kept
             ? await owner.protected.putSecret(ref, input.label, value, {
@@ -853,6 +854,9 @@ export class SecretsSettings {
                 expectedVersion: input.expectedVersion,
                 expectedRevision: input.expectedRevision,
                 environment: input.environment,
+                onReplaceLedgerUnreadable: () => {
+                  openVaultRefusal = true;
+                },
               })
             : undefined;
         if (written) {
@@ -880,9 +884,13 @@ export class SecretsSettings {
               written.ref,
             ),
           );
+        } else if (openVaultRefusal) {
+          this.message = m.secretsAskUnavailable();
         } else {
           const current = (await owner.protected.metadata()).find((entry) => entry.ref === ref);
+          const available = (await owner.protected.status()) === "available";
           this.message =
+            available &&
             ref &&
             ((current?.version ?? 0) !== input.expectedVersion ||
               (current?.revision ?? null) !== input.expectedRevision)

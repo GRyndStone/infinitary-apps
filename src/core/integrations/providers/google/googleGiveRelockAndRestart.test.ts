@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import * as m from "@shared/i18n/messages.generated";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
 import { NO_MCP_POLICY } from "@shared/mcpPolicy";
 import { SECRET_GIVE_WORDS } from "@shared/secretGive";
@@ -1183,7 +1184,9 @@ describe("Secrets Give relock source-sync and restart cleanup-ledger load orderi
         expectedRevision: sourceEntry.revision,
       });
       expect(refusedReplace.saved).toBeUndefined();
-      expect(refusedReplace.message).toBe(SECRETS_WORDS.unavailable);
+      expect(refusedReplace.availability).toBe("available");
+      expect(refusedReplace.message).toBe(m.secretsAskUnavailable());
+      expect(refusedReplace.message).not.toBe(SECRETS_WORDS.unavailable);
       expect(readFileSync(cleanupFile, "utf8")).toBe(corruptPayload);
       const midMeta = reopenedOwner ? await reopenedOwner.metadata() : [];
       expect(midMeta.find((entry) => entry.ref === sourceEntry.ref)?.version).toBe(1);
@@ -1282,6 +1285,23 @@ describe("Secrets Give relock source-sync and restart cleanup-ledger load orderi
     for (const place of reopenedService.keyHandOver.places()) reopened.registerPlace(place);
 
     const rotatedSecret = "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";
+
+    // Control: genuine locked custody still returns SECRETS_WORDS.unavailable without writing.
+    custody.state = "locked";
+    const lockedReplace = await reopened.put({
+      ref: initialSource.ref,
+      label: initialSource.label,
+      value: rotatedSecret,
+      environment: "",
+      alwaysAllowed: false,
+      expectedVersion: initialSource.version,
+      expectedRevision: initialSource.revision,
+    });
+    expect(lockedReplace.saved).toBeUndefined();
+    expect(lockedReplace.availability).toBe("locked");
+    expect(lockedReplace.message).toBe(SECRETS_WORDS.unavailable);
+    custody.state = "open";
+
     const refusedReplace = await reopened.put({
       ref: initialSource.ref,
       label: initialSource.label,
@@ -1292,7 +1312,9 @@ describe("Secrets Give relock source-sync and restart cleanup-ledger load orderi
       expectedRevision: initialSource.revision,
     });
     expect(refusedReplace.saved).toBeUndefined();
-    expect(refusedReplace.message).toBe(SECRETS_WORDS.unavailable);
+    expect(refusedReplace.availability).toBe("available");
+    expect(refusedReplace.message).toBe(m.secretsAskUnavailable());
+    expect(refusedReplace.message).not.toBe(SECRETS_WORDS.unavailable);
 
     // Zero partial commit: both source and live published Google copy remain at v1.
     const afterRefusalMeta = reopenedOwner ? await reopenedOwner.metadata() : [];
