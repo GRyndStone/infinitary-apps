@@ -830,6 +830,7 @@ export class StandbyStream {
       follower.phase = "hello";
       follower.wake?.();
     }
+    this.checkSettled();
   }
 
   /** The places in the record whose changes cross as pages, never as a whole file. */
@@ -1222,8 +1223,11 @@ export class StandbyStream {
         } else {
           const lostReach =
             error instanceof DeviceOutOfReachError || !this.host.inReach(follower.deviceId);
+          // Preserve the already-following settlement obligation across receiver
+          // APPLY refusals and reachable resync errors; never block on never-seeded copies.
+          const wasFollowing = follower.ack !== null || follower.resyncing;
           follower.ack = null;
-          if (lostReach) follower.resyncing = false;
+          follower.resyncing = !lostReach && wasFollowing;
           follower.lastRefusedPath = null;
           this.told.delete(follower.deviceId);
           this.checkSettled();
@@ -1259,6 +1263,7 @@ export class StandbyStream {
         follower.ack = hello.seq;
         follower.ackAt = hello.at;
         follower.resyncing = false;
+        this.checkSettled();
       } else {
         follower.copyAt = hello.at ?? follower.copyAt;
         await this.fullCopy(follower);
@@ -1334,6 +1339,7 @@ export class StandbyStream {
       ]),
     );
     if (!answer.ok) {
+      follower.resyncing = true;
       follower.ack = null;
       throw new Error("its copy is not where the home thought; it is asked where it is");
     }
@@ -1650,6 +1656,7 @@ export class StandbyStream {
       follower.copyAt = at;
       this.keepTime(follower.deviceId, at);
       this.trim();
+      this.checkSettled();
     } finally {
       follower.done = undefined;
       follower.total = undefined;

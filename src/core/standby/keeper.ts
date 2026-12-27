@@ -405,8 +405,7 @@ export class StandbyKeeper {
       this.options.log(`could not clear standby state after failed apply: ${String(error)}`);
       return;
     }
-    rmSync(this.at(REDO_FILE), { force: true });
-    rmSync(this.at(FULL_FILE), { force: true });
+    for (const file of [REDO_FILE, FULL_FILE]) rmSync(this.at(file), { force: true });
   }
 
   private piece(order: { sha256: string; size: number; offset: number; data: string }): Promise<{
@@ -539,6 +538,38 @@ export class StandbyKeeper {
     }
   }
 
+  /**
+   * Finishes or durably invalidates an interrupted full-copy marker (`full.json`)
+   * before a new full-copy attempt may create or write into `incoming/`.
+   */
+  private settlePendingFull(): void {
+    const fullFile = this.at(FULL_FILE);
+    if (!existsSync(fullFile)) return;
+    let marked: State | null = null;
+    try {
+      marked = stateSchema.parse(JSON.parse(readFileSync(fullFile, "utf8")));
+    } catch {
+      marked = null;
+    }
+    if (marked) {
+      try {
+        this.finishSwap(marked, true);
+        return;
+      } catch {
+        // Fall through to durably invalidating state.json before deleting full.json.
+      }
+    }
+    // Write NO_COPY before removing full.json; if this also fails, throw so
+    // `full()` refuses without letting an incomplete `incoming/` coexist with `full.json`.
+    this.writeState(NO_COPY);
+    for (const file of [REDO_FILE, FULL_FILE]) rmSync(this.at(file), { force: true });
+    this.setAside(INCOMING);
+    this.setAside(OLD_COPY);
+    this.placed.clear();
+    this.incoming = null;
+    this.hashes.clear();
+  }
+
   private async full(order: {
     stream: string;
     seq: number;
@@ -548,6 +579,7 @@ export class StandbyKeeper {
     files: StandbyFile[];
   }): Promise<{ ok: boolean; swapped?: true }> {
     if (order.part === 0) {
+      this.settlePendingFull();
       // A list that filled its last order said nothing of its end (`lacks`).
       await this.pruneBlobs();
       // Files another run of the app put there: nothing vouches for their bytes.
@@ -637,6 +669,10 @@ export class StandbyKeeper {
 
   /** Puts the full copy in place of the old one, whichever step a restart stopped at. */
   private swapIn(marked: State): void {
+    this.finishSwap(marked, false);
+  }
+
+  private finishSwap(marked: State, keepBlobs: boolean): void {
     const incoming = this.at(INCOMING);
     const copy = this.at(STANDBY_COPY);
     if (existsSync(incoming)) {
@@ -645,13 +681,16 @@ export class StandbyKeeper {
         renameSync(copy, this.at(OLD_COPY));
       }
       renameSync(incoming, copy);
+      this.placed.clear();
+      this.incoming = null;
     }
     this.writeState(marked);
     rmSync(this.at(REDO_FILE), { force: true });
     this.setAside(OLD_COPY);
-    this.setAside(BLOBS);
+    if (!keepBlobs) this.setAside(BLOBS);
     rmSync(this.at(FULL_FILE), { force: true });
-    this.forget();
+    if (keepBlobs) this.hashes.clear();
+    else this.forget();
   }
 
   private apply(order: ApplyOrder): { ok: boolean; stream: string | null; seq: number } {

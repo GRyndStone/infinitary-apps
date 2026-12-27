@@ -1091,3 +1091,171 @@ it("TakeOverHere validates and lays out the local copy inside a shared CopyAcces
     concTakeOver.dispose();
   }
 });
+
+it("settles or invalidates prior full.json before a new full attempt writes incoming/, preventing incomplete B promotion on restart", async () => {
+  const listingA: Listing = {
+    "tasks/a": "A-one",
+    "tasks/b": "A-two",
+    "devices/standbys.json": JSON.stringify({
+      version: 1,
+      standbys: [{ deviceId: "peer-a", copyAt: 5 }],
+      dropping: [],
+    }),
+    "devices/returning.json": JSON.stringify({ version: 1, deviceId: "old-home", name: "Home" }),
+    "devices/names.json": JSON.stringify({ version: 1, names: { "peer-a": "Peer A" } }),
+  };
+  const listingB: Listing = {
+    ...listingA,
+    "tasks/a": "B-partial",
+    "tasks/b": "B-missing-from-part0",
+  };
+  const homeInfo = {
+    name: "Home",
+    from: { userData: "/tmp/home-user-data", homeDir: "/tmp/home" },
+    projects: [],
+    signIns: { providers: [], forges: [] },
+    homeNumber: 1,
+    stream: STREAM,
+    seq: 5,
+    at: 5,
+    copies: [],
+  };
+
+  const runScenario = async (mode: "both-fail" | "a-recovers" | "no-copy-only") => {
+    const workDir = scratchDir(`infinitary-standby-full-marker-${mode}-`);
+    let writePolicy: "fail-all" | "fail-marked-only" | "ok" = "fail-all";
+    const keeper = new StandbyKeeper({
+      workDir,
+      log: () => {},
+      writeState: (file, content) => {
+        const parsed = JSON.parse(content) as { stream: string | null };
+        if (writePolicy === "fail-all") throw new Error("ENOSPC: state write failed");
+        if (writePolicy === "fail-marked-only" && parsed.stream !== null) {
+          throw new Error("ENOSPC: marked state write failed");
+        }
+        writePrivate(file, content);
+      },
+    });
+    await keeper.answer(STANDBY_HOME_ORDER, [homeInfo]);
+
+    // Step 1: Full copy A (seq 5) swaps incoming -> copy, then fails state.json write leaving full.json(A).
+    await expect(attempt(keeper, listingA, 5)).rejects.toThrow("ENOSPC");
+    expect(existsSync(join(workDir, STANDBY_DIR, "full.json"))).toBe(true);
+    expect(existsSync(join(workDir, STANDBY_DIR, "incoming"))).toBe(false);
+    expect(readFileSync(join(workDir, STANDBY_DIR, STANDBY_COPY, "tasks", "a"), "utf8")).toBe(
+      "A-one",
+    );
+    expect(readStandbyState(workDir)).toEqual({ stream: null, seq: 0, at: null });
+
+    // Step 2: Home retries with full copy B (seq 8), sending ONLY non-final part 0 (tasks/a = "B-partial").
+    writePolicy =
+      mode === "both-fail" ? "fail-all" : mode === "a-recovers" ? "ok" : "fail-marked-only";
+    const filesB = filesOf(listingB);
+    await keeper.answer(STANDBY_HELLO_ORDER, []);
+    await keeper.answer(STANDBY_LACKS_ORDER, [{ files: filesB }]);
+    await keeper.answer(STANDBY_PACK_ORDER, [
+      {
+        files: filesB,
+        ...(await packBytes(
+          Buffer.concat(filesB.map(({ path }) => Buffer.from(listingB[path] ?? ""))),
+        )),
+      },
+    ]);
+    const part0 = [
+      {
+        stream: STREAM,
+        seq: 8,
+        at: 8,
+        part: 0,
+        last: false,
+        files: [filesB[0] as StandbyFile],
+      },
+    ];
+    if (mode === "both-fail") {
+      await expect(keeper.answer(STANDBY_FULL_ORDER, part0)).rejects.toThrow("ENOSPC");
+      // Must NOT have created incoming/ while full.json(A) remained on disk.
+      expect(existsSync(join(workDir, STANDBY_DIR, "incoming"))).toBe(false);
+    } else {
+      expect(await keeper.answer(STANDBY_FULL_ORDER, part0)).toEqual({ ok: true });
+      // Prior full.json(A) MUST have been retired before incoming/ received B's part 0.
+      expect(existsSync(join(workDir, STANDBY_DIR, "full.json"))).toBe(false);
+    }
+
+    // Step 3: Restart with home unavailable (no further home orders), then inspect files + peer/local takeover.
+    new StandbyKeeper({
+      workDir,
+      log: () => {},
+      writeState: (file, content) => {
+        if (mode === "both-fail") throw new Error("ENOSPC: still full on restart");
+        writePrivate(file, content);
+      },
+    });
+    const peers = new StandbyPeers({
+      workDir,
+      own: { deviceId: "peer-a", key: "", cert: "" },
+      hosts: () => [],
+      port: 0,
+      homeNumber: () => 1,
+      log: () => {},
+    });
+    const outRoot = scratchDir(`infinitary-takeover-full-marker-${mode}-`);
+    let moveId = "";
+    const takeOver = new TakeOverHere({
+      workDir,
+      own: async () => ({ deviceId: "peer-a", name: "Peer A" }),
+      homeNumber: () => 1,
+      inReach: () => false,
+      firstMateHere: async () => false,
+      arrive: async ({ move }) => {
+        moveId = move;
+        return { addresses: ["127.0.0.1:1"] };
+      },
+      filesOf: (move) => join(outRoot, move),
+      started: () => {},
+      log: () => {},
+      lookMs: 10,
+    });
+    takeOver.start();
+    try {
+      const where = await peers.answerCopy(COPY_WHERE_ORDER, []);
+      const answer = await askTakeOver(
+        workDir,
+        mode === "both-fail"
+          ? "88888888-8888-4888-8888-888888888888"
+          : mode === "a-recovers"
+            ? "99999999-9999-4999-8999-999999999999"
+            : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        { look: () => takeOver.look(), lookMs: 10 },
+      );
+      if (mode === "a-recovers") {
+        // Complete generation A survived intact; incomplete B part 0 was NEVER promoted under seq 5.
+        expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 5, at: 5 });
+        expect(where).toEqual({ stream: STREAM, seq: 5, at: 5, homeNumber: 1 });
+        expect(readFileSync(join(workDir, STANDBY_DIR, STANDBY_COPY, "tasks", "a"), "utf8")).toBe(
+          "A-one",
+        );
+        expect(readFileSync(join(workDir, STANDBY_DIR, STANDBY_COPY, "tasks", "b"), "utf8")).toBe(
+          "A-two",
+        );
+        expect(answer.state).toBe("started");
+        expect(readFileSync(join(outRoot, moveId, "tasks", "a"), "utf8")).toBe("A-one");
+        expect(readFileSync(join(outRoot, moveId, "tasks", "b"), "utf8")).toBe("A-two");
+      } else {
+        // Neither peer nor local takeover may select an unverified or incomplete copy.
+        expect(readStandbyState(workDir)).toEqual({ stream: null, seq: 0, at: null });
+        expect(where).toEqual({ stream: null, seq: 0, at: null, homeNumber: 1 });
+        expect(answer.state).toBe("refused");
+        expect(readFileSync(join(workDir, STANDBY_DIR, STANDBY_COPY, "tasks", "a"), "utf8")).toBe(
+          "A-one",
+        );
+      }
+    } finally {
+      takeOver.dispose();
+      peers.stop();
+    }
+  };
+
+  await runScenario("both-fail");
+  await runScenario("a-recovers");
+  await runScenario("no-copy-only");
+});
