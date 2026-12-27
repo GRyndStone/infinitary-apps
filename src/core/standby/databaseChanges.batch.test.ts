@@ -12,7 +12,13 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { STANDBY_PIECE_ORDER, type StandbyOrderChannel, type StandbyView } from "@shared/standby";
+import {
+  STANDBY_APPLY_ORDER,
+  STANDBY_PIECE_ORDER,
+  type StandbyChange,
+  type StandbyOrderChannel,
+  type StandbyView,
+} from "@shared/standby";
 import { PLACED_COPY_CHUNK_BYTES } from "@shared/work";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -50,6 +56,11 @@ type Computer = {
   keeper: StandbyKeeper;
   reach: boolean;
   orders: { channel: string; args: unknown }[];
+  holdNextApplyReply?: {
+    match?: (changes: StandbyChange[]) => boolean;
+    reached: () => void;
+    release: Promise<void>;
+  } | null;
 };
 
 const closers: (() => void)[] = [];
@@ -144,6 +155,15 @@ function createStream(
       const order = JSON.parse(JSON.stringify(args));
       there.orders.push({ channel, args: order });
       const answer = await there.keeper.answer(channel as StandbyOrderChannel, order);
+      if (channel === STANDBY_APPLY_ORDER && there.holdNextApplyReply) {
+        const [{ changes }] = order as [{ changes: StandbyChange[] }];
+        if (!there.holdNextApplyReply.match || there.holdNextApplyReply.match(changes)) {
+          const hold = there.holdNextApplyReply;
+          there.holdNextApplyReply = null;
+          hold.reached();
+          await hold.release;
+        }
+      }
       return JSON.parse(JSON.stringify(answer));
     },
     inReach: (deviceId) => computers.find((each) => each.id === deviceId)?.reach ?? false,
@@ -1003,5 +1023,131 @@ describe("StandbyStream batch staging, cutoff, deferred uploads, and settlement"
     reach(follower.id, false);
     await waitB;
     expect(settledB).toBe(true);
+  });
+
+  it("holds settled() across restartStream() on home log-write refusal, ignores late old-stream APPLY replies, and releases only after replacement FULL with B or loss of reach", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    for (const mode of ["replacement-full", "loss-of-reach"] as const) {
+      const home = createHome();
+      let refuseAgy = false;
+      const follower = createComputer(`rot-one-${mode}`);
+      const neverSeeded = createComputer(`rot-two-${mode}`);
+      const { stream, stagingDir, reach, synced } = createStream(home, [follower, neverSeeded], {
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+        backupDatabase: async (abs, dest) => {
+          if (refuseAgy && abs === home.agyDbPath) {
+            return {
+              kind: "refused",
+              transient: false,
+              error: "ENOSPC: hold replacement fullCopy",
+            };
+          }
+          return backupDatabaseTo(abs, dest);
+        },
+      });
+      stream.start();
+      stream.name(follower.id, true);
+      await synced(follower.id);
+
+      // Never-seeded copy remains nonblocking across stream rotation.
+      refuseAgy = true;
+      stream.name(neverSeeded.id, true);
+      await vi.waitFor(() => expect(stream.view(neverSeeded.id)?.state).toBe("copying"), {
+        timeout: 3_000,
+        interval: 15,
+      });
+      await stream.settled();
+
+      const readCopyItems = () => {
+        const copyMain = new Database(
+          join(follower.workDir, "standby", STANDBY_COPY, "firstmate.db"),
+          { readonly: true },
+        );
+        try {
+          return copyMain.prepare("SELECT id, text FROM items ORDER BY id").all() as {
+            id: number;
+            text: string;
+          }[];
+        } finally {
+          copyMain.close();
+        }
+      };
+
+      const oldStream = readStandbyState(follower.workDir).stream;
+      expect(oldStream).not.toBeNull();
+
+      // Hold the reply to the old-stream APPLY carrying save-A after the keeper applies it.
+      let markHeld = () => {};
+      const replyHeld = new Promise<void>((resolve) => {
+        markHeld = resolve;
+      });
+      let releaseReply = () => {};
+      const releaseGate = new Promise<void>((resolve) => {
+        releaseReply = resolve;
+      });
+      follower.holdNextApplyReply = {
+        match: (changes) =>
+          changes.some((change) => change.kind === "pages" && change.path === "firstmate.db"),
+        reached: markHeld,
+        release: releaseGate,
+      };
+
+      home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(10, "save-A");
+      stream.flush();
+      await replyHeld;
+      expect(readCopyItems()).toEqual([{ id: 10, text: "save-A" }]);
+
+      // Save B and start a before-act settled() wait while the old APPLY reply for A is pending.
+      home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(11, "save-B");
+      let settledDone = false;
+      const waitSettled = stream.settled().then(() => {
+        settledDone = true;
+      });
+      expect(settledDone).toBe(false);
+
+      // Refuse the home pages-log write so keepPages() calls restartStream().
+      const logDir = join(stagingDir, "log");
+      chmodSync(logDir, 0o500);
+      try {
+        home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(12, "rotate-C");
+        stream.flush();
+      } finally {
+        chmodSync(logDir, 0o700);
+      }
+
+      // settled() must stay held across stream rotation.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(settledDone).toBe(false);
+
+      // Release the late old-stream APPLY reply for A: sendBatch() must ignore it rather than
+      // installing its old seq on the new stream and declaring the keeper in-sync without B.
+      releaseReply();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(settledDone).toBe(false);
+      expect(stream.view(follower.id)?.state).not.toBe("in-sync");
+      expect(readStandbyState(follower.workDir).stream).toBe(oldStream);
+      expect(readCopyItems()).toEqual([{ id: 10, text: "save-A" }]);
+
+      if (mode === "replacement-full") {
+        refuseAgy = false;
+        reach(follower.id, true);
+        await waitSettled;
+        expect(settledDone).toBe(true);
+        const afterState = readStandbyState(follower.workDir);
+        expect(afterState.stream).not.toBeNull();
+        expect(afterState.stream).not.toBe(oldStream);
+        expect(readCopyItems()).toEqual([
+          { id: 10, text: "save-A" },
+          { id: 11, text: "save-B" },
+          { id: 12, text: "rotate-C" },
+        ]);
+      } else {
+        reach(follower.id, false);
+        await waitSettled;
+        expect(settledDone).toBe(true);
+      }
+      stream.dispose();
+    }
   });
 });
