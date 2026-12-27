@@ -34,7 +34,24 @@ const GOOGLE_FILE = "google.json";
 const CLIENT_FILE = "google-client.json";
 const STAGED_CLEANUP_FILE = "google-staged-cleanup.json";
 
-const stagedCleanupSchema = z.array(z.string().min(1).max(64));
+/** Identity of one rejected staged Google client secret pending cleanup after unlock. */
+export type StagedSecretEntry = {
+  ref: string;
+  version?: number;
+  revision?: string;
+};
+
+const stagedSecretEntrySchema = z.strictObject({
+  ref: z.string().min(1).max(64),
+  version: z.number().int().positive().optional(),
+  revision: z.string().min(1).max(128).optional(),
+});
+
+const stagedCleanupSchema = z.array(stagedSecretEntrySchema);
+
+function sameStagedSecret(a: StagedSecretEntry, b: StagedSecretEntry): boolean {
+  return a.ref === b.ref && a.version === b.version && a.revision === b.revision;
+}
 
 const recordSchema = z
   .object({
@@ -170,25 +187,25 @@ export class GoogleStagedCleanupStore {
 
   constructor(readonly root: string) {}
 
-  async read(): Promise<string[]> {
+  async read(): Promise<StagedSecretEntry[]> {
     await this.pending;
     return this.readNow();
   }
 
-  add(ref: string): Promise<void> {
+  add(entry: StagedSecretEntry): Promise<void> {
     const run = this.pending.then(async () => {
       const current = await this.readNow();
-      if (current.includes(ref)) return;
-      await this.writeNow([...current, ref]);
+      if (current.some((existing) => sameStagedSecret(existing, entry))) return;
+      await this.writeNow([...current, entry]);
     });
     this.pending = run.catch(() => undefined);
     return run;
   }
 
-  remove(ref: string): Promise<void> {
+  remove(entry: StagedSecretEntry): Promise<void> {
     const run = this.pending.then(async () => {
       const current = await this.readNow();
-      const next = current.filter((entry) => entry !== ref);
+      const next = current.filter((existing) => !sameStagedSecret(existing, entry));
       if (next.length === current.length) return;
       if (next.length === 0) {
         await rm(join(this.root, STAGED_CLEANUP_FILE), { force: true });
@@ -200,7 +217,7 @@ export class GoogleStagedCleanupStore {
     return run;
   }
 
-  private async readNow(): Promise<string[]> {
+  private async readNow(): Promise<StagedSecretEntry[]> {
     let raw: string;
     try {
       raw = await readFile(join(this.root, STAGED_CLEANUP_FILE), "utf8");
@@ -214,11 +231,11 @@ export class GoogleStagedCleanupStore {
     }
   }
 
-  private async writeNow(refs: readonly string[]): Promise<void> {
+  private async writeNow(entries: readonly StagedSecretEntry[]): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const file = join(this.root, STAGED_CLEANUP_FILE);
     const temp = `${file}.${process.pid}.tmp`;
-    await writeFile(temp, `${JSON.stringify(refs)}\n`, { mode: 0o600 });
+    await writeFile(temp, `${JSON.stringify(entries)}\n`, { mode: 0o600 });
     await rename(temp, file);
   }
 }

@@ -46,6 +46,7 @@ import {
   googleSlotFolder,
   newGoogleSlot,
   removeGoogleSlot,
+  type StagedSecretEntry,
 } from "./store";
 
 export { GOOGLE_SIGN_IN_PROBE_WAIT_MS, type GoogleOwnClient } from "./googleAccount";
@@ -315,10 +316,18 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         entry !== except && entry.record()?.account.toLowerCase() === account.toLowerCase(),
     );
 
+  const expectedFor = (entry: StagedSecretEntry) =>
+    entry.version !== undefined || entry.revision !== undefined
+      ? {
+          ...(entry.version !== undefined ? { version: entry.version } : {}),
+          ...(entry.revision !== undefined ? { revision: entry.revision } : {}),
+        }
+      : undefined;
+
   /**
    * Deletes only the specifically tracked rejected staged client secret(s) once
-   * live custody is open, never touching active account credentials or sweeping
-   * unrelated hidden entries.
+   * live custody is open, conditioned on each staged entry's exact version/revision
+   * so ref reuse never deletes a newer credential and unrelated entries are never swept.
    */
   const drainStagedSecrets = (): Promise<void> => {
     if (hasStagedCleanup === false) return Promise.resolve();
@@ -330,17 +339,20 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         return;
       }
       hasStagedCleanup = true;
-      for (const ref of pending) {
+      for (const entry of pending) {
+        const expected = expectedFor(entry);
         if (
+          !expected &&
           all().some(
-            (account) => account.clients.read()?.secret === ref || account.record()?.key === ref,
+            (account) =>
+              account.clients.read()?.secret === entry.ref || account.record()?.key === entry.ref,
           )
         ) {
-          await stagedCleanup.remove(ref);
+          await stagedCleanup.remove(entry);
           continue;
         }
-        const forgotten = await options.keys.forgetHidden(ref).catch(() => false);
-        if (forgotten) await stagedCleanup.remove(ref);
+        const forgotten = await options.keys.forgetHidden(entry.ref, expected).catch(() => false);
+        if (forgotten) await stagedCleanup.remove(entry);
       }
       const remaining = await stagedCleanup.read();
       hasStagedCleanup = remaining.length > 0 || stagedCleanupVersion !== version;
@@ -406,14 +418,16 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     },
     recoveryFor,
     clearRecovery,
-    discardStagedSecret: async (ref) => {
+    discardStagedSecret: async (staged) => {
       stagedCleanupVersion += 1;
       hasStagedCleanup = true;
-      await stagedCleanup.add(ref);
-      const forgotten = await options.keys.forgetHidden(ref).catch(() => false);
+      await stagedCleanup.add(staged);
+      const forgotten = await options.keys
+        .forgetHidden(staged.ref, expectedFor(staged))
+        .catch(() => false);
       if (forgotten) {
         const version = stagedCleanupVersion;
-        await stagedCleanup.remove(ref);
+        await stagedCleanup.remove(staged);
         const remaining = await stagedCleanup.read();
         if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
       }

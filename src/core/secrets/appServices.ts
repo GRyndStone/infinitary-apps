@@ -201,6 +201,16 @@ export class SecretAppServices {
    * protection cannot keep it now.
    */
   async keepHidden(input: HiddenEntryInput): Promise<string | undefined> {
+    return (await this.keepHiddenEntry(input))?.ref;
+  }
+
+  /**
+   * Same write path as `keepHidden`, returning the exact `{ ref, version, revision }`
+   * identity of the newly sealed entry so delayed cleanup can guard against ref reuse.
+   */
+  async keepHiddenEntry(
+    input: HiddenEntryInput,
+  ): Promise<{ ref: string; version: number; revision: string } | undefined> {
     try {
       const owner = await this.host.ready(true);
       if (!owner) return undefined;
@@ -221,7 +231,9 @@ export class SecretAppServices {
           hidden,
         );
         if (written) this.unwritten.delete(written.ref);
-        return written?.ref;
+        return written
+          ? { ref: written.ref, version: written.version, revision: written.revision }
+          : undefined;
       }
       for (;;) {
         const ref = await this.freshReference(owner, input.label);
@@ -232,7 +244,8 @@ export class SecretAppServices {
             expectedRevision: null,
           })
           .finally(() => this.unwritten.delete(ref));
-        if (written) return written.ref;
+        if (written)
+          return { ref: written.ref, version: written.version, revision: written.revision };
         // Refused because another writer, such as the captain saving a secret,
         // took the reference after it was picked: the next pick passes it.
         if (!(await owner.protected.metadata()).some((entry) => entry.ref === ref))
@@ -288,15 +301,43 @@ export class SecretAppServices {
     return owner.protected.inspectEntries(refs);
   }
 
-  /** Forget a host consumer's hidden entry; the captain's own entries are never touched. */
-  async forgetHidden(ref: string): Promise<boolean> {
+  /**
+   * Forget a host consumer's hidden entry; the captain's own entries are never touched.
+   * When `expected` is provided, deletion is conditioned on that exact version/revision:
+   * if custody is open and `ref` is already absent or now holds a different entry, nothing
+   * is deleted and it answers `true` (that exact staged entry is already gone).
+   */
+  async forgetHidden(
+    ref: string,
+    expected?: { version?: number; revision?: string },
+  ): Promise<boolean> {
     try {
       const owner = await this.host.ready();
       if (!owner || (await owner.protected.status()) !== "available") return false;
       const current = (await owner.protected.metadata()).find((entry) => entry.ref === ref);
       if (!current) return true;
+      if (
+        (expected?.version !== undefined && current.version !== expected.version) ||
+        (expected?.revision !== undefined && current.revision !== expected.revision)
+      ) {
+        return true;
+      }
       if (current.discoverable) return false;
-      return await owner.protected.forgetSecret(ref, current.version, current.revision);
+      const targetVersion = expected?.version ?? current.version;
+      const targetRevision = expected?.revision ?? current.revision;
+      const deleted = await owner.protected.forgetSecret(ref, targetVersion, targetRevision);
+      if (deleted) return true;
+      if (expected && (await owner.protected.status()) === "available") {
+        const after = (await owner.protected.metadata()).find((entry) => entry.ref === ref);
+        if (
+          !after ||
+          (expected.version !== undefined && after.version !== expected.version) ||
+          (expected.revision !== undefined && after.revision !== expected.revision)
+        ) {
+          return true;
+        }
+      }
+      return false;
     } catch {
       return false;
     } finally {

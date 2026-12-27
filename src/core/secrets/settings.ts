@@ -433,6 +433,7 @@ export class SecretsSettings {
       return { protected: protectedOwner, requests };
     });
     this.opening = opening;
+    let becameAvailable = false;
     try {
       const opened = await opening;
       const still = this.owner;
@@ -461,10 +462,13 @@ export class SecretsSettings {
         );
       this.gives.cutOff(opened.protected.cutOff());
       await this.appServices.sweepUnnamed(opened);
-      if (opened.protected.availability === "available") await this.notifyAvailable();
+      becameAvailable = opened.protected.availability === "available";
       return this.owner;
     } finally {
       if (this.opening === opening) this.opening = undefined;
+      // Never await consumer cleanup inside ready(): a cleanup listener that calls
+      // forgetHidden() -> ready() would deadlock against this.opening.
+      if (becameAvailable) queueMicrotask(() => void this.notifyAvailable());
     }
   }
 
@@ -1532,6 +1536,12 @@ export class SecretsSettings {
     return this.appServices.keepHidden(input);
   }
 
+  keepHiddenEntry(
+    input: HiddenEntryInput,
+  ): Promise<{ ref: string; version: number; revision: string } | undefined> {
+    return this.appServices.keepHiddenEntry(input);
+  }
+
   reference(label: string): Promise<string | undefined> {
     return this.appServices.reference(label);
   }
@@ -1569,7 +1579,7 @@ export class SecretsSettings {
     };
   }
 
-  forgetHidden(ref: string): Promise<boolean> {
-    return this.appServices.forgetHidden(ref);
+  forgetHidden(ref: string, expected?: { version?: number; revision?: string }): Promise<boolean> {
+    return this.appServices.forgetHidden(ref, expected);
   }
 }

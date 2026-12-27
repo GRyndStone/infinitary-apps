@@ -15,6 +15,19 @@ import type { KeyUnavailable, UseState } from "../secrets/requests";
  * ("Programs that keep running"), so neither use asks. `SecretsSettings`
  * implements it; a run without Secrets keeps no key.
  */
+/** Exact identity of one written hidden entry, so delayed cleanup never deletes a reused ref. */
+export type HiddenSecretIdentity = {
+  ref: string;
+  version: number;
+  revision: string;
+};
+
+/** Optional version/revision guard for `forgetHidden` so a delayed forget only deletes that exact record. */
+export type ForgetHiddenExpected = {
+  version?: number;
+  revision?: string;
+};
+
 export interface IntegrationKeys {
   /** Whether this run keeps Secrets at all; it never opens the storage to answer. */
   shown(): boolean;
@@ -33,10 +46,25 @@ export interface IntegrationKeys {
     /** The app service it belongs to, when not an Integrations sign-in. */
     consumer?: SecretConsumer;
   }): Promise<string | undefined>;
+  /**
+   * Like `keepHidden`, returning the written record's exact `{ ref, version, revision }`
+   * identity so a caller can later condition `forgetHidden` on that exact staged entry.
+   */
+  keepHiddenEntry?(input: {
+    ref?: string;
+    label: string;
+    value: Buffer;
+    forProgram?: true;
+    consumer?: SecretConsumer;
+  }): Promise<HiddenSecretIdentity | undefined>;
   /** Every key kept for a program, so the binding can forget one nothing names; undefined when Secrets cannot answer now. */
   programKeys(): Promise<string[] | undefined>;
-  /** Forget a key the integration kept; answers whether it is gone. */
-  forgetHidden(ref: string): Promise<boolean>;
+  /**
+   * Forget a key the integration kept; answers whether it is gone. When `expected`
+   * is provided, only deletes the entry if its version/revision still match under
+   * open custody (returning true without mutating if already absent or replaced).
+   */
+  forgetHidden(ref: string, expected?: ForgetHiddenExpected): Promise<boolean>;
   /** Code registered once at composition; never data from an agent or a renderer. */
   registerBroker(broker: SecretBroker): void;
   /**

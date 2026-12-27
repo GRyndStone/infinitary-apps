@@ -66,6 +66,7 @@ import {
   GoogleClientStore,
   type GoogleSignInRecord,
   GoogleSignInStore,
+  type StagedSecretEntry,
 } from "./store";
 import { googleWaits } from "./waits";
 
@@ -236,11 +237,11 @@ export type GoogleShared = {
   /** Invalidates any active client-recovery binding held for `accountId`. */
   clearRecovery: (accountId: string) => void;
   /**
-   * Forgets a rejected staged client secret; if custody is currently locked and
-   * `forgetHidden` returns false, tracks only that known ref for cleanup once
-   * custody unlocks.
+   * Forgets a rejected staged client secret conditioned on its exact version/revision;
+   * if custody is currently locked and `forgetHidden` returns false, tracks only that
+   * exact staged entry for cleanup once custody unlocks.
    */
-  discardStagedSecret: (ref: string) => Promise<void>;
+  discardStagedSecret: (staged: StagedSecretEntry) => Promise<void>;
 };
 
 /** The person's own Desktop app client, as they give it: its id and its secret. */
@@ -941,16 +942,25 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       !shared.secretKept(earlier.secret, self);
     // i18n-exempt: the Secrets entry's name, kept with the entry, as the sign-in's is
     const label = "Google client";
+    const keepInput = {
+      ...(inPlace && earlier ? { ref: earlier.secret } : {}),
+      label,
+      value: secret,
+    };
+    const staged: StagedSecretEntry | undefined =
+      !keepCopy && options.keys.keepHiddenEntry
+        ? await options.keys.keepHiddenEntry(keepInput)
+        : undefined;
     const ref = keepCopy
       ? await keepCopy(label)
-      : await options.keys.keepHidden({
-          ...(inPlace && earlier ? { ref: earlier.secret } : {}),
-          label,
-          value: secret,
-        });
+      : staged
+        ? staged.ref
+        : !options.keys.keepHiddenEntry
+          ? await options.keys.keepHidden(keepInput)
+          : undefined;
     if (!ref) throw new Error(SECRETS_LOCKED);
     if (guard && !guard.canPublish()) {
-      await shared.discardStagedSecret(ref);
+      await shared.discardStagedSecret(staged ?? { ref });
       options.changed();
       throw new Error(m.integrationsMcpEditChanged());
     }
