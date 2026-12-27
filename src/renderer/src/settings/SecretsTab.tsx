@@ -276,7 +276,6 @@ function SecretsPage() {
   }, [noPassword, unopened, refresh]);
   const act: Act = async (input) => {
     setActError(null);
-    setEntryError(null);
     setPairedCopyMessage(null);
     setBusy(true);
     try {
@@ -683,9 +682,13 @@ function SecretsPage() {
                 entry={editing === "new" ? undefined : editing}
                 alwaysOffered={view.alwaysAllowed !== undefined}
                 alwaysRefusal={alwaysAddRefusal(view, there)}
-                onError={setEntryError}
+                onError={(refused) => {
+                  setPairedCopyMessage(null);
+                  setEntryError(refused);
+                }}
                 onCancel={finishEntry}
                 onSaved={(next) => {
+                  setPairedCopyMessage(null);
                   setView(next);
                   finishEntry();
                 }}
@@ -1359,7 +1362,7 @@ function SecureEntry({
   alwaysOffered: boolean;
   /** Why a new secret cannot start at Always allowed here (docs/secrets.md, "Always allowed"). */
   alwaysRefusal?: string;
-  onError: (message: string | null) => void;
+  onError: (message: string) => void;
   onCancel: () => void;
   onSaved: (view: SecretsView) => void;
 }) {
@@ -1402,7 +1405,6 @@ function SecureEntry({
     setValue("");
     setBusy(true);
     setError(null);
-    onError(null);
     try {
       const next = await window.infinitary.secrets.entry(input);
       const saved = next.entries.find((row) => row.ref === next.saved?.ref);
