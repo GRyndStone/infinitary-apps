@@ -681,4 +681,167 @@ describe("Google staged secret cleanup reopen order and ref-reuse safety", () =>
       ).toBe("ok");
     }
   }, 25_000);
+
+  it("late Add adopting a queued retired ref while locked survives unlock and renews cleanly while unrelated entries stay intact", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    const unrelatedRef = await world.keys.keys.keepHidden({
+      label: "Other service token",
+      value: Buffer.from("unrelated-late-add-secret", "utf8"),
+    });
+    if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
+
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    await world.integrations.signIn("google", NOTICE_ACCEPTED);
+    await probeArrived(world);
+    const earlier = new GoogleClientStore(world.dir).read();
+    if (!earlier) throw new Error("expected original client record");
+    const earlierIdentity = await world.keys.keys.hiddenEntryIdentity(earlier.secret);
+    if (!earlierIdentity) throw new Error("expected original hidden entry identity");
+
+    // Leave Add open after a sign-in on the original row returns as SECOND_ACCOUNT.
+    world.google.knobs.account = SECOND_ACCOUNT;
+    await world.integrations.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+    expect(world.integrations.view().otherAccount).toMatchObject({
+      connection: "google",
+      account: SECOND_ACCOUNT,
+    });
+
+    // Replace the original row's client with a different client ID and relock right after staging
+    // so retirement of `earlier.secret` is queued in GoogleStagedCleanupStore.
+    const originalKeepHiddenEntry = world.keys.keys.keepHiddenEntry.bind(world.keys.keys);
+    let relockedOnce = false;
+    let replacementRef: string | undefined;
+    world.keys.keys.keepHiddenEntry = async (input) => {
+      const kept = await originalKeepHiddenEntry(input);
+      if (!relockedOnce && input.label === "Google client") {
+        relockedOnce = true;
+        replacementRef = kept?.ref;
+        world.keys.custody.state = "locked";
+      }
+      return kept;
+    };
+
+    await expect(
+      world.integrations.keepClient("google", SECOND_CLIENT_FILE, { connection: "google" }),
+    ).resolves.toBeDefined();
+    if (!replacementRef || replacementRef === earlier.secret)
+      throw new Error("expected replacement ref distinct from earlier ref");
+
+    const cleanupStore = new GoogleStagedCleanupStore(world.dir);
+    expect(await cleanupStore.read()).toEqual([earlierIdentity]);
+
+    // Accept Add while custody is STILL locked so the new row adopts `earlier.secret`.
+    const added = await world.integrations.answerOtherAccount("google", true);
+    if (!added.id) throw new Error("expected adopted account id");
+    const adoptedFolder = join(world.dir, GOOGLE_ACCOUNTS_FOLDER, added.id.slice("google-".length));
+    expect(new GoogleClientStore(adoptedFolder).read()).toEqual({
+      id: OWN_CLIENT_ID,
+      secret: earlier.secret,
+    });
+
+    // Unlock custody and drain via Secrets view: drain sees live ownership of `earlier.secret`,
+    // drops the cleanup record WITHOUT deleting the adopted vault secret, and preserves unrelated.
+    world.keys.custody.state = "open";
+    const unlockedView = await world.keys.keys.view();
+    expect(unlockedView.availability).toBe("available");
+    expect(await cleanupStore.read()).toEqual([]);
+    expect(existsSync(vaultValuePath(world.keys.dir, earlier.secret))).toBe(true);
+    expect(existsSync(vaultValuePath(world.keys.dir, replacementRef))).toBe(true);
+    expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+
+    // The adopted row renews cleanly using its adopted `earlier.secret`.
+    world.clock.now += 4_000_000;
+    await expect(world.integrations.check(added.id)).resolves.toBeDefined();
+    expect(world.integrations.view().integrations.find((row) => row.id === added.id)).toMatchObject(
+      {
+        account: SECOND_ACCOUNT,
+        health: "ok",
+        client: { kept: true },
+      },
+    );
+  }, 20_000);
+
+  it("lock -> open -> relock still captures the replaced client's exact identity during staging and retires only it on unlock", async () => {
+    const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+    const unrelatedRef = await world.keys.keys.keepHidden({
+      label: "Other service token",
+      value: Buffer.from("unrelated-lock-open-relock-secret", "utf8"),
+    });
+    if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
+
+    await world.integrations.keepClient("google", DESKTOP_FILE);
+    await world.integrations.signIn("google", NOTICE_ACCEPTED);
+    await probeArrived(world);
+    const earlier = new GoogleClientStore(world.dir).read();
+    if (!earlier) throw new Error("expected primary client");
+    corruptSealedEntry(world.keys.dir, earlier.secret);
+    const expectedEarlierIdentity = await world.keys.keys.hiddenEntryIdentity(earlier.secret);
+    if (!expectedEarlierIdentity) throw new Error("expected earlier hidden entry identity");
+
+    world.clock.now += 4_000_000;
+    await expect(world.integrations.check("google")).rejects.toThrow(
+      m.integrationsGoogleSetUpFirst(),
+    );
+    const recovery = world.integrations.view().integrations.find((row) => row.id === "google")
+      ?.client?.recovery;
+    if (!recovery) throw new Error("expected recovery token");
+
+    // Start LOCKED so the initial pre-staging hiddenEntryIdentity() returns undefined; open
+    // custody for keepHiddenEntry() staging; relock immediately before retirement runs.
+    const originalIdentity = world.keys.keys.hiddenEntryIdentity.bind(world.keys.keys);
+    const originalKeepHiddenEntry = world.keys.keys.keepHiddenEntry.bind(world.keys.keys);
+    let preReadWasUndefined = false;
+    world.keys.keys.hiddenEntryIdentity = async (ref) => {
+      const result = await originalIdentity(ref);
+      if (ref === earlier.secret && result === undefined) preReadWasUndefined = true;
+      return result;
+    };
+    let cycled = false;
+    let newRef: string | undefined;
+    world.keys.keys.keepHiddenEntry = async (input) => {
+      if (!cycled && input.label === "Google client") {
+        cycled = true;
+        world.keys.custody.state = "open";
+        const kept = await originalKeepHiddenEntry(input);
+        newRef = kept?.ref;
+        world.keys.custody.state = "locked";
+        return kept;
+      }
+      return originalKeepHiddenEntry(input);
+    };
+
+    world.keys.custody.state = "locked";
+    await expect(
+      world.integrations.keepClient("google", DESKTOP_FILE, { recovery }),
+    ).resolves.toBeDefined();
+    expect(preReadWasUndefined).toBe(true);
+    if (!newRef || newRef === earlier.secret) throw new Error("expected fresh published ref");
+    expect(new GoogleClientStore(world.dir).read()).toEqual({
+      id: OWN_CLIENT_ID,
+      secret: newRef,
+    });
+
+    // While relocked: exact { ref, version, revision } is recorded in GoogleStagedCleanupStore.
+    const cleanupStore = new GoogleStagedCleanupStore(world.dir);
+    expect(await cleanupStore.read()).toEqual([expectedEarlierIdentity]);
+    expect(existsSync(vaultValuePath(world.keys.dir, earlier.secret))).toBe(true);
+    expect(existsSync(vaultValuePath(world.keys.dir, newRef))).toBe(true);
+    expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+
+    // Unlocking retires ONLY the replaced entry and leaves newRef + unrelatedRef intact.
+    world.keys.custody.state = "open";
+    const unlockedView = await world.keys.keys.view();
+    expect(unlockedView.availability).toBe("available");
+    expect(await cleanupStore.read()).toEqual([]);
+    expect(existsSync(vaultValuePath(world.keys.dir, earlier.secret))).toBe(false);
+    expect(existsSync(vaultValuePath(world.keys.dir, newRef))).toBe(true);
+    expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+
+    // Repaired connection renews cleanly.
+    world.clock.now += 4_000_000;
+    await expect(world.integrations.check("google")).resolves.toBeDefined();
+    expect(world.integrations.view().integrations.find((row) => row.id === "google")?.health).toBe(
+      "ok",
+    );
+  }, 20_000);
 });

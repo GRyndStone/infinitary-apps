@@ -49,6 +49,8 @@ export interface IntegrationKeys {
   /**
    * Like `keepHidden`, returning the written record's exact `{ ref, version, revision }`
    * identity so a caller can later condition `forgetHidden` on that exact staged entry.
+   * When `inspectRef` is given, also captures that hidden entry's identity while custody
+   * is open during the write.
    */
   keepHiddenEntry?(input: {
     ref?: string;
@@ -56,7 +58,8 @@ export interface IntegrationKeys {
     value: Buffer;
     forProgram?: true;
     consumer?: SecretConsumer;
-  }): Promise<HiddenSecretIdentity | undefined>;
+    inspectRef?: string;
+  }): Promise<(HiddenSecretIdentity & { inspected?: HiddenSecretIdentity }) | undefined>;
   /**
    * Reads the current `{ ref, version, revision }` identity of one hidden entry under
    * open custody so a caller can retire a replaced entry safely across a custody relock.

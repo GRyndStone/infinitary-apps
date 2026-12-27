@@ -207,10 +207,18 @@ export class SecretAppServices {
   /**
    * Same write path as `keepHidden`, returning the exact `{ ref, version, revision }`
    * identity of the newly sealed entry so delayed cleanup can guard against ref reuse.
+   * When `inspectRef` is supplied, also captures that hidden entry's identity while
+   * custody is open during the write so lock -> open -> relock never misses it.
    */
-  async keepHiddenEntry(
-    input: HiddenEntryInput,
-  ): Promise<{ ref: string; version: number; revision: string } | undefined> {
+  async keepHiddenEntry(input: HiddenEntryInput & { inspectRef?: string }): Promise<
+    | {
+        ref: string;
+        version: number;
+        revision: string;
+        inspected?: { ref: string; version: number; revision: string };
+      }
+    | undefined
+  > {
     try {
       const owner = await this.host.ready(true);
       if (!owner) return undefined;
@@ -219,6 +227,15 @@ export class SecretAppServices {
         ...(input.forProgram ? { forProgram: true as const } : {}),
         ...(input.consumer ? { consumer: input.consumer } : {}),
         ...(input.source ? { source: input.source } : {}),
+      };
+      const inspect = async () => {
+        if (!input.inspectRef) return undefined;
+        const found = (await owner.protected.metadata()).find(
+          (entry) => entry.ref === input.inspectRef && !entry.discoverable,
+        );
+        return found
+          ? { ref: found.ref, version: found.version, revision: found.revision }
+          : undefined;
       };
       if (input.ref) {
         const current = (await owner.protected.metadata()).find((entry) => entry.ref === input.ref);
@@ -237,6 +254,7 @@ export class SecretAppServices {
       }
       for (;;) {
         const ref = await this.freshReference(owner, input.label);
+        const inspected = await inspect();
         const written = await owner.protected
           .putSecret(ref, input.label, input.value, {
             ...hidden,
@@ -245,7 +263,12 @@ export class SecretAppServices {
           })
           .finally(() => this.unwritten.delete(ref));
         if (written)
-          return { ref: written.ref, version: written.version, revision: written.revision };
+          return {
+            ref: written.ref,
+            version: written.version,
+            revision: written.revision,
+            ...(inspected ? { inspected } : {}),
+          };
         // Refused because another writer, such as the captain saving a secret,
         // took the reference after it was picked: the next pick passes it.
         if (!(await owner.protected.metadata()).some((entry) => entry.ref === ref))
