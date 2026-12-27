@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { hashFile } from "../homeMove/record";
+import { DATABASE_SIDECARS, hashFile } from "../homeMove/record";
+import type { Known } from "./known";
 import { copyPinned, pinRead } from "./pinnedCopy";
 
 /** Quiet window after a non-pages database's last watch touch before backing it up. */
@@ -13,7 +15,7 @@ export const OTHER_DB_MAX_WAIT_MS = 60_000;
 export type BackedUpDb =
   | { kind: "ok"; copy: string; size: number; sha256: string }
   | { kind: "gone" }
-  | { kind: "busy" };
+  | { kind: "refused"; transient: boolean; error: string };
 
 type PendingTouch = { firstAt: number; lastAt: number };
 
@@ -101,6 +103,74 @@ export class DatabaseDebounce {
   }
 }
 
+/** Reading or staging a record file failed locally (e.g. ENOSPC or a locked DB): retry without emitting `gone` or dropping follower state. */
+export class SnapshotRefused extends Error {
+  constructor(
+    readonly path: string,
+    reason: string,
+  ) {
+    // i18n-exempt: internal standby log message, never shown to users.
+    super(`snapshot refused for ${path}: ${reason}`);
+    this.name = "SnapshotRefused";
+  }
+}
+
+export function isMissingFile(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+export async function isConfirmedAbsent(abs: string, error: unknown): Promise<boolean> {
+  if (isMissingFile(error)) return true;
+  try {
+    return !(await lstat(abs)).isFile();
+  } catch (statError) {
+    return isMissingFile(statError);
+  }
+}
+
+/**
+ * Whether a file is a database by its name or the files SQLite keeps beside
+ * it, without opening it: a plain read of a database file in a process that
+ * holds it would drop SQLite's locks there.
+ */
+export function looksLikeDatabase(abs: string): boolean {
+  if (/\.(db|sqlite|sqlite3)$/.test(abs)) return true;
+  return DATABASE_SIDECARS.some((suffix) => existsSync(`${abs}${suffix}`));
+}
+
+/** Resolves a follower's known metadata for `path`, accounting for earlier updates or parent deletions in the same batch. */
+export function knownInBatch(
+  sent: ReadonlyMap<string, Known>,
+  sentNow: ReadonlyMap<string, Known | null>,
+  path: string,
+): Known | undefined {
+  let current = sent.get(path);
+  for (const [changed, value] of sentNow) {
+    if (changed === path) current = value ?? undefined;
+    else if (value === null && path.startsWith(`${changed}/`)) current = undefined;
+  }
+  return current;
+}
+
+/** Applies a committed batch's sent entries to `sent`, invalidating descendant keys whenever a parent path is deleted. */
+export function applySentUpdates(
+  sent: Map<string, Known>,
+  sentNow: ReadonlyMap<string, Known | null>,
+): void {
+  for (const [path, value] of sentNow) {
+    if (value) {
+      sent.set(path, value);
+    } else {
+      sent.delete(path);
+      const prefix = `${path}/`;
+      for (const key of [...sent.keys()]) {
+        if (key.startsWith(prefix)) sent.delete(key);
+      }
+    }
+  }
+}
+
 function isTransientSqliteLock(error: unknown): boolean {
   const code = (error as { code?: unknown } | undefined)?.code;
   return (
@@ -111,30 +181,45 @@ function isTransientSqliteLock(error: unknown): boolean {
 
 /**
  * Backs up a non-pages SQLite database page-by-page into `dest` through a
- * pinned read, never holding the whole database in memory, then hashes `dest`.
+ * fail-fast pinned read (`timeout: 0`, so a locked external database never
+ * stalls the main thread), never holding the whole database in memory, then
+ * hashes `dest`. Returns `gone` only on confirmed absence; staging/read/disk
+ * failures return `refused` so callers retry instead of deleting standby copies.
  */
 export async function backupDatabaseTo(abs: string, dest: string): Promise<BackedUpDb> {
   try {
-    if (!lstatSync(abs).isFile()) return { kind: "gone" };
-  } catch {
-    return { kind: "gone" };
+    if (!(await lstat(abs)).isFile()) return { kind: "gone" };
+  } catch (error) {
+    if (isMissingFile(error)) return { kind: "gone" };
+    return {
+      kind: "refused",
+      transient: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
-  mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   let reader: ReturnType<typeof pinRead> | undefined;
   try {
-    reader = pinRead(abs);
+    await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
+    reader = pinRead(abs, { timeout: 0 });
     await copyPinned(reader, dest);
     reader.close();
     reader = undefined;
-    const size = statSync(dest).size;
+    const { size } = await stat(dest);
     const sha256 = await hashFile(dest);
     return { kind: "ok", copy: dest, size, sha256 };
   } catch (error) {
     reader?.close();
-    rmSync(dest, { force: true });
-    if (!existsSync(abs)) return { kind: "gone" };
-    if (isTransientSqliteLock(error)) return { kind: "busy" };
-    return { kind: "gone" };
+    await rm(dest, { force: true }).catch(() => {});
+    const absent = await lstat(abs).then(
+      (facts) => !facts.isFile(),
+      (statError) => isMissingFile(statError),
+    );
+    if (absent) return { kind: "gone" };
+    return {
+      kind: "refused",
+      transient: isTransientSqliteLock(error),
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -151,13 +236,16 @@ type SharedEntry = {
 export class SharedDatabaseBackups {
   private readonly active = new Map<string, SharedEntry>();
 
-  constructor(private readonly dir: () => string) {}
+  constructor(
+    private readonly dir: () => string,
+    private readonly backup: (abs: string, dest: string) => Promise<BackedUpDb> = backupDatabaseTo,
+  ) {}
 
   async use<T>(key: string, abs: string, read: (backup: BackedUpDb) => Promise<T>): Promise<T> {
     let entry = this.active.get(key);
     if (!entry) {
       const dest = join(this.dir(), randomUUID());
-      entry = { promise: backupDatabaseTo(abs, dest), refs: 0 };
+      entry = { promise: this.backup(abs, dest), refs: 0 };
       this.active.set(key, entry);
     }
     entry.refs += 1;
@@ -169,7 +257,7 @@ export class SharedDatabaseBackups {
       entry.refs -= 1;
       if (entry.refs === 0) {
         if (this.active.get(key) === entry) this.active.delete(key);
-        if (backup?.kind === "ok") rmSync(backup.copy, { force: true });
+        if (backup?.kind === "ok") await rm(backup.copy, { force: true }).catch(() => {});
       }
     }
   }

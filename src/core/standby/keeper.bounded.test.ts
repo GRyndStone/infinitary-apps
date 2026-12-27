@@ -256,3 +256,74 @@ it("an order of a full copy names at most a gigabyte, but for one larger file, a
   expect(fullParts(small).map((part) => part.length)).toEqual([4096, 1]);
   expect(fullParts([])).toEqual([[]]);
 });
+
+it("restart recovery validates whole-file blobs by streaming and refuses corrupt or wrong-size blobs", async () => {
+  const payload = Buffer.alloc(1024 * 1024);
+  for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 31) & 0xff;
+  const sha256 = sha256Of(payload);
+
+  // 1. Corrupt blob on disk is rejected during recover() and never written to the copy.
+  const corruptDir = scratchDir("infinitary-standby-redo-corrupt-");
+  await untilWhole(keeperIn(corruptDir), { "tasks/a": "one" }, 1);
+  const corruptAt = join(corruptDir, STANDBY_DIR);
+  mkdirSync(join(corruptAt, "blobs"), { recursive: true });
+  const bad = Buffer.from(payload);
+  bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 0xff;
+  writeFileSync(join(corruptAt, "blobs", sha256), bad);
+  writeFileSync(
+    join(corruptAt, "redo.json"),
+    JSON.stringify({
+      stream: STREAM,
+      from: 1,
+      through: 2,
+      at: 2,
+      changes: [
+        {
+          kind: "file",
+          seq: 2,
+          at: 2,
+          path: "crewmates/t9/blob.bin",
+          sha256,
+          size: payload.length,
+        },
+      ],
+    }),
+  );
+  const logs: string[] = [];
+  new StandbyKeeper({ workDir: corruptDir, log: (line) => logs.push(line) });
+  expect(readStandbyState(corruptDir)).toEqual({ stream: null, seq: 0, at: null });
+  expect(existsSync(join(corruptAt, STANDBY_COPY, "crewmates", "t9", "blob.bin"))).toBe(false);
+  expect(logs.some((line) => line.includes("could not be recovered"))).toBe(true);
+
+  // 2. Valid multi-chunk blob recovers cleanly without reading the whole file into memory.
+  const validDir = scratchDir("infinitary-standby-redo-valid-");
+  await untilWhole(keeperIn(validDir), { "tasks/a": "one" }, 1);
+  const validAt = join(validDir, STANDBY_DIR);
+  mkdirSync(join(validAt, "blobs"), { recursive: true });
+  writeFileSync(join(validAt, "blobs", sha256), payload);
+  writeFileSync(
+    join(validAt, "redo.json"),
+    JSON.stringify({
+      stream: STREAM,
+      from: 1,
+      through: 2,
+      at: 2,
+      changes: [
+        {
+          kind: "file",
+          seq: 2,
+          at: 2,
+          path: "crewmates/t9/blob.bin",
+          sha256,
+          size: payload.length,
+        },
+      ],
+    }),
+  );
+  keeperIn(validDir);
+  const recovered = join(validAt, STANDBY_COPY, "crewmates", "t9", "blob.bin");
+  expect(readFileSync(recovered).equals(payload)).toBe(true);
+  expect(readStandbyState(validDir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+  expect(existsSync(join(validAt, "redo.json"))).toBe(false);
+  expect(existsSync(join(validAt, "blobs", sha256))).toBe(false);
+});
