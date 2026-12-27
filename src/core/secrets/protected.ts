@@ -1347,6 +1347,7 @@ export class ProtectedSecrets implements SecretsBackend {
     options: SecretMetadataInput & {
       expectedVersion?: number;
       expectedRevision?: string | null;
+      onReplaceLedgerUnreadable?: () => void;
     } = {},
   ): Promise<VaultEntry | undefined> {
     return this.change(async () => {
@@ -1361,12 +1362,14 @@ export class ProtectedSecrets implements SecretsBackend {
       )
         return undefined;
       if (!(await sourceCurrent(vault, options.source))) return undefined;
-      if (
-        previous?.discoverable &&
-        this.beforeReplaceCopies &&
-        (!(await this.beforeReplaceCopies()) || !(await this.custodyCurrent()))
-      )
-        return undefined;
+      if (previous?.discoverable && this.beforeReplaceCopies) {
+        const ready = await this.beforeReplaceCopies();
+        if (!(await this.custodyCurrent())) return undefined;
+        if (!ready) {
+          options.onReplaceLedgerUnreadable?.();
+          return undefined;
+        }
+      }
       // The epoch voids an approval being saved; secretWrites ends uses of this secret, even at a reused version.
       this.materialEpoch += 1;
       this.endReadAccess();

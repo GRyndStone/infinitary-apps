@@ -507,7 +507,7 @@ function SecretsPage() {
         )
       ) : (
         <>
-          {message && !view.copyLocked && (canWrite || recoveryNeeded) && (
+          {message && !view.copyLocked && (canWrite || recoveryNeeded) && editing === null && (
             <p role="status">{message}</p>
           )}
           {view.question?.handedOff && view.signedRemovalsHere && (
@@ -1399,8 +1399,8 @@ function SecureEntry({
         saved?.version === input.expectedVersion + 1 &&
         next.saved?.version === saved.version &&
         (!input.ref || saved.ref === input.ref) &&
-        // Setting Always allowed after the write says how that went instead of Saved.
-        (next.message === SECRETS_WORDS.saved || input.alwaysAllowed)
+        // Replacing a secret with connection copies, or setting Always allowed, reports that outcome instead of SECRETS_WORDS.saved.
+        (next.message === SECRETS_WORDS.saved || input.alwaysAllowed || Boolean(entry))
       )
         onSaved(next);
       else setError(next.message ?? SECRETS_WORDS.unavailable);
