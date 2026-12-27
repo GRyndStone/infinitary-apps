@@ -503,4 +503,182 @@ describe("Google staged secret cleanup reopen order and ref-reuse safety", () =>
       "ok",
     );
   }, 20_000);
+
+  it("successful same-client-ID recovery across custody relock retires only the unshared replaced entry on unlock while keeping shared and unrelated entries intact", async () => {
+    // 1. Unshared replaced entry: custody relocks after staging newRef and before retiring
+    //    earlier.secret -> publication succeeds, earlierIdentity is queued in
+    //    GoogleStagedCleanupStore, unlock deletes ONLY earlier.secret, and renewal succeeds.
+    {
+      const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+      const unrelatedRef = await world.keys.keys.keepHidden({
+        label: "Other service token",
+        value: Buffer.from("unrelated-replaced-secret", "utf8"),
+      });
+      if (!unrelatedRef) throw new Error("expected unrelated hidden entry");
+      const captainView = await world.keys.keys.put({
+        label: "Captain API key",
+        value: "sk-captain-replaced-9876",
+        environment: "",
+        alwaysAllowed: false,
+        expectedVersion: 0,
+        expectedRevision: null,
+      });
+      const captainRef = captainView.saved?.ref;
+      if (!captainRef) throw new Error("expected captain discoverable secret");
+
+      await world.integrations.keepClient("google", DESKTOP_FILE);
+      await world.integrations.signIn("google", NOTICE_ACCEPTED);
+      await probeArrived(world);
+
+      // Connect a second Google account with its own distinct client secret.
+      world.google.knobs.account = SECOND_ACCOUNT;
+      await world.integrations.keepClient("google", SECOND_CLIENT_FILE, { add: true });
+      const second = await world.integrations.signIn("google", NOTICE_ACCEPTED, { add: true });
+      await probeArrived(world);
+      const secondFolder = join(
+        world.dir,
+        GOOGLE_ACCOUNTS_FOLDER,
+        second.id.slice("google-".length),
+      );
+      const secondClient = new GoogleClientStore(secondFolder).read();
+      if (!secondClient) throw new Error("expected second account client");
+
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected primary client");
+      corruptSealedEntry(world.keys.dir, earlier.secret);
+      const earlierIdentity = await world.keys.keys.hiddenEntryIdentity(earlier.secret);
+      if (!earlierIdentity) throw new Error("expected earlier hidden entry identity");
+
+      world.clock.now += 4_000_000;
+      await expect(world.integrations.check("google")).rejects.toThrow(
+        m.integrationsGoogleSetUpFirst(),
+      );
+      const recovery = world.integrations.view().integrations.find((row) => row.id === "google")
+        ?.client?.recovery;
+      if (!recovery) throw new Error("expected primary recovery token");
+
+      // Relock live custody right after keepHiddenEntry writes the fresh secret and before
+      // keepClient retires the replaced unshared entry.
+      const originalKeepHiddenEntry = world.keys.keys.keepHiddenEntry.bind(world.keys.keys);
+      let relockedOnce = false;
+      let newRef: string | undefined;
+      world.keys.keys.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (!relockedOnce && input.label === "Google client") {
+          relockedOnce = true;
+          newRef = kept?.ref;
+          world.keys.custody.state = "locked";
+        }
+        return kept;
+      };
+
+      // Same-client-ID recovery publishes the fresh ref cleanly without undoing publication.
+      await expect(
+        world.integrations.keepClient("google", DESKTOP_FILE, { recovery }),
+      ).resolves.toBeDefined();
+      if (!newRef || newRef === earlier.secret)
+        throw new Error("expected fresh secret ref distinct from replaced ref");
+      expect(new GoogleClientStore(world.dir).read()).toEqual({
+        id: OWN_CLIENT_ID,
+        secret: newRef,
+      });
+
+      // While custody stays locked: custody was NOT bypassed and ONLY earlierIdentity is tracked.
+      const cleanupStore = new GoogleStagedCleanupStore(world.dir);
+      expect(await cleanupStore.read()).toEqual([earlierIdentity]);
+      expect(existsSync(vaultValuePath(world.keys.dir, earlier.secret))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, newRef))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, secondClient.secret))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, captainRef))).toBe(true);
+
+      // Unlock custody and read Secrets view: ONLY the retired earlier.secret is deleted.
+      world.keys.custody.state = "open";
+      const unlockedView = await world.keys.keys.view();
+      expect(unlockedView.availability).toBe("available");
+      expect(await cleanupStore.read()).toEqual([]);
+      expect(existsSync(vaultValuePath(world.keys.dir, earlier.secret))).toBe(false);
+      expect(existsSync(vaultValuePath(world.keys.dir, newRef))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, secondClient.secret))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, unrelatedRef))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, captainRef))).toBe(true);
+
+      // Both the repaired primary account and the second account renew cleanly.
+      world.clock.now += 4_000_000;
+      await expect(world.integrations.check("google")).resolves.toBeDefined();
+      await expect(world.integrations.check(second.id)).resolves.toBeDefined();
+      expect(
+        world.integrations.view().integrations.find((row) => row.id === "google")?.health,
+      ).toBe("ok");
+      expect(
+        world.integrations.view().integrations.find((row) => row.id === second.id)?.health,
+      ).toBe("ok");
+    }
+
+    // 2. Shared replaced entry (adopted by a second account): guarded recovery across relock
+    //    and unlock NEVER queues or deletes the shared secret entry.
+    {
+      const world = await googleWorld(cleanup, undefined, false, undefined, undefined, false);
+      await world.integrations.keepClient("google", DESKTOP_FILE);
+      await world.integrations.signIn("google", NOTICE_ACCEPTED);
+      await probeArrived(world);
+
+      // Sign in as a second Google account on the primary row and Add it, adopting & sharing
+      // the primary client's secret ref.
+      world.google.knobs.account = SECOND_ACCOUNT;
+      await world.integrations.signIn("google", NOTICE_ACCEPTED, { connection: "google" });
+      await world.integrations.answerOtherAccount("google", true);
+
+      const earlier = new GoogleClientStore(world.dir).read();
+      if (!earlier) throw new Error("expected shared primary client");
+      const secondRow = world.integrations.view().integrations.find((row) => row.id !== "google");
+      if (!secondRow) throw new Error("expected adopted second account");
+      const secondFolder = join(
+        world.dir,
+        GOOGLE_ACCOUNTS_FOLDER,
+        secondRow.id.slice("google-".length),
+      );
+      expect(new GoogleClientStore(secondFolder).read()?.secret).toBe(earlier.secret);
+
+      corruptSealedEntry(world.keys.dir, earlier.secret);
+      world.clock.now += 4_000_000;
+      await expect(world.integrations.check("google")).rejects.toThrow(
+        m.integrationsGoogleSetUpFirst(),
+      );
+      const recovery = world.integrations.view().integrations.find((row) => row.id === "google")
+        ?.client?.recovery;
+      if (!recovery) throw new Error("expected recovery token on primary row");
+
+      const originalKeepHiddenEntry = world.keys.keys.keepHiddenEntry.bind(world.keys.keys);
+      let relockedOnce = false;
+      let newRef: string | undefined;
+      world.keys.keys.keepHiddenEntry = async (input) => {
+        const kept = await originalKeepHiddenEntry(input);
+        if (!relockedOnce && input.label === "Google client") {
+          relockedOnce = true;
+          newRef = kept?.ref;
+          world.keys.custody.state = "locked";
+        }
+        return kept;
+      };
+
+      await expect(
+        world.integrations.keepClient("google", DESKTOP_FILE, { recovery }),
+      ).resolves.toBeDefined();
+      if (!newRef || newRef === earlier.secret) throw new Error("expected new ref for primary");
+
+      const cleanupStore = new GoogleStagedCleanupStore(world.dir);
+      expect(await cleanupStore.read()).toEqual([]);
+
+      world.keys.custody.state = "open";
+      await world.keys.keys.view();
+      expect(existsSync(vaultValuePath(world.keys.dir, earlier.secret))).toBe(true);
+      expect(existsSync(vaultValuePath(world.keys.dir, newRef))).toBe(true);
+      world.clock.now += 4_000_000;
+      await expect(world.integrations.check("google")).resolves.toBeDefined();
+      expect(
+        world.integrations.view().integrations.find((row) => row.id === "google")?.health,
+      ).toBe("ok");
+    }
+  }, 25_000);
 });
