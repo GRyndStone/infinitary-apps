@@ -1,3 +1,4 @@
+import { FORGE_SECTION_WORDS } from "@shared/forges";
 import * as m from "@shared/i18n/messages.generated";
 import type { IntegrationView } from "@shared/integrations";
 import { describe, expect, it } from "vitest";
@@ -130,7 +131,7 @@ describe("Google row states in Settings -> Integrations", () => {
     });
   });
 
-  it("identifies Google rows that need client setup", () => {
+  it("identifies Google rows that need client setup and aligns row status and accessible label with Set up again", () => {
     expect(googleRowNeedsSetup({ kind: "google", client: { kept: false } })).toBe(true);
     expect(googleRowNeedsSetup({ kind: "google", client: { kept: false, runClient: true } })).toBe(
       false,
@@ -140,5 +141,28 @@ describe("Google row states in Settings -> Integrations", () => {
     ).toBe(true);
     expect(googleRowNeedsSetup({ kind: "google", client: { kept: true } })).toBe(false);
     expect(googleRowNeedsSetup({ kind: "github", client: { kept: false } })).toBe(false);
+
+    const missingClient = integrationRowView({
+      ...GOOGLE_BASE,
+      health: "needs_reauth",
+      client: { kept: false },
+    });
+    expect(missingClient).toMatchObject({
+      tone: "danger",
+      reauth: true,
+      label: m.integrationsGoogleSetUpAgain(),
+      problem: { tone: "danger", text: m.integrationsGoogleSetUpAgain() },
+    });
+
+    const keptClientReauth = integrationRowView({
+      ...GOOGLE_BASE,
+      health: "needs_reauth",
+      client: { kept: true },
+    });
+    expect(keptClientReauth).toMatchObject({
+      tone: "danger",
+      reauth: true,
+      problem: { tone: "danger", text: FORGE_SECTION_WORDS.reauth },
+    });
   });
 });

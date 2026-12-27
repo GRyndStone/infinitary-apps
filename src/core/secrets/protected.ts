@@ -1587,6 +1587,45 @@ export class ProtectedSecrets implements SecretsBackend {
     return `${this.ready.authority.authority.home}:${this.recoveries}:${this.secretWrites.of([ref])}`;
   }
 
+  /**
+   * Re-verifies a prior missing-secret decision against live custody, every
+   * required ref's generation, and the current vault entries on disk.
+   * Returns `"confirmed"` only when custody is still open, every required ref
+   * kept its observed generation, and the exact same refs remain absent
+   * (`ENOENT`) while all other required refs still pass metadata MAC + sealed
+   * AES-256-GCM verification.
+   */
+  async confirmAbsence(
+    expectedGenerations: Readonly<Record<string, string>>,
+    expectedMissing: readonly string[],
+  ): Promise<"confirmed" | "locked" | "unreadable" | "changed"> {
+    if (this.recovering || this.retired || !this.ready) return "unreadable";
+    const liveBefore = await this.status().catch(() => "unavailable" as const);
+    if (liveBefore === "locked") return "locked";
+    if (liveBefore !== "available") return "unreadable";
+    const refs = Object.keys(expectedGenerations).sort();
+    const wanted = [...new Set(expectedMissing)].sort();
+    if (refs.length === 0 || wanted.length === 0) return "changed";
+    for (const ref of refs) {
+      if (this.secretGeneration(ref) !== expectedGenerations[ref]) return "changed";
+    }
+    const inspected = await this.ready.vault.inspectEntries(refs);
+    const liveAfter = await this.status().catch(() => "unavailable" as const);
+    if (liveAfter === "locked") return "locked";
+    if (liveAfter !== "available") return "unreadable";
+    for (const ref of refs) {
+      if (this.secretGeneration(ref) !== expectedGenerations[ref]) return "changed";
+    }
+    if (inspected.kind === "unreadable") return "unreadable";
+    if (inspected.kind !== "missing") return "changed";
+    if (
+      inspected.missing.length !== wanted.length ||
+      inspected.missing.some((ref, index) => ref !== wanted[index])
+    )
+      return "changed";
+    return "confirmed";
+  }
+
   /** Custody is read again at every consumption: a locked or replaced root stops the use. */
   private async custodyCurrent(): Promise<boolean> {
     const ready = this.ready;

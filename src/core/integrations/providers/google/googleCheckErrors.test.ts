@@ -62,7 +62,8 @@ describe("Google Check now error propagation", () => {
     await world.integrations.signIn("google", NOTICE_ACCEPTED);
     await probeArrived(world);
 
-    // 1. Open vault with a corrupt sealed Google sign-in value: must report secrets-unreadable, NOT unreachable.
+    // 1. Open vault with a corrupt sealed Google sign-in value: both row AND Check now error must
+    //    report unreadable Secrets copy, never SECRETS_LOCKED ("Unlock or set it up") or unreachable.
     const signIn = new GoogleSignInStore(world.dir).read();
     if (!signIn?.key) throw new Error("expected sign-in key ref");
     const savedRaw = readFileSync(
@@ -72,7 +73,9 @@ describe("Google Check now error propagation", () => {
     corruptSealedEntry(world.keys.dir, signIn.key);
     world.clock.now += 4_000_000;
 
-    await expect(world.integrations.check("google")).rejects.toThrow(SECRETS_LOCKED);
+    await expect(world.integrations.check("google")).rejects.toThrow(
+      m.integrationsMcpKeyUnreadable(),
+    );
     expect(world.integrations.view().integrations[0]).toMatchObject({
       health: "unavailable",
       unavailableCause: "secrets-unreadable",

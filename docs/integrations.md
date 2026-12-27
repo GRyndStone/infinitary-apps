@@ -813,15 +813,24 @@ and `unavailable` when Google cannot be reached or fails,
 when any required vault file is corrupt (invalid JSON, bad MAC or damaged sealed ciphertext),
 or when Secrets is locked or uninitialized.
 When Secrets is open and `google-client`'s hidden entry is missing during renewal or token exchange,
-Google clears the orphaned `google-client.json` only while the client and custody generations captured before that use still hold (so a delayed failure cannot delete a client re-saved in place),
-transitions the sign-in to `needs_reauth` and asks to set up the client again instead of reporting locked Secrets;
-when only `google-sign-in` is missing,
+Google re-verifies live custody,
+every required secret's generation,
+vault entries,
+and client/account state (`confirmAbsence`) before committing any cleanup or recovery transition (so a delayed failure after a custody lock,
+corruption,
+account change,
+or credential restore discards both stale writes and stale recovery instructions),
+clears the orphaned `google-client.json`,
+transitions the sign-in to `needs_reauth` and asks to set up the client again;
+when only `google-sign-in` is missing under the same live check,
 `google-client.json` stays intact and the row transitions to `needs_reauth`.
 When renewal or a probe leaves Google `unavailable`,
 the connection records a closed per-connection `unavailableCause` (`secrets-locked`,
 `secrets-unreadable`,
 or `unreachable`,
-omitted for views and phones without `integration-unavailable-cause`) and clears it on recovery or re-auth.
+omitted for views and phones without `integration-unavailable-cause`),
+matches both row status and action error copy to that cause,
+and clears it on recovery or re-auth.
 `Check now` propagates fatal probe failures (locked Secrets,
 missing hidden credentials or unreachable Google) to Settings after pushing updated row health,
 while still resolving cleanly for in-row MCP refusals (`client.mcp`) and refused clients (`client.refused`).
@@ -1040,7 +1049,9 @@ A Google row whose health is `unavailable` draws an amber warning dot with high-
 `secrets-unreadable`,
 `unreachable`,
 or neutral unavailable when absent) and an inline Check now button (or Set up again when Google has no client) instead of a green Signed in badge.
-A Google row in `needs_reauth` without a kept client shows Set up again as its primary action and omits Sign in again from its row menu until a client is kept.
+A Google row in `needs_reauth` without a kept client shows Set up again for its status,
+accessible dot label,
+and primary action and omits Sign in again from its row menu until a client is kept.
 An MCP program's row says it runs on the first mate's computer and an address server's names its host, both from the typed `runsAt` the core sends with the row, never from reading its command; the whole command is one press deeper, in a mono line under its actions in the open row and in Edit command.
 A row's chevron opens its actions under their group lines ("Group rules"), each with what it does, its rule and a switch, then what it can tell, and its menu checks it now, pauses or resumes it, sets its Use on ("Use on"), offers Edit command for local MCP servers, or signs out and removes it.
 Its foot's chips connect a kind not yet connected: the "MCP server" chip is always there, and its form takes a name and what the server runs, and Connect opens the new row on the server's tools, or says in the form why it could not; for a server that asks for a sign-in, Connect opens its page first ("MCP servers that sign in"), and the Notion, Linear, Atlassian and Slack picks beside the chip connect with one press.

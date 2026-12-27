@@ -172,15 +172,18 @@ export class SecretAppServices {
     // Always allow sets its secrets once the use has begun: the consumer's next use waits for that save.
     await this.host.deciding.get(`use-${final.request}`);
     if (final.state === "unavailable") {
-      const missing = options?.reportMissing
-        ? owner.requests.missingSecrets(final.request)
-        : undefined;
-      const missingGenerations = options?.reportMissing
-        ? owner.requests.missingGenerations(final.request)
-        : undefined;
+      const why = await whyOf(owner, owner.requests.gone(final.request));
+      const missing =
+        options?.reportMissing && why === "gone"
+          ? owner.requests.missingSecrets(final.request)
+          : undefined;
+      const missingGenerations =
+        options?.reportMissing && why === "gone"
+          ? owner.requests.missingGenerations(final.request)
+          : undefined;
       return {
         state: final.state,
-        why: await whyOf(owner, owner.requests.gone(final.request)),
+        why,
         ...(missing ? { missing } : {}),
         ...(missingGenerations ? { missingGenerations } : {}),
       };
@@ -268,9 +271,14 @@ export class SecretAppServices {
     }
   }
 
-  /** Current custody/write generation of `ref` on the live owner, or undefined when unavailable. */
-  secretGeneration(ref: string): string | undefined {
-    return this.host.owner()?.protected.secretGeneration(ref);
+  /** Re-verifies a prior missing-secret observation against live custody and every required ref. */
+  async confirmAbsence(
+    expectedGenerations: Readonly<Record<string, string>>,
+    expectedMissing: readonly string[],
+  ): Promise<"confirmed" | "locked" | "unreadable" | "changed"> {
+    const owner = this.host.owner();
+    if (!owner) return "unreadable";
+    return owner.protected.confirmAbsence(expectedGenerations, expectedMissing);
   }
 
   /** Forget a host consumer's hidden entry; the captain's own entries are never touched. */
@@ -303,9 +311,10 @@ export class SecretAppServices {
   }
 }
 
-/** Why a use answered unavailable: a secret no longer kept, a lock read now, or anything else. */
+/** Why a use answered unavailable: live custody lock/unavailability outranks an earlier gone reading. */
 async function whyOf(owner: Owner, gone: boolean): Promise<KeyUnavailable> {
-  if (gone) return "gone";
   const status = await owner.protected.status().catch(() => "unavailable" as const);
-  return status === "locked" ? "locked" : "unreadable";
+  if (status === "locked") return "locked";
+  if (status !== "available") return "unreadable";
+  return gone ? "gone" : "unreadable";
 }

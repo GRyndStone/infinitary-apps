@@ -121,6 +121,21 @@ export function integrationRowView(
       problem: { tone: "warn", text },
     };
   }
+  if (
+    integration.kind === "google" &&
+    integration.health === "needs_reauth" &&
+    googleRowNeedsSetup(integration)
+  ) {
+    const setup = m.integrationsGoogleSetUpAgain();
+    return {
+      tone: "danger",
+      label: setup,
+      reauth: true,
+      unavailable: false,
+      badge: m.settingsIntegrationsSignedIn(),
+      problem: { tone: "danger", text: setup },
+    };
+  }
   if (integration.kind !== "mcp") {
     const row = forgeRowView({ name: integration.name, state: integration.health });
     const problemText = row.reauth
@@ -265,7 +280,11 @@ export function IntegrationRow({
             {client.words}
           </span>
         ) : row.problem ? (
-          <span className="fm-forges-state" data-tone={row.problem.tone}>
+          <span
+            className="fm-forges-state"
+            data-tone={row.problem.tone}
+            data-integration-problem=""
+          >
             {row.problem.text}
           </span>
         ) : integration.paused ? (

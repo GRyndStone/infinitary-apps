@@ -1515,8 +1515,11 @@ export class SecretsSettings {
     return this.appServices.use(input, options);
   }
 
-  secretGeneration(ref: string): string | undefined {
-    return this.appServices.secretGeneration(ref);
+  confirmAbsence(
+    expectedGenerations: Readonly<Record<string, string>>,
+    expectedMissing: readonly string[],
+  ): Promise<"confirmed" | "locked" | "unreadable" | "changed"> {
+    return this.appServices.confirmAbsence(expectedGenerations, expectedMissing);
   }
 
   keepHidden(input: HiddenEntryInput): Promise<string | undefined> {
