@@ -29,6 +29,7 @@ import {
 import {
   type DirectoryScanIo,
   isPristineSlot,
+  POOL_PRESERVED_REF_PREFIX,
   slotHasUnreachableHistory,
   stripSlotDependencyTrees,
   WorktreePool,
@@ -482,11 +483,11 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
     });
     expect(await pool.acquire(repo, blockedTarget)).toBe(false);
 
-    // Checkout, unreachable HEAD, proof ref, and git worktree registration survive; only node_modules stripped.
+    // Acquire skips protected slots without moving, touching refs, or calling retire.
     expect(existsSync(slot)).toBe(true);
     expect(existsSync(join(slot, "protected.txt"))).toBe(true);
-    expect(existsSync(join(slot, "node_modules"))).toBe(false);
-    expect(discarded).toEqual([join(resolve(slot), "node_modules")]);
+    expect(existsSync(join(slot, "node_modules"))).toBe(true);
+    expect(discarded).toEqual([]);
     expect(await git(slot, ["rev-parse", "HEAD"])).toBe(unreachableSha);
     expect(await git(repo, ["cat-file", "-t", unreachableSha])).toBe("commit");
     expect(await git(slot, ["rev-parse", "refs/worktree/proof-1"])).toBe(unreachableSha);
@@ -530,20 +531,20 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
     });
 
     // 1. Failing target-parent creation (`mkdir` fails because parent path is a regular file):
-    // must NOT delete the pre-existing handover ref or discard the slot.
+    // must NOT delete the pre-existing handover ref, move, or retire the slot.
     const blockingParent = join(paths.worktreesDir, "parent-is-file");
     mkdirSync(dirname(blockingParent), { recursive: true });
     writeFileSync(blockingParent, "not a directory\n");
     expect(await pool.acquire(repo, join(blockingParent, "ej022222"))).toBe(false);
 
     expect(existsSync(slot)).toBe(true);
-    expect(discarded).toEqual([join(resolve(slot), "node_modules")]);
+    expect(discarded).toEqual([]);
     expect(await git(slot, ["rev-parse", "HEAD"])).toBe(mainSha);
     expect(await git(slot, ["rev-parse", "refs/worktree/infinitary/handed-over"])).toBe(soleCommit);
     expect(await git(repo, ["cat-file", "-t", soleCommit])).toBe("commit");
     expect(await git(repo, ["worktree", "list"])).toContain(realpathSync(slot));
 
-    // 2. Valid target path (no mkdir/move failure): must STILL refuse before overwriting handover ref or moving slot.
+    // 2. Valid target path (no mkdir/move failure): must STILL skip before overwriting handover ref or moving slot.
     const validTarget = join(paths.worktreesDir, "ej033333");
     expect(await pool.acquire(repo, validTarget)).toBe(false);
     expect(existsSync(validTarget)).toBe(false);
@@ -553,7 +554,7 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
     expect(await git(repo, ["worktree", "list"])).toContain(realpathSync(slot));
 
     // 3. Control: a slot with unreachable HEAD and NO pre-existing handover ref whose move fails
-    // still removes only the marker that attempt installed and keeps the slot + unreachable HEAD intact.
+    // pins a verified durable ref before moving so the commit survives even if move/retire cleans the slot.
     const ctrlRepo = await project();
     const ctrlEnv = service();
     const ctrlWs = await ctrlEnv.workspace.createTaskWorktree("ek011111", ctrlRepo);
@@ -569,10 +570,251 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
       rm(dir, { recursive: true, force: true }),
     );
     expect(await ctrlPool.acquire(ctrlRepo, blockedCtrlTarget)).toBe(false);
-    expect(existsSync(ctrlSlot)).toBe(true);
-    expect(await git(ctrlSlot, ["rev-parse", "HEAD"])).toBe(ctrlHead);
-    expect(await git(ctrlSlot, ["for-each-ref", "refs/worktree/"])).toBe("");
-    expect(await git(ctrlRepo, ["worktree", "list"])).toContain(realpathSync(ctrlSlot));
+    const ctrlDurableRef = `${POOL_PRESERVED_REF_PREFIX}${ctrlHead}`;
+    expect(await git(ctrlRepo, ["rev-parse", "--verify", ctrlDurableRef])).toBe(ctrlHead);
+    await git(ctrlRepo, ["gc", "--prune=now", "--quiet"]);
+    expect(await git(ctrlRepo, ["cat-file", "-t", ctrlHead])).toBe("commit");
+  });
+
+  it("pins a verified durable ref before acquiring an unreachable-HEAD slot across successful and failed checkouts, and skips distinct reachable handover markers", async () => {
+    // 1. Successful checkout: acquire pins durable ref before moving, so switching branch and dropping HANDOVER_REF keeps commit reachable.
+    const okRepo = await project();
+    const okEnv = service();
+    const okFirst = await okEnv.workspace.createTaskWorktree("ep011111", okRepo);
+    const okParked = await commitFile(okFirst.cwd, "ok-only.txt", "unreachable on checkout ok\n");
+    await closeTask(okEnv.workspace, okFirst);
+    await git(okRepo, ["update-ref", "-d", keptRefFor("ep011111")]);
+    expect(await git(okRepo, ["for-each-ref", "--contains", okParked])).toBe("");
+
+    const okNext = await okEnv.workspace.createTaskWorktree("ep022222", okRepo);
+    expect(okNext.acquired?.source).toBe("pool");
+    expect(await git(okNext.cwd, ["for-each-ref", "refs/worktree/"])).toBe("");
+    const okDurableRef = `${POOL_PRESERVED_REF_PREFIX}${okParked}`;
+    expect(await git(okRepo, ["rev-parse", "--verify", okDurableRef])).toBe(okParked);
+    expect(await git(okRepo, ["for-each-ref", "--contains", okParked])).toContain(okDurableRef);
+    await git(okRepo, ["gc", "--prune=now", "--quiet"]);
+    expect(await git(okRepo, ["cat-file", "-t", okParked])).toBe("commit");
+
+    // 2. Failed checkout: acquire moves the slot, checkout throws, discardDir + worktree prune runs, durable ref still keeps commit reachable.
+    const failRepo = await project();
+    const failEnv = service();
+    const failFirst = await failEnv.workspace.createTaskWorktree("eq011111", failRepo);
+    const failParked = await commitFile(
+      failFirst.cwd,
+      "fail-only.txt",
+      "unreachable on failed checkout\n",
+    );
+    await closeTask(failEnv.workspace, failFirst);
+    await git(failRepo, ["update-ref", "-d", keptRefFor("eq011111")]);
+    expect(await git(failRepo, ["for-each-ref", "--contains", failParked])).toBe("");
+
+    await expect(
+      failEnv.workspace.createTaskWorktree("eq022222", failRepo, {
+        sha: "0".repeat(40),
+        ref: "missing",
+        fetch: "none",
+      }),
+    ).rejects.toThrow();
+    await failEnv.workspace.deletionsSettled();
+    expect(existsSync(join(failEnv.paths.worktreesDir, "eq022222"))).toBe(false);
+    expect(failEnv.workspace.pooledTrees()).toEqual([]);
+    const failDurableRef = `${POOL_PRESERVED_REF_PREFIX}${failParked}`;
+    expect(await git(failRepo, ["rev-parse", "--verify", failDurableRef])).toBe(failParked);
+    expect(await git(failRepo, ["for-each-ref", "--contains", failParked])).toContain(
+      failDurableRef,
+    );
+    await git(failRepo, ["gc", "--prune=now", "--quiet"]);
+    expect(await git(failRepo, ["cat-file", "-t", failParked])).toBe("commit");
+
+    // 3. Distinct pre-existing HANDOVER_REF whose commit IS otherwise reachable: neither acquire nor budget/age retirement deletes it.
+    const markerRepo = await project();
+    const markerEnv = service();
+    const mainSha = await git(markerRepo, ["rev-parse", "main"]);
+    const otherWs = await markerEnv.workspace.createTaskWorktree("er019999", markerRepo);
+    const otherCommit = await commitFile(otherWs.cwd, "other.txt", "reachable on another branch\n");
+    await git(markerRepo, ["branch", "keep-other", otherCommit]);
+    const parkedWs = await markerEnv.workspace.createTaskWorktree("er011111", markerRepo);
+    mkdirSync(join(parkedWs.cwd, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(parkedWs.cwd, "node_modules", "dep", "index.js"), "module.exports = 1;\n");
+    await closeTask(markerEnv.workspace, parkedWs);
+    await git(markerRepo, ["worktree", "remove", "--force", otherWs.cwd]);
+    await git(markerRepo, ["branch", "-D", otherWs.branch]);
+
+    const [markerSlot] = markerEnv.workspace.pooledTrees();
+    if (!markerSlot) throw new Error("expected marker slot");
+    expect(await git(markerSlot, ["rev-parse", "HEAD"])).toBe(mainSha);
+    await git(markerSlot, ["update-ref", "refs/worktree/infinitary/handed-over", otherCommit]);
+    expect(await git(markerRepo, ["for-each-ref", "--contains", otherCommit])).toContain(
+      "refs/heads/keep-other",
+    );
+
+    const markerDiscarded: string[] = [];
+    const markerTrack = async (dir: string) => {
+      markerDiscarded.push(dir);
+      await rm(dir, { recursive: true, force: true });
+    };
+    const acquirePool = new WorktreePool(markerEnv.paths.worktreePoolDir, markerTrack);
+    expect(
+      await acquirePool.acquire(markerRepo, join(markerEnv.paths.worktreesDir, "er022222")),
+    ).toBe(false);
+    expect(existsSync(markerSlot)).toBe(true);
+    expect(markerDiscarded).toEqual([]);
+    expect(await git(markerSlot, ["rev-parse", "refs/worktree/infinitary/handed-over"])).toBe(
+      otherCommit,
+    );
+
+    const budgetPool = new WorktreePool(markerEnv.paths.worktreePoolDir, markerTrack, {
+      idlePerRepo: 4,
+      idleTotal: 8,
+      maxIdleBytes: 1,
+    });
+    await budgetPool.sweep();
+    const agePool = new WorktreePool(markerEnv.paths.worktreePoolDir, markerTrack, {
+      idlePerRepo: 0,
+      idleTotal: 0,
+      maxIdleAgeMs: 0,
+    });
+    await agePool.sweep();
+    expect(existsSync(markerSlot)).toBe(true);
+    expect(markerDiscarded).toEqual([join(resolve(markerSlot), "node_modules")]);
+    expect(await git(markerSlot, ["rev-parse", "refs/worktree/infinitary/handed-over"])).toBe(
+      otherCommit,
+    );
+    expect(await git(markerRepo, ["worktree", "list"])).toContain(realpathSync(markerSlot));
+  });
+
+  it("enforces device-boundary and symlink refusals across real WorkspaceService task-close paths without falling back to trash or recursive deletion", async () => {
+    // 1. Nested different-device mount inside a dirty task worktree: retireTaskWorktree AND removeTaskWorktree refuse cleanly.
+    const repo = await project();
+    let mountActive = false;
+    let mountedDirAbs = "";
+    const mountIo: DirectoryScanIo = {
+      readdir: (p) => readdir(p),
+      lstat: async (p, opts) => {
+        const real = await lstat(p, opts);
+        const abs = resolve(p);
+        if (mountActive && (abs === mountedDirAbs || abs.startsWith(`${mountedDirAbs}/`))) {
+          return Object.assign(Object.create(Object.getPrototypeOf(real)), real, {
+            dev: real.dev + 61n,
+          });
+        }
+        return real;
+      },
+    };
+    const { paths, workspace } = service({ pool: { scanIo: mountIo } });
+    const ws = await workspace.createTaskWorktree("es011111", repo);
+    writeFileSync(join(ws.cwd, "README.md"), "# close dirty tracked bytes\n");
+    writeFileSync(join(ws.cwd, "notes.txt"), "close-untracked-notes\n");
+    const nestedMount = join(ws.cwd, "out", "mounted-vol");
+    mkdirSync(nestedMount, { recursive: true });
+    writeFileSync(join(nestedMount, "sentinel.txt"), "close-mounted-sentinel\n");
+    mountedDirAbs = resolve(nestedMount);
+    mountActive = true;
+
+    const retired = await workspace.retireTaskWorktree(ws);
+    await workspace.poolSettled();
+    await workspace.deletionsSettled();
+    expect(retired).toEqual({ outcome: "kept", reason: "device-boundary" });
+    expect(existsSync(ws.cwd)).toBe(true);
+    expect(readFileSync(join(ws.cwd, "README.md"), "utf8")).toBe("# close dirty tracked bytes\n");
+    expect(readFileSync(join(ws.cwd, "notes.txt"), "utf8")).toBe("close-untracked-notes\n");
+    expect(readFileSync(join(nestedMount, "sentinel.txt"), "utf8")).toBe(
+      "close-mounted-sentinel\n",
+    );
+    expect(await git(repo, ["show-ref", "--verify", `refs/heads/${ws.branch}`])).not.toBe("");
+    expect(await git(repo, ["worktree", "list"])).toContain(realpathSync(ws.cwd));
+    expect(existsSync(paths.worktreeTrashDir) ? readdirSync(paths.worktreeTrashDir) : []).toEqual(
+      [],
+    );
+    expect(workspace.pooledTrees()).toEqual([]);
+
+    // Direct removeTaskWorktree (discard/cleanup path) also refuses without trashing, rm, or deleting branch.
+    await workspace.removeTaskWorktree(ws);
+    await workspace.poolSettled();
+    await workspace.deletionsSettled();
+    expect(existsSync(ws.cwd)).toBe(true);
+    expect(readFileSync(join(ws.cwd, "README.md"), "utf8")).toBe("# close dirty tracked bytes\n");
+    expect(readFileSync(join(nestedMount, "sentinel.txt"), "utf8")).toBe(
+      "close-mounted-sentinel\n",
+    );
+    expect(await git(repo, ["show-ref", "--verify", `refs/heads/${ws.branch}`])).not.toBe("");
+    expect(await git(repo, ["worktree", "list"])).toContain(realpathSync(ws.cwd));
+    expect(existsSync(paths.worktreeTrashDir) ? readdirSync(paths.worktreeTrashDir) : []).toEqual(
+      [],
+    );
+
+    // 2. Typed parkResult refusal handoff: mount becomes visible only after removeTaskWorktree's initial scan,
+    // so WorktreePool.parkResult returns "refused" and removeTaskWorktree MUST NOT fall back to trash or forced rm.
+    const raceRepo = await project();
+    let raceMountAbs = "";
+    let raceLookups = 0;
+    const raceIo: DirectoryScanIo = {
+      readdir: (p) => readdir(p),
+      lstat: async (p, opts) => {
+        const real = await lstat(p, opts);
+        const abs = resolve(p);
+        if (raceMountAbs && (abs === raceMountAbs || abs.startsWith(`${raceMountAbs}/`))) {
+          raceLookups += 1;
+          // Pass first scan (entry of removeTaskWorktree), refuse second scan (inside WorktreePool.parkResult).
+          if (raceLookups > 2) {
+            return Object.assign(Object.create(Object.getPrototypeOf(real)), real, {
+              dev: real.dev + 62n,
+            });
+          }
+        }
+        return real;
+      },
+    };
+    const raceEnv = service({ pool: { scanIo: raceIo } });
+    const raceWs = await raceEnv.workspace.createTaskWorktree("et011111", raceRepo);
+    writeFileSync(join(raceWs.cwd, "README.md"), "# race dirty tracked bytes\n");
+    const raceMount = join(raceWs.cwd, "out", "race-vol");
+    mkdirSync(raceMount, { recursive: true });
+    writeFileSync(join(raceMount, "sentinel.txt"), "race-mounted-sentinel\n");
+    raceMountAbs = resolve(raceMount);
+
+    await raceEnv.workspace.removeTaskWorktree(raceWs);
+    await raceEnv.workspace.poolSettled();
+    await raceEnv.workspace.deletionsSettled();
+    expect(raceLookups).toBeGreaterThan(2);
+    expect(existsSync(raceWs.cwd)).toBe(true);
+    expect(readFileSync(join(raceWs.cwd, "README.md"), "utf8")).toBe(
+      "# race dirty tracked bytes\n",
+    );
+    expect(readFileSync(join(raceMount, "sentinel.txt"), "utf8")).toBe("race-mounted-sentinel\n");
+    expect(await git(raceRepo, ["show-ref", "--verify", `refs/heads/${raceWs.branch}`])).not.toBe(
+      "",
+    );
+    expect(await git(raceRepo, ["worktree", "list"])).toContain(realpathSync(raceWs.cwd));
+    expect(
+      existsSync(raceEnv.paths.worktreeTrashDir) ? readdirSync(raceEnv.paths.worktreeTrashDir) : [],
+    ).toEqual([]);
+
+    // 3. No-pool fallback (`pool: false`): symlinked worktree path is still refused on close without touching outside target.
+    if (process.platform !== "win32") {
+      const linkRepo = await project();
+      const linkEnv = service({ pool: false });
+      const linkWs = await linkEnv.workspace.createTaskWorktree("eu011111", linkRepo);
+      const outside = tmp("infinitary-close-symlink-outside-");
+      writeFileSync(join(outside, "sentinel.txt"), "outside-symlink-sentinel\n");
+      await git(linkRepo, ["worktree", "remove", "--force", linkWs.cwd]);
+      symlinkSync(outside, linkWs.cwd);
+
+      expect(await linkEnv.workspace.retireTaskWorktree(linkWs)).toEqual({
+        outcome: "kept",
+        reason: "unreadable",
+      });
+      await linkEnv.workspace.removeTaskWorktree(linkWs);
+      await linkEnv.workspace.deletionsSettled();
+      expect(readFileSync(join(outside, "sentinel.txt"), "utf8")).toBe(
+        "outside-symlink-sentinel\n",
+      );
+      expect(
+        existsSync(linkEnv.paths.worktreeTrashDir)
+          ? readdirSync(linkEnv.paths.worktreeTrashDir)
+          : [],
+      ).toEqual([]);
+    }
   });
 
   it("validates returning-* and park boundaries before any destructive reset/clean in boot recovery and normal park", async () => {

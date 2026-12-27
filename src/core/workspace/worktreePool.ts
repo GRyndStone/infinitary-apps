@@ -104,6 +104,15 @@ const KEPT_DIR = "node_modules";
  */
 const HANDOVER_REF = "refs/worktree/infinitary/handed-over";
 
+/**
+ * Repository-level durable ref namespace used when warm acquire reuses a
+ * detached slot whose HEAD is not yet reachable from any common repository ref,
+ * so neither a successful branch switch nor a failed checkout can orphan that commit.
+ */
+export const POOL_PRESERVED_REF_PREFIX = "refs/infinitary/pool-preserved/";
+
+export type ParkOutcome = "parked" | "unavailable" | "refused";
+
 type IdleSlot = { dir: string; key: string; parkedAt: number };
 
 export type IdleBudgetSlot = IdleSlot;
@@ -223,18 +232,34 @@ export class WorktreePool {
           continue;
         }
         const refState = await inspectSlotAcquisitionRefs(slot.dir);
-        if (refState === "protected") {
-          // Protected worktree-local ref (custom proof ref or unreachable/distinct handover ref):
-          // refuse before moving or touching refs; retire preserves checkout/refs and strips only node_modules.
-          await this.retire(slot.dir);
+        if (refState.kind === "protected") {
+          // Protected worktree-local ref (custom proof ref or distinct/unreachable handover marker):
+          // skip without mutating refs, moving the checkout, or routing through retirement.
           continue;
+        }
+        if (refState.kind === "none-unreachable") {
+          // Detached HEAD alone protects this commit: pin a verified durable ref in the common
+          // repository before moving so neither a branch switch nor a failed checkout can orphan it.
+          const durableRef = `${POOL_PRESERVED_REF_PREFIX}${refState.head}`;
+          try {
+            await git(refState.repo, ["update-ref", durableRef, refState.head]);
+            const verified = await git(refState.repo, [
+              "rev-parse",
+              "--verify",
+              "--quiet",
+              `${durableRef}^{commit}`,
+            ]);
+            if (verified !== refState.head) continue;
+          } catch {
+            continue;
+          }
         }
         let installedHandover = false;
         try {
           await mkdir(dirname(target), { recursive: true });
           // Before the move: a quit between the two leaves a marked slot here,
           // which the next acquire reuses without rewriting the marker.
-          if (refState === "none") {
+          if (refState.kind === "none-reachable" || refState.kind === "none-unreachable") {
             await git(slot.dir, ["update-ref", HANDOVER_REF, "HEAD"]);
             installedHandover = true;
           }
@@ -263,9 +288,23 @@ export class WorktreePool {
    * the reset runs in the background. False leaves the tree where it was.
    */
   park(cwd: string, repoDir: string): Promise<boolean> {
+    return this.parkResult(cwd, repoDir).then((outcome) => outcome === "parked");
+  }
+
+  /**
+   * Same as `park`, distinguishing a safety boundary refusal on `cwd` itself
+   * (`"refused"`, so callers must not fall back to trash or recursive deletion)
+   * from ordinary pool unavailability (`"unavailable"`).
+   */
+  parkResult(cwd: string, repoDir: string): Promise<ParkOutcome> {
     return this.serial(async () => {
       try {
         const io = this.options.scanIo ?? defaultScanIo;
+        const cwdRefusal = await slotRemovalRefusal(cwd, io);
+        if (cwdRefusal) {
+          console.warn(`[worktree-pool] refused to park ${cwd}: ${cwdRefusal}`);
+          return "refused";
+        }
         const common = await commonDir(repoDir);
         await assertCheckoutOf(cwd, common);
         const keyDir = join(this.poolDir, repoKey(common));
@@ -276,12 +315,7 @@ export class WorktreePool {
           (keyBoundary.kind === "ok" && !keyBoundary.targetStat.isDirectory())
         ) {
           console.warn(`[worktree-pool] refused to park ${cwd}: ${keyBoundary.kind}`);
-          return false;
-        }
-        const cwdRefusal = await slotRemovalRefusal(cwd, io);
-        if (cwdRefusal) {
-          console.warn(`[worktree-pool] refused to park ${cwd}: ${cwdRefusal}`);
-          return false;
+          return "unavailable";
         }
         const staging = join(keyDir, `${RETURNING_PREFIX}${slotId()}`);
         // Detaching keeps every file as it is; it only frees the branch.
@@ -289,10 +323,10 @@ export class WorktreePool {
         await mkdir(keyDir, { recursive: true });
         await git(repoDir, ["worktree", "move", cwd, staging]);
         this.inBackground(this.finishReturn(staging));
-        return true;
+        return "parked";
       } catch (caught) {
         console.warn(`[worktree-pool] could not park ${cwd}:`, caught);
-        return false;
+        return "unavailable";
       }
     });
   }
@@ -697,21 +731,31 @@ function isKeptDependencyTree(line: string): boolean {
   return basename(path) === KEPT_DIR;
 }
 
+async function isCommonlyReachable(repo: string, sha: string): Promise<boolean> {
+  const containing = await git(repo, ["for-each-ref", "--contains", sha, "--format=%(refname)"]);
+  return containing.split("\n").some((ref) => ref.length > 0 && !ref.startsWith("refs/worktree/"));
+}
+
+type AcquisitionRefState =
+  | { kind: "none-reachable" }
+  | { kind: "none-unreachable"; head: string; repo: string }
+  | { kind: "reachable-head-marker" }
+  | { kind: "protected" };
+
 /**
- * Inspects a slot's `refs/worktree/*` before warm `acquire` touches or moves it:
- * - `"none"`: no `refs/worktree/*` exist (safe to install `HANDOVER_REF` on `HEAD`).
- * - `"reachable-head-marker"`: only `HANDOVER_REF` exists, pointing to `HEAD`, and
- *   that commit is reachable from common repository refs (safe to reuse after an interrupted move).
- * - `"protected"`: a custom `refs/worktree/*` ref exists, or `HANDOVER_REF` points to a
- *   different or unreachable commit (or git inspection failed): refuse before touching any ref.
+ * Inspects a slot's `HEAD` reachability and `refs/worktree/*` before warm `acquire` touches or moves it:
+ * - `"none-reachable"`: no `refs/worktree/*` and `HEAD` is reachable from common refs.
+ * - `"none-unreachable"`: no `refs/worktree/*`, but `HEAD` alone protects its commit (caller pins a durable ref first).
+ * - `"reachable-head-marker"`: only `HANDOVER_REF` exists, pointing to `HEAD`, and that commit is commonly reachable.
+ * - `"protected"`: a custom `refs/worktree/*` ref exists, or `HANDOVER_REF` points to a different or unreachable commit
+ *   (or git inspection failed): skip without touching refs, moving, or retiring the slot.
  */
-async function inspectSlotAcquisitionRefs(
-  dir: string,
-): Promise<"none" | "reachable-head-marker" | "protected"> {
+async function inspectSlotAcquisitionRefs(dir: string): Promise<AcquisitionRefState> {
   try {
     const common = await ownCheckout(dir);
+    const repo = repoOf(common);
     const head = await git(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    if (!head) return "protected";
+    if (!head) return { kind: "protected" };
     const localRefs = (
       await git(dir, [
         "for-each-ref",
@@ -721,30 +765,24 @@ async function inspectSlotAcquisitionRefs(
     )
       .split("\n")
       .filter(Boolean);
-    if (localRefs.length === 0) return "none";
-    const repo = repoOf(common);
+    if (localRefs.length === 0) {
+      return (await isCommonlyReachable(repo, head))
+        ? { kind: "none-reachable" }
+        : { kind: "none-unreachable", head, repo };
+    }
     for (const line of localRefs) {
       const [refname, objecttype, objectname] = line.split("\t");
-      if (!refname || !objectname || refname !== HANDOVER_REF) return "protected";
+      if (!refname || !objectname || refname !== HANDOVER_REF) return { kind: "protected" };
       const targetSha =
         objecttype === "commit"
           ? objectname
           : await git(dir, ["rev-parse", "--verify", "--quiet", `${refname}^{commit}`]);
-      if (!targetSha || targetSha !== head) return "protected";
-      const containing = await git(repo, [
-        "for-each-ref",
-        "--contains",
-        targetSha,
-        "--format=%(refname)",
-      ]);
-      const reachable = containing
-        .split("\n")
-        .some((ref) => ref.length > 0 && !ref.startsWith("refs/worktree/"));
-      if (!reachable) return "protected";
+      if (!targetSha || targetSha !== head) return { kind: "protected" };
+      if (!(await isCommonlyReachable(repo, targetSha))) return { kind: "protected" };
     }
-    return "reachable-head-marker";
+    return { kind: "reachable-head-marker" };
   } catch {
-    return "protected";
+    return { kind: "protected" };
   }
 }
 
@@ -779,26 +817,16 @@ export async function slotHasUnreachableHistory(dir: string): Promise<boolean> {
       if (!refname || !objectname) return true;
       // Preserve any custom worktree-local ref (e.g. a proof ref) that `worktree prune` would drop.
       if (refname !== HANDOVER_REF) return true;
-      if (objecttype === "commit") {
-        commits.add(objectname);
-      } else {
-        const peeled = await git(dir, ["rev-parse", "--verify", "--quiet", `${refname}^{commit}`]);
-        if (!peeled) return true;
-        commits.add(peeled);
-      }
+      const targetSha =
+        objecttype === "commit"
+          ? objectname
+          : await git(dir, ["rev-parse", "--verify", "--quiet", `${refname}^{commit}`]);
+      if (!targetSha || targetSha !== head) return true;
+      commits.add(targetSha);
     }
     const repo = repoOf(common);
     for (const sha of commits) {
-      const containing = await git(repo, [
-        "for-each-ref",
-        "--contains",
-        sha,
-        "--format=%(refname)",
-      ]);
-      const reachable = containing
-        .split("\n")
-        .some((ref) => ref.length > 0 && !ref.startsWith("refs/worktree/"));
-      if (!reachable) return true;
+      if (!(await isCommonlyReachable(repo, sha))) return true;
     }
     return false;
   } catch {
