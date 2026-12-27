@@ -1,4 +1,5 @@
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -8,6 +9,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -877,4 +879,402 @@ it("bounds keeper tombstone visits and writes incremental journal lines across m
   expect(existsSync(join(at, STANDBY_COPY, "crewmates", "b2", "f9.txt"))).toBe(false);
   expect(existsSync(join(at, "unsealed"))).toBe(false);
   expect(existsSync(join(at, "unsealed-gone.jsonl"))).toBe(false);
+});
+
+it("distinguishes committed vs unbegun renames in restoreFromRollback and preserves complete generation on ordinary sealed double persistence failure", async () => {
+  const homeRecord = {
+    version: 1 as const,
+    stream: STREAM,
+    seq: 2,
+    at: 2,
+    name: "MacBook Pro",
+    from: { userData: "/tmp/home", homeDir: "/Users/captain" },
+    projects: [],
+    signIns: { providers: [], forges: [] },
+    homeNumber: 1,
+    copies: [],
+  };
+  const verifyBothTakeovers = async (
+    olderDir: string,
+    targetDir: string,
+    expectedT2: string,
+    expectedKeep: string,
+  ) => {
+    const verifyOne = async (
+      runDir: string,
+      runId: string,
+      peer?: { id: string; workDir: string },
+    ) => {
+      let peers: StandbyPeers | undefined;
+      if (peer) {
+        const key = createKeyIdentity("Mac mini");
+        peers = new StandbyPeers({
+          workDir: peer.workDir,
+          own: { deviceId: peer.id, key: key.key, cert: key.cert },
+          hosts: () => [],
+          port: 0,
+          homeNumber: () => 1,
+          log: () => {},
+        });
+      }
+      const filesDir = scratchDir(`infinitary-keeper-r6-${runId}-`);
+      const askId = `00000000-0000-4000-8000-${String(
+        Date.now() + Math.floor(Math.random() * 99999),
+      )
+        .slice(-12)
+        .padStart(12, "0")}`;
+      const here = new TakeOverHere({
+        workDir: runDir,
+        own: async () => ({ deviceId: runId, name: "Mac Studio" }),
+        homeNumber: () => 1,
+        inReach: () => false,
+        firstMateHere: async () => false,
+        filesOf: (move) => join(filesDir, move, "files"),
+        arrive: async () => ({ addresses: ["127.0.0.1:7443"] }),
+        started: () => {},
+        ...(peer && peers
+          ? {
+              copies: {
+                inReach: () => [{ deviceId: peer.id, name: "Mac mini", gathers: true }],
+                ask: async (_deviceId, channel, args) =>
+                  JSON.parse(
+                    JSON.stringify(
+                      await peers.answerCopy(channel, JSON.parse(JSON.stringify(args))),
+                    ),
+                  ),
+              },
+            }
+          : {}),
+        log: () => {},
+      });
+      try {
+        writeTakeOverAsk(runDir, { version: 1, id: askId, at: Date.now() });
+        here.start();
+        await vi.waitFor(
+          () => {
+            const ans = readTakeOverAnswer(runDir);
+            expect(ans?.id).toBe(askId);
+            expect(ans?.state).toBe("started");
+          },
+          { timeout: 5_000, interval: 20 },
+        );
+        expect(
+          readFileSync(join(filesDir, askId, "files", "crewmates", "t2", "child.txt"), "utf8"),
+        ).toBe(expectedT2);
+        expect(
+          readFileSync(join(filesDir, askId, "files", "crewmates", "t1", "keep.txt"), "utf8"),
+        ).toBe(expectedKeep);
+      } finally {
+        here.dispose();
+        peers?.stop();
+      }
+    };
+    await verifyOne(olderDir, "older", { id: "target", workDir: targetDir });
+    await verifyOne(targetDir, "target");
+  };
+
+  // 1. Earlier rename cut: crash after copy/t2 moved to rollback/, BEFORE copy/t1/keep.txt is moved.
+  //    `promote/crewmates/t1/keep.txt` STILL exists and `rollback/crewmates/t1/keep.txt` does NOT exist.
+  //    restoreFromRollback MUST NOT delete untouched `copy/crewmates/t1/keep.txt`!
+  const cut1Dir = scratchDir("infinitary-keeper-cut1-");
+  const cut1Older = scratchDir("infinitary-keeper-cut1-older-");
+  const cut1At = join(cut1Dir, STANDBY_DIR);
+  const cut1Keeper = new StandbyKeeper({ workDir: cut1Dir, log: () => {} });
+  const cut1OlderKeeper = new StandbyKeeper({ workDir: cut1Older, log: () => {} });
+  await untilWhole(
+    cut1OlderKeeper,
+    { "crewmates/t2/child.txt": "older-c", "crewmates/t1/keep.txt": "older-k" },
+    1,
+  );
+  await untilWhole(
+    cut1Keeper,
+    { "crewmates/t2/child.txt": "sealed-child", "crewmates/t1/keep.txt": "sealed-keep" },
+    2,
+  );
+  await cut1Keeper.answer(STANDBY_HOME_ORDER, [homeRecord]);
+  await cut1OlderKeeper.answer(STANDBY_HOME_ORDER, [{ ...homeRecord, seq: 1, at: 1 }]);
+
+  const stagedA = Buffer.from("staged-keep-v2");
+  await cut1Keeper.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: 2,
+      through: 4,
+      at: 4,
+      sealed: false,
+      changes: [
+        { kind: "gone", seq: 3, at: 3, path: "crewmates/t2" },
+        {
+          kind: "file",
+          seq: 4,
+          at: 4,
+          path: "crewmates/t1/keep.txt",
+          sha256: sha256Of(stagedA),
+          size: stagedA.length,
+          data: stagedA.toString("base64"),
+        },
+      ],
+    },
+  ]);
+  // Simulate crash right after tombstone `copy/t2 -> rollback/t2`, while `promote/t1/keep.txt` has NOT been moved yet.
+  const cut1Seal = { stream: STREAM, from: 4, through: 5, at: 5, changes: [] };
+  writeFileSync(join(cut1At, "redo.json"), JSON.stringify(cut1Seal));
+  mkdirSync(join(cut1At, "promote", "crewmates", "t1"), { recursive: true });
+  writeFileSync(join(cut1At, "promote", "crewmates", "t1", "keep.txt"), stagedA);
+  writeFileSync(join(cut1At, "promote-manifest.json"), JSON.stringify(["crewmates/t1/keep.txt"]));
+  mkdirSync(join(cut1At, "rollback", "crewmates"), { recursive: true });
+  renameSync(
+    join(cut1At, STANDBY_COPY, "crewmates", "t2"),
+    join(cut1At, "rollback", "crewmates", "t2"),
+  );
+  // Notice: copy/crewmates/t1/keep.txt STILL has "sealed-keep" and rollback/crewmates/t1/keep.txt does NOT exist.
+  new StandbyKeeper({
+    workDir: cut1Dir,
+    log: () => {},
+    failStep: (step) => {
+      if (
+        step === "before-write-state" ||
+        step === "before-write-rewind" ||
+        step === "before-write-no-copy"
+      ) {
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      }
+    },
+  });
+  expect(readStandbyState(cut1Dir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+  expect(readFileSync(join(cut1At, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+    "sealed-keep",
+  );
+  expect(readFileSync(join(cut1At, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+    "sealed-child",
+  );
+  await verifyBothTakeovers(cut1Older, cut1Dir, "sealed-child", "sealed-keep");
+  // Because `cut1Seal` had no overlay mutations (`changes: []`) and rewind failed with ENOSPC,
+  // the acknowledged overlay at appliedSeq 4 stayed retained so retrying seal once disk frees
+  // promotes the acked staged file and tombstones without losing them.
+  const cut1Retry = new StandbyKeeper({ workDir: cut1Dir, log: () => {} });
+  const cut1Res = (await cut1Retry.answer(STANDBY_APPLY_ORDER, [cut1Seal])) as { ok: boolean };
+  expect(cut1Res.ok).toBe(true);
+  expect(readStandbyState(cut1Dir)).toEqual({ stream: STREAM, seq: 5, at: 5 });
+  expect(readFileSync(join(cut1At, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+    "staged-keep-v2",
+  );
+  expect(existsSync(join(cut1At, STANDBY_COPY, "crewmates", "t2"))).toBe(false);
+
+  // 2. Ordinary sealed apply (`sealed` omitted): BOTH (a) mid-apply failure + failed NO_COPY AND
+  //    (b) `before-write-state` failure + failed NO_COPY preserve complete sealed generation seq 2.
+  for (const kind of ["mid-apply-and-no-copy", "write-state-and-no-copy"] as const) {
+    const dir = scratchDir(`infinitary-keeper-sealed-dbl-${kind}-`);
+    const olderDir = scratchDir(`infinitary-keeper-sealed-dbl-older-${kind}-`);
+    const at = join(dir, STANDBY_DIR);
+    let inject = false;
+    const keeper = new StandbyKeeper({
+      workDir: dir,
+      log: () => {},
+      failStep: (step) => {
+        if (!inject) return;
+        if (
+          kind === "write-state-and-no-copy" &&
+          (step === "before-write-state" || step === "before-write-no-copy")
+        ) {
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        }
+        if (kind === "mid-apply-and-no-copy" && step === "before-write-no-copy") {
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        }
+      },
+    });
+    const olderKeeper = new StandbyKeeper({ workDir: olderDir, log: () => {} });
+    await untilWhole(
+      olderKeeper,
+      { "crewmates/t2/child.txt": "older-c", "crewmates/t1/keep.txt": "older-k" },
+      1,
+    );
+    await untilWhole(
+      keeper,
+      { "crewmates/t2/child.txt": "sealed-child", "crewmates/t1/keep.txt": "sealed-keep" },
+      2,
+    );
+    await keeper.answer(STANDBY_HOME_ORDER, [homeRecord]);
+    await olderKeeper.answer(STANDBY_HOME_ORDER, [{ ...homeRecord, seq: 1, at: 1 }]);
+
+    inject = true;
+    const nextKeep = Buffer.from("mutated-keep-should-not-stick");
+    const order =
+      kind === "mid-apply-and-no-copy"
+        ? {
+            stream: STREAM,
+            from: 2,
+            through: 5,
+            at: 5,
+            changes: [
+              { kind: "gone" as const, seq: 3, at: 3, path: "crewmates/t2" },
+              {
+                kind: "file" as const,
+                seq: 4,
+                at: 4,
+                path: "crewmates/t1/keep.txt",
+                sha256: sha256Of(nextKeep),
+                size: nextKeep.length,
+                data: nextKeep.toString("base64"),
+              },
+              // Fails mid-apply after prior changes staged into promote/ (never touching copy/).
+              {
+                kind: "append" as const,
+                seq: 5,
+                at: 5,
+                path: "crewmates/missing.log",
+                offset: 0,
+                data: Buffer.from("x").toString("base64"),
+              },
+            ],
+          }
+        : {
+            stream: STREAM,
+            from: 2,
+            through: 4,
+            at: 4,
+            changes: [
+              { kind: "gone" as const, seq: 3, at: 3, path: "crewmates/t2" },
+              {
+                kind: "file" as const,
+                seq: 4,
+                at: 4,
+                path: "crewmates/t1/keep.txt",
+                sha256: sha256Of(nextKeep),
+                size: nextKeep.length,
+                data: nextKeep.toString("base64"),
+              },
+            ],
+          };
+    const res = (await keeper.answer(STANDBY_APPLY_ORDER, [order])) as { ok: boolean };
+    expect(res.ok).toBe(false);
+    inject = false;
+
+    expect(readStandbyState(dir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+    expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+      "sealed-child",
+    );
+    expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+      "sealed-keep",
+    );
+    // Restart preserves exact sealed generation too.
+    new StandbyKeeper({ workDir: dir, log: () => {} });
+    expect(readStandbyState(dir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
+    expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t2", "child.txt"), "utf8")).toBe(
+      "sealed-child",
+    );
+    expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+      "sealed-keep",
+    );
+    await verifyBothTakeovers(olderDir, dir, "sealed-child", "sealed-keep");
+  }
+});
+
+it("handles short writes in appendLines and truncates a torn journal tail before appending across two restarts", async () => {
+  const workDir = scratchDir("infinitary-keeper-torn-journal-");
+  const at = join(workDir, STANDBY_DIR);
+  let shortWriteCalls = 0;
+  const shortWriter = (fd: number, buf: Buffer, offset: number, length: number): number => {
+    shortWriteCalls += 1;
+    // Write at most 3 bytes per call to exercise multi-chunk short-write looping.
+    return writeSync(fd, buf, offset, Math.min(3, length));
+  };
+  const keeper1 = new StandbyKeeper({
+    workDir,
+    log: (line) => {
+      throw new Error(line);
+    },
+    blobIo: { readSync, readFileSync, writeSync: shortWriter },
+  });
+  await untilWhole(
+    keeper1,
+    {
+      "crewmates/t1/keep.txt": "keep-bytes",
+      "crewmates/t1/del1.txt": "drop-one",
+      "crewmates/t1/del2.txt": "drop-two",
+    },
+    1,
+  );
+
+  // Batch 1 (unsealed): delete del1.txt through short-writing appendLines.
+  const b1 = (await keeper1.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: 1,
+      through: 2,
+      at: 2,
+      sealed: false,
+      changes: [{ kind: "gone", seq: 2, at: 2, path: "crewmates/t1/del1.txt" }],
+    },
+  ])) as { ok: boolean; seq: number };
+  expect(b1).toEqual({ ok: true, stream: STREAM, seq: 2 });
+  expect(shortWriteCalls).toBeGreaterThan(3);
+
+  // Inject an unterminated torn tail (no trailing newline) as an abrupt crash mid-append leaves.
+  const journal = join(at, "unsealed-gone.jsonl");
+  appendFileSync(journal, '"crewmates/t1/torn-par');
+  expect(readFileSync(journal, "utf8")).toBe('"crewmates/t1/del1.txt"\n"crewmates/t1/torn-par');
+
+  // Restart 1: loadUnsealedGone must truncate the torn tail BEFORE appending del2.txt.
+  const beforeRestart1Calls = shortWriteCalls;
+  const keeper2 = new StandbyKeeper({
+    workDir,
+    log: (line) => {
+      throw new Error(line);
+    },
+    blobIo: { readSync, readFileSync, writeSync: shortWriter },
+  });
+  const b2 = (await keeper2.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: 2,
+      through: 3,
+      at: 3,
+      sealed: false,
+      changes: [{ kind: "gone", seq: 3, at: 3, path: "crewmates/t1/del2.txt" }],
+    },
+  ])) as { ok: boolean; seq: number };
+  expect(b2).toEqual({ ok: true, stream: STREAM, seq: 3 });
+  expect(shortWriteCalls).toBeGreaterThan(beforeRestart1Calls + 3);
+  expect(readFileSync(journal, "utf8")).toBe('"crewmates/t1/del1.txt"\n"crewmates/t1/del2.txt"\n');
+
+  // Restart 2: must load BOTH del1.txt and del2.txt cleanly and remove both on final seal.
+  const keeper3 = new StandbyKeeper({
+    workDir,
+    log: (line) => {
+      throw new Error(line);
+    },
+  });
+  const finalBytes = Buffer.from("sealed-final-bytes");
+  const b3 = (await keeper3.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: 3,
+      through: 4,
+      at: 4,
+      changes: [
+        {
+          kind: "file",
+          seq: 4,
+          at: 4,
+          path: "crewmates/t1/final.txt",
+          sha256: sha256Of(finalBytes),
+          size: finalBytes.length,
+          data: finalBytes.toString("base64"),
+        },
+      ],
+    },
+  ])) as { ok: boolean; seq: number };
+  expect(b3).toEqual({ ok: true, stream: STREAM, seq: 4 });
+  expect(readStandbyState(workDir)).toEqual({ stream: STREAM, seq: 4, at: 4 });
+  expect(existsSync(join(at, STANDBY_COPY, "crewmates", "t1", "del1.txt"))).toBe(false);
+  expect(existsSync(join(at, STANDBY_COPY, "crewmates", "t1", "del2.txt"))).toBe(false);
+  expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "keep.txt"), "utf8")).toBe(
+    "keep-bytes",
+  );
+  expect(readFileSync(join(at, STANDBY_COPY, "crewmates", "t1", "final.txt"), "utf8")).toBe(
+    "sealed-final-bytes",
+  );
+  expect(existsSync(journal)).toBe(false);
 });

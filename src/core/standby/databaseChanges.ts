@@ -162,7 +162,7 @@ export class DatabaseDebounce {
 export class SnapshotRefused extends Error {
   constructor(
     readonly path: string,
-    reason: string,
+    readonly reason: string,
   ) {
     // i18n-exempt: internal standby log message, never shown to users.
     super(`snapshot refused for ${path}: ${reason}`);
@@ -170,12 +170,61 @@ export class SnapshotRefused extends Error {
   }
 }
 
+/** Reason prefix for files deferred behind a file-to-directory swap while an unrelated refusal blocks fullCopy. */
+export const DIR_SWAP_REFUSAL = "dir-swap:";
+
+/** Whether `refused` contains any entry whose reason is outside `DIR_SWAP_REFUSAL`. */
+export function hasUnrelatedRefusalReason(refused: PathIndex<string>): boolean {
+  for (const [, reason] of refused.entries()) {
+    if (!reason.startsWith(DIR_SWAP_REFUSAL)) return true;
+  }
+  return false;
+}
+
+/**
+ * Throws either a `SnapshotRefused` (deferring only `entryPath` while an unrelated refusal blocks
+ * `fullCopy` on a sealed-progress keeper) or `DirectoryReplacedFile` (triggering `fullCopy`).
+ */
+export function failOrDeferDirSwap(
+  conflictRoot: string,
+  entryPath: string,
+  tracksSealed: boolean,
+  sentNow: BatchSent,
+  refused: PathIndex<string>,
+): never {
+  if (tracksSealed && sentNow.hasUnrelatedRefusal(refused, DIR_SWAP_REFUSAL)) {
+    throw new SnapshotRefused(entryPath, `${DIR_SWAP_REFUSAL}${conflictRoot}`);
+  }
+  throw new DirectoryReplacedFile(conflictRoot, entryPath);
+}
+
+/**
+ * Finds the nearest slash-ancestor of `path` that is known or previously sent as a regular file.
+ */
+export function findFileAncestor(
+  path: string,
+  sentNow: BatchSent,
+  sent: PathIndex<Known>,
+  everFile: PathIndex<true>,
+): string | null {
+  for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+    const ancestor = path.slice(0, slash);
+    if (sentNow.known(sent, ancestor) !== undefined || everFile.has(ancestor)) return ancestor;
+  }
+  return null;
+}
+
 /** A file path that the keeper may hold as a regular file was replaced by a live directory: reconcile via fullCopy instead of recursive `gone`. */
 export class DirectoryReplacedFile extends Error {
-  constructor(readonly path: string) {
+  readonly blockedPath: string;
+  constructor(
+    readonly path: string,
+    blockedPath = path,
+  ) {
     // i18n-exempt: internal standby log message, never shown to users.
     super(`file replaced by live directory at ${path}`);
     this.name = "DirectoryReplacedFile";
+    this.blockedPath = blockedPath;
   }
 }
 
@@ -349,7 +398,7 @@ export async function resolveBatchPrefix(options: {
           }
           last = entry.seq;
           lastAt = entry.at;
-          sentNow.markRefused(entry.path, error.message);
+          sentNow.markRefused(entry.path, error.reason);
           continue;
         }
         throw error;
@@ -460,6 +509,10 @@ export class PathIndex<T> {
 
   keys(): IterableIterator<string> {
     return this.files.keys();
+  }
+
+  entries(): IterableIterator<[string, T]> {
+    return this.files.entries();
   }
 
   set(path: string, value: T): void {
@@ -702,6 +755,36 @@ export class BatchSent {
   /** Whether `existingRefused` will still be non-empty after `applyTo` runs, in O(|batch| + |matched|). */
   hasRemainingRefused(existingRefused: PathIndex<string>): boolean {
     return this.predictRemainingRefused(existingRefused).remaining;
+  }
+
+  /**
+   * Whether any refusal active after this batch's ops so far (either newly
+   * recorded in this batch or still present in `existingRefused`) has a reason
+   * outside `excludedPrefix` (used to distinguish unrelated DB/file refusals
+   * from deferred file-to-directory swaps).
+   */
+  hasUnrelatedRefusal(existingRefused: PathIndex<string>, excludedPrefix: string): boolean {
+    const net = new PathIndex<string>();
+    const cleared = new Set<string>();
+    for (const op of this.order) {
+      if (op.kind === "refused") {
+        net.set(op.path, op.reason);
+      } else if (op.kind === "cleared") {
+        net.deleteExact(op.path);
+        if (existingRefused.has(op.path)) cleared.add(op.path);
+      } else {
+        net.deleteSubtree(op.path);
+        if (existingRefused.size > 0) existingRefused.collectSubtreeKeys(op.path, cleared);
+      }
+    }
+    for (const [, reason] of net.entries()) {
+      if (!reason.startsWith(excludedPrefix)) return true;
+    }
+    for (const [path, reason] of existingRefused.entries()) {
+      if (cleared.has(path)) continue;
+      if (!reason.startsWith(excludedPrefix)) return true;
+    }
+    return false;
   }
 
   /** Records regular files about to be sent so a lost reply still remembers potential file ancestors. */

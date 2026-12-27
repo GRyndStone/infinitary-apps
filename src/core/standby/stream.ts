@@ -60,9 +60,13 @@ import {
   buildDatabaseChange,
   buildPlainFileChange,
   DatabaseDebounce,
+  DIR_SWAP_REFUSAL,
   DirectoryReplacedFile,
   FULL_PART_BYTES,
+  failOrDeferDirSwap,
+  findFileAncestor,
   fullParts,
+  hasUnrelatedRefusalReason,
   isConfirmedAbsent,
   isFolder,
   isMissingFile,
@@ -1337,6 +1341,32 @@ export class StandbyStream {
         await this.sendBatch(follower, ack);
       } catch (error) {
         if (error instanceof DirectoryReplacedFile) {
+          const tracksSealed = this.host.speaksSealedProgress?.(follower.deviceId) ?? false;
+          if (tracksSealed) {
+            try {
+              await this.fullCopy(follower);
+              continue;
+            } catch (fullError) {
+              if (fullError instanceof SnapshotRefused) {
+                // An unrelated file refused during fullCopy: keep incremental `ack` intact and
+                // defer only the blocked subtree entry + refusing file so pages keep crossing.
+                follower.done = undefined;
+                follower.total = undefined;
+                follower.refused.set(error.blockedPath, `${DIR_SWAP_REFUSAL}${error.path}`);
+                follower.refused.set(fullError.path, fullError.reason);
+                follower.refuseRetryAt = Date.now() + follower.retryMs;
+                follower.retryMs = Math.min(follower.retryMs * 2, RESCAN_MS);
+                // i18n-exempt: internal standby log line.
+                this.host.log(`keeping a copy on ${follower.deviceId}: ${String(fullError)}`);
+                this.setPhase(follower, "sending");
+                continue;
+              }
+              follower.ack = null;
+              follower.done = undefined;
+              follower.total = undefined;
+              throw fullError;
+            }
+          }
           follower.ack = null;
           await this.fullCopy(follower);
           continue;
@@ -1358,7 +1388,7 @@ export class StandbyStream {
       tracksSealed,
       readPages: (entry) => readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`)),
       sendBlob: (packed) => this.sendBlob(follower, packed),
-      fileChange: (entry, batchSent) => this.fileChange(follower, entry, batchSent),
+      fileChange: (entry, batchSent) => this.fileChange(follower, entry, batchSent, tracksSealed),
       onRefused: (error) => {
         // i18n-exempt: internal standby log line.
         this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
@@ -1394,6 +1424,10 @@ export class StandbyStream {
       follower.sealedSeq = answer.seq;
       follower.refuseRetryAt = 0;
       follower.retryMs = ASK_AGAIN_MS;
+    } else if (tracksSealed && !hasUnrelatedRefusalReason(follower.refused)) {
+      // Every unrelated refusal has cleared: retry deferred directory-swap paths right away.
+      follower.refuseRetryAt = 0;
+      follower.retryMs = ASK_AGAIN_MS;
     }
   }
 
@@ -1402,6 +1436,7 @@ export class StandbyStream {
     follower: Follower,
     entry: Extract<Entry, { kind: "touch" }>,
     sentNow: BatchSent,
+    tracksSealed: boolean,
   ): Promise<StandbyChange | null> {
     const base = { seq: entry.seq, at: entry.at, path: entry.path };
     const abs = this.abs(entry.path);
@@ -1411,10 +1446,8 @@ export class StandbyStream {
       const facts = await lstat(abs);
       if (facts.isDirectory()) {
         // Never emit recursive `gone` for a live directory: that erases already-replicated children.
-        // If the keeper may still hold a regular file here, reconcile cleanly via `fullCopy`;
-        // otherwise clear only this exact stale file refusal and keep any children intact.
         if (before !== undefined || follower.everFile.has(entry.path) || follower.sentUncertain) {
-          throw new DirectoryReplacedFile(entry.path);
+          failOrDeferDirSwap(entry.path, entry.path, tracksSealed, sentNow, follower.refused);
         }
         sentNow.markClearedExact(entry.path);
         return null;
@@ -1423,25 +1456,13 @@ export class StandbyStream {
         sentNow.markGone(entry.path);
         return { kind: "gone", ...base };
       }
-      // If a known or uncertain regular file sits at an ancestor of this child (e.g. file P staged
-      // in the overlay then replaced by directory P/child while flushDue skipped P), reconcile via
-      // fullCopy before applying the child so mkdir under file P never drops the sealed copy.
-      for (
-        let slash = entry.path.lastIndexOf("/");
-        slash > 0;
-        slash = entry.path.lastIndexOf("/", slash - 1)
-      ) {
-        const ancestor = entry.path.slice(0, slash);
-        if (
-          sentNow.known(follower.sent, ancestor) !== undefined ||
-          follower.everFile.has(ancestor)
-        ) {
-          throw new DirectoryReplacedFile(ancestor);
-        }
+      const fileAncestor = findFileAncestor(entry.path, sentNow, follower.sent, follower.everFile);
+      if (fileAncestor !== null) {
+        failOrDeferDirSwap(fileAncestor, entry.path, tracksSealed, sentNow, follower.refused);
       }
       size = facts.size;
     } catch (error) {
-      if (error instanceof DirectoryReplacedFile) throw error;
+      if (error instanceof DirectoryReplacedFile || error instanceof SnapshotRefused) throw error;
       if (isMissingFile(error)) {
         sentNow.markGone(entry.path);
         return { kind: "gone", ...base };

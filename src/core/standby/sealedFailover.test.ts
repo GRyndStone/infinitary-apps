@@ -1154,13 +1154,15 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
     }
   });
 
-  it("reconciles a child behind a staged regular-file ancestor replaced by a directory via watch/look while keeping the sealed copy recoverable until refusal clears", async () => {
+  it("reconciles a child behind a staged regular-file ancestor replaced by a directory via watch/look while keeping unrelated firstmate.db pages flowing and sealed copy recoverable", async () => {
     const home = createHome();
     const ancestorRel = "crewmates/t1/staged-swap";
     const childRel = `${ancestorRel}/child.txt`;
+    const child2Rel = `${ancestorRel}/child2.txt`;
     const otherStagedRel = "crewmates/t1/other-staged.txt";
     const ancestorAbs = join(home.userData, ...ancestorRel.split("/"));
     const childAbs = join(home.userData, ...childRel.split("/"));
+    const child2Abs = join(home.userData, ...child2Rel.split("/"));
     const otherStagedAbs = join(home.userData, ...otherStagedRel.split("/"));
     let refuseAgy = false;
     const follower = createComputer("staged-dir-swap");
@@ -1234,28 +1236,60 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       { timeout: 3_000, interval: 20 },
     );
 
-    // 2. Replace the staged file P with directory P/ containing child.txt and drive normal watch/look flush
-    // (where flushDue skips P as a directory and queues only child.txt).
+    // 2. Replace the staged file P with directory P/ containing TWO children and drive normal watch/look flush
+    // (where flushDue skips P as a directory and queues only the children).
     const mark = follower.orders.length;
     rmSync(ancestorAbs, { force: true });
     mkdirSync(ancestorAbs, { recursive: true });
     writeFileSync(childAbs, "child-under-replaced-staged-file\n");
+    writeFileSync(child2Abs, "second-child-under-staged-file\n");
     await stream.rescan();
+    stream.flush();
+
+    // 2b. While the unrelated agy.db refusal AND blocked P/ subtree persist, commit new pages to
+    // firstmate.db and verify unrelated pages CONTINUE TO CROSS into the unsealed overlay instead of
+    // stalling behind a doomed fullCopy loop.
+    home.db
+      .prepare("INSERT INTO items (id, text) VALUES (?, ?)")
+      .run(1, "live-page-during-refusal");
     stream.flush();
 
     let settledDone = false;
     const waitSettled = stream.settled().then(() => {
       settledDone = true;
     });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const unsealedFirstmate = join(follower.workDir, "standby", STANDBY_UNSEALED, "firstmate.db");
+    await vi.waitFor(
+      () => {
+        expect(existsSync(unsealedFirstmate)).toBe(true);
+        const probe = new Database(unsealedFirstmate, { readonly: true });
+        try {
+          expect(probe.prepare("SELECT id, text FROM items ORDER BY id").all()).toEqual([
+            { id: 1, text: "live-page-during-refusal" },
+          ]);
+        } finally {
+          probe.close();
+        }
+      },
+      { timeout: 3_000, interval: 20 },
+    );
 
-    // Must reconcile BEFORE applying childRel: never send recursive gone(P), never send a doomed APPLY(childRel)
-    // that hits EEXIST and aborts the unsealed overlay, and keep sealed copy selectable on sole-keeper takeover.
+    // Must defer ONLY the blocked subtree: zero fullCopy attempts while agy.db is refused, zero
+    // recursive gone(P), zero doomed APPLY(childRel/child2Rel), unrelated staged file + pages intact,
+    // and sealed standby/copy/ stays untouched at sealedBefore for sole-keeper takeover.
+    expect(follower.orders.slice(mark).some((order) => order.channel === STANDBY_FULL_ORDER)).toBe(
+      false,
+    );
     const sentAfterSwap = applyChangesOf(follower, mark);
     expect(
       sentAfterSwap.some((change) => change.kind === "gone" && change.path === ancestorRel),
     ).toBe(false);
-    expect(sentAfterSwap.some((change) => change.path === childRel)).toBe(false);
+    expect(
+      sentAfterSwap.some((change) => change.path === childRel || change.path === child2Rel),
+    ).toBe(false);
+    expect(
+      sentAfterSwap.some((change) => change.kind === "pages" && change.path === "firstmate.db"),
+    ).toBe(true);
     expect(existsSync(stagedOther)).toBe(true);
     expect(readFileSync(stagedOther, "utf8")).toBe("unrelated-staged-file\n");
     expect(readStandbyState(follower.workDir)).toEqual(sealedBefore);
@@ -1299,15 +1333,42 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
     } finally {
       laidDb.close();
     }
+    const laidFirstmate = new Database(join(filesDir, askId, "files", "firstmate.db"), {
+      readonly: true,
+    });
+    try {
+      expect(laidFirstmate.prepare("SELECT id, text FROM items ORDER BY id").all()).toEqual([]);
+    } finally {
+      laidFirstmate.close();
+    }
 
-    // 3. Clearing the unrelated DB refusal lets reconciliation complete cleanly with exact child bytes and DB turns.
+    // 3. Clearing the unrelated DB refusal lets reconciliation complete cleanly with both children,
+    // updated agy.db turns, and live firstmate.db rows.
     refuseAgy = false;
     reach(follower.id, true);
+    await vi.waitFor(
+      () => {
+        expect(
+          existsSync(join(follower.workDir, "standby", STANDBY_COPY, ...childRel.split("/"))),
+        ).toBe(true);
+        expect(
+          existsSync(join(follower.workDir, "standby", STANDBY_COPY, ...child2Rel.split("/"))),
+        ).toBe(true);
+      },
+      { timeout: 5_000, interval: 20 },
+    );
     await waitSettled;
+    await synced(follower.id);
     expect(settledDone).toBe(true);
     expect(
       readFileSync(join(follower.workDir, "standby", STANDBY_COPY, ...childRel.split("/")), "utf8"),
     ).toBe("child-under-replaced-staged-file\n");
+    expect(
+      readFileSync(
+        join(follower.workDir, "standby", STANDBY_COPY, ...child2Rel.split("/")),
+        "utf8",
+      ),
+    ).toBe("second-child-under-staged-file\n");
     expect(
       readFileSync(
         join(follower.workDir, "standby", STANDBY_COPY, ...otherStagedRel.split("/")),
@@ -1318,6 +1379,17 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       { id: 1, body: "initial" },
       { id: 2, body: "refused-turn" },
     ]);
+    const finalFirstmate = new Database(
+      join(follower.workDir, "standby", STANDBY_COPY, "firstmate.db"),
+      { readonly: true },
+    );
+    try {
+      expect(finalFirstmate.prepare("SELECT id, text FROM items ORDER BY id").all()).toEqual([
+        { id: 1, text: "live-page-during-refusal" },
+      ]);
+    } finally {
+      finalFirstmate.close();
+    }
     expect(existsSync(join(follower.workDir, "standby", STANDBY_UNSEALED))).toBe(false);
 
     // 4. Sealed regular file replaced by directory with NO open refusal: reconciles via fullCopy directly
@@ -1363,5 +1435,146 @@ describe("StandbyStream sealed failover, strict Claude walk, wire-byte cutoff, a
       ),
     ).toBe("child-under-replaced-sealed-file\n");
     stream.dispose();
+  });
+
+  it("never lets a real StandbyStream sender resume at a discarded cursor and seal without acked H after a failed rewind (in-process and across restart)", async () => {
+    for (const mode of ["in-process-retry", "restart-after-failed-rewind"] as const) {
+      const home = createHome();
+      const hRel = "crewmates/t1/acked-h.txt";
+      const xRel = "crewmates/t1/seal-x.txt";
+      const hAbs = join(home.userData, ...hRel.split("/"));
+      const xAbs = join(home.userData, ...xRel.split("/"));
+      let refuseAgy = false;
+      let failStateAndRewind = false;
+      let rewindFailedCount = 0;
+
+      const workDir = scratchDir(`infinitary-standby-rewind-${mode}-`);
+      const makeKeeper = () =>
+        new StandbyKeeper({
+          workDir,
+          log: () => {},
+          failStep: (step) => {
+            if (!failStateAndRewind) return;
+            if (step === "before-write-rewind") {
+              rewindFailedCount += 1;
+              throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+            }
+            if (step === "before-write-state" || step === "before-write-no-copy") {
+              throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+            }
+          },
+        });
+      const follower: Computer = {
+        id: `rewind-${mode}`,
+        workDir,
+        reach: true,
+        orders: [],
+        keeper: makeKeeper(),
+      };
+      const { stream, reach, synced } = createStream(home, [follower], {
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+        backupDatabase: async (abs, dest) => {
+          if (refuseAgy && abs === home.agyDbPath) {
+            return { kind: "refused", transient: false, error: "ENOSPC" };
+          }
+          return backupDatabaseTo(abs, dest);
+        },
+      });
+      stream.start();
+      stream.name(follower.id, true);
+      await synced(follower.id);
+      const sealedBefore = readStandbyState(workDir);
+
+      // 1. Open refusal on agy.db, then deliver and ACK file H in standby/unsealed/.
+      refuseAgy = true;
+      home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "after-h-turn");
+      utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+      await stream.rescan();
+      stream.flush();
+      await vi.waitFor(
+        () => {
+          expect(stream.view(follower.id)?.state).toBe("catching-up");
+        },
+        { timeout: 3_000, interval: 20 },
+      );
+
+      writeFileSync(hAbs, "acked-h-must-never-vanish\n");
+      await stream.rescan();
+      stream.flush();
+      const unsealedH = join(workDir, "standby", STANDBY_UNSEALED, ...hRel.split("/"));
+      await vi.waitFor(
+        () => {
+          expect(existsSync(unsealedH)).toBe(true);
+          expect(readStandbyTransportState(workDir).appliedSeq).toBeGreaterThan(sealedBefore.seq);
+        },
+        { timeout: 3_000, interval: 20 },
+      );
+
+      // 2. Clear agy.db refusal and write X so the sender sends a sealing batch that mutates the
+      // overlay, while BOTH sealed writeState and abortUnsealed's cursor rewind fail with ENOSPC.
+      failStateAndRewind = true;
+      refuseAgy = false;
+      writeFileSync(xAbs, "seal-x-bytes\n");
+      await stream.rescan();
+      stream.flush();
+      reach(follower.id, true);
+
+      await vi.waitFor(
+        () => {
+          expect(rewindFailedCount).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 4_000, interval: 20 },
+      );
+
+      // Sealed copy stays untouched at sealedBefore, and hello() MUST NOT advertise the unbacked
+      // discarded cursor (it forces fullCopy instead).
+      expect(readStandbyState(workDir)).toEqual(sealedBefore);
+      expect(readCopyTurns(follower)).toEqual([{ id: 1, body: "initial" }]);
+      expect(existsSync(join(workDir, "standby", STANDBY_COPY, ...hRel.split("/")))).toBe(false);
+
+      if (mode === "restart-after-failed-rewind") {
+        // Disconnect, restart keeper while disk is STILL full (checking unbacked cursor persists
+        // across restart), verify hello() still forces fullCopy, then clear ENOSPC and reconnect.
+        reach(follower.id, false);
+        follower.keeper = makeKeeper();
+        const helloWhileFull = (await follower.keeper.answer("inf:standby:hello", [])) as {
+          stream: string | null;
+          seq: number;
+        };
+        expect(helloWhileFull.stream).toBeNull();
+        expect(helloWhileFull.seq).toBe(0);
+        expect(readStandbyState(workDir)).toEqual(sealedBefore);
+
+        failStateAndRewind = false;
+        follower.keeper = makeKeeper();
+        reach(follower.id, true);
+      } else {
+        failStateAndRewind = false;
+        reach(follower.id, true);
+      }
+
+      // 3. After ENOSPC clears, real sender reconciles and seals WITH acked H, X, and agy turn 2.
+      await vi.waitFor(
+        () => {
+          expect(existsSync(join(workDir, "standby", STANDBY_COPY, ...hRel.split("/")))).toBe(true);
+          expect(existsSync(join(workDir, "standby", STANDBY_COPY, ...xRel.split("/")))).toBe(true);
+        },
+        { timeout: 5_000, interval: 20 },
+      );
+      await synced(follower.id);
+      expect(readFileSync(join(workDir, "standby", STANDBY_COPY, ...hRel.split("/")), "utf8")).toBe(
+        "acked-h-must-never-vanish\n",
+      );
+      expect(readFileSync(join(workDir, "standby", STANDBY_COPY, ...xRel.split("/")), "utf8")).toBe(
+        "seal-x-bytes\n",
+      );
+      expect(readCopyTurns(follower)).toEqual([
+        { id: 1, body: "initial" },
+        { id: 2, body: "after-h-turn" },
+      ]);
+      expect(readStandbyState(workDir).seq).toBeGreaterThan(sealedBefore.seq);
+      stream.dispose();
+    }
   });
 });
