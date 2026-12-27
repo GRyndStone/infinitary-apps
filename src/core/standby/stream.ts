@@ -168,6 +168,8 @@ type Follower = {
   copyAt: number | null;
   /** What it holds of each plain file, indexed by parent dir for bounded invalidation on delete. */
   sent: SentIndex;
+  /** Regular file paths known or potentially sent on this stream (retained across lost replies until gone or fullCopy). */
+  everFile: PathIndex<true>;
   /** True after a lost answer clears `sent` until the next `fullCopy` re-establishes known files. */
   sentUncertain: boolean;
   /** Paths whose latest snapshot failed locally, indexed by parent dir for bounded bulk deletes. */
@@ -1125,6 +1127,7 @@ export class StandbyStream {
       phase: "hello",
       copyAt,
       sent: new SentIndex(),
+      everFile: new PathIndex(),
       sentUncertain: false,
       refused: new PathIndex(),
       refuseRetryAt: 0,
@@ -1362,6 +1365,7 @@ export class StandbyStream {
       },
     });
     const unsealed = tracksSealed && sentNow.hasRemainingRefused(follower.refused);
+    sentNow.recordSentFiles(follower.everFile);
     if (sentNow.hasRefusals) {
       sentNow.recordRefusals(follower.refused);
       follower.refuseRetryAt = Date.now() + follower.retryMs;
@@ -1385,7 +1389,7 @@ export class StandbyStream {
     }
     follower.ack = answer.seq;
     follower.ackAt = lastAt;
-    sentNow.applyTo(follower.sent, follower.refused);
+    sentNow.applyTo(follower.sent, follower.refused, follower.everFile);
     if (follower.refused.size === 0) {
       follower.sealedSeq = answer.seq;
       follower.refuseRetryAt = 0;
@@ -1409,7 +1413,7 @@ export class StandbyStream {
         // Never emit recursive `gone` for a live directory: that erases already-replicated children.
         // If the keeper may still hold a regular file here, reconcile cleanly via `fullCopy`;
         // otherwise clear only this exact stale file refusal and keep any children intact.
-        if (before !== undefined || follower.sentUncertain) {
+        if (before !== undefined || follower.everFile.has(entry.path) || follower.sentUncertain) {
           throw new DirectoryReplacedFile(entry.path);
         }
         sentNow.markClearedExact(entry.path);
@@ -1418,6 +1422,22 @@ export class StandbyStream {
       if (!facts.isFile()) {
         sentNow.markGone(entry.path);
         return { kind: "gone", ...base };
+      }
+      // If a known or uncertain regular file sits at an ancestor of this child (e.g. file P staged
+      // in the overlay then replaced by directory P/child while flushDue skipped P), reconcile via
+      // fullCopy before applying the child so mkdir under file P never drops the sealed copy.
+      for (
+        let slash = entry.path.lastIndexOf("/");
+        slash > 0;
+        slash = entry.path.lastIndexOf("/", slash - 1)
+      ) {
+        const ancestor = entry.path.slice(0, slash);
+        if (
+          sentNow.known(follower.sent, ancestor) !== undefined ||
+          follower.everFile.has(ancestor)
+        ) {
+          throw new DirectoryReplacedFile(ancestor);
+        }
       }
       size = facts.size;
     } catch (error) {
@@ -1689,6 +1709,8 @@ export class StandbyStream {
       follower.ackAt = at;
       follower.sealedSeq = seq;
       follower.sent = SentIndex.fromMap(sent);
+      follower.everFile = new PathIndex();
+      for (const path of sent.keys()) follower.everFile.set(path, true);
       follower.sentUncertain = false;
       follower.refused.clear();
       follower.refuseRetryAt = 0;

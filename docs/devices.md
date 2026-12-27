@@ -1661,13 +1661,13 @@ stream copies past half a piece as blobs (validated by streaming during restart 
 distinguish confirmed absence from read/staging/walk refusals (using a strict full-copy walk across both app-record and Claude roots and stating the source directly) so low disk space,
 unreadable directories or locks retry without emitting `gone`,
 stalling unrelated page updates,
-or swapping an incomplete full copy while keeping `settled()` held and holding sealed failover progress and files back in a separate unsealed overlay (`standby/unsealed/` + `unsealed-gone.json`,
-promoted crash-idempotently on seal;
+or swapping an incomplete full copy while keeping `settled()` held and holding sealed failover progress and files back in a separate unsealed overlay (`standby/unsealed/` + append-only `unsealed-gone.jsonl` indexed by `PathIndex`,
+pre-materialized and promoted with zero-allocation same-volume rollback so staging or promotion failures keep the sealed generation selectable;
 `sealed: false`,
 `standby-sealed-progress`;
 older keepers never cross a refusal),
-narrow batch coalescing when a wire-byte or refusal cutoff stops before a deferred touch so no skipped touch is sealed past unread,
-treat a file replaced by a live directory distinctly from recursive `gone` (clearing only the exact refusal or reconciling via `fullCopy` so already-replicated children survive),
+narrow batch coalescing when a wire-byte or refusal cutoff stops before a deferred touch while reusing unaffected snapshots and blob transfers across narrowing passes so no skipped touch is sealed past unread and no healthy database is backed up or sent twice,
+treat a file replaced by a live directory — including a child arriving under a known or uncertain staged regular-file ancestor — distinctly from recursive `gone` (clearing only the exact refusal or reconciling via `fullCopy` so already-replicated children and the sealed copy survive),
 fall back to plain-file replication for non-SQLite `.db` files,
 invalidate descendant hashes and refused paths in bounded time through parent-indexed maps (`PathIndex`/`SentIndex`) during both seal prediction and apply in observed batch order when a parent directory is removed,
 and send no file change when the backed-up SHA-256 matches what the follower already holds;
