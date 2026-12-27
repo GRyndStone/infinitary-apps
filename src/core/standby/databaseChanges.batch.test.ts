@@ -29,6 +29,7 @@ import { DeviceOutOfReachError } from "../connection/connection";
 import {
   BATCH_STAGING_MAX_BYTES,
   backupDatabaseTo,
+  DatabaseDebounce,
   ExternalWalWatchers,
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
@@ -1507,5 +1508,102 @@ describe("StandbyStream batch staging, cutoff, deferred uploads, and settlement"
     stream.flush();
     await stream.settled();
     expect(backupCalls).toBe(seedBackups + 1);
+  });
+
+  it("does not reopen external WAL watchers after fullCopy awaits a backup across turning off the last standby", async () => {
+    const home = createHome();
+    const follower = createComputer("stop-during-backup");
+    let markBackupReady = () => {};
+    const backupReady = new Promise<void>((resolve) => {
+      markBackupReady = resolve;
+    });
+    let releaseBackup = () => {};
+    const backupGate = new Promise<void>((resolve) => {
+      releaseBackup = resolve;
+    });
+    let heldOnce = false;
+    const { stream } = createStream(home, [follower], {
+      backupDatabase: async (abs, dest) => {
+        const result = await backupDatabaseTo(abs, dest);
+        if (!heldOnce && abs === home.agyDbPath && result.kind === "ok") {
+          heldOnce = true;
+          markBackupReady();
+          await backupGate;
+        }
+        return result;
+      },
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await backupReady;
+
+    // Turn off the last standby while fullCopy is awaiting backupDatabase, triggering unfollow + deactivate.
+    stream.name(follower.id, false);
+    expect(stream.externalWalWatcherCount()).toBe(0);
+
+    // Release the held backup result; fullCopy must check stop/active state before ensuring WAL watchers.
+    releaseBackup();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(stream.externalWalWatcherCount()).toBe(0);
+  });
+
+  it("registers a bulk LookThread database scan in O(N) deadline visits with one timer arm while letting a later pages update cross cleanly", async () => {
+    folderWatchControl.silent = true;
+    const home = createHome();
+    const follower = createComputer("bulk-scan-debounce");
+    const { stream, synced } = createStream(home, [follower], {
+      dbDebounceMs: 20_000,
+      dbMaxWaitMs: 60_000,
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await synced(follower.id);
+
+    const bulkDir = join(dirname(home.agyDbPath), "bulk");
+    mkdirSync(bulkDir, { recursive: true });
+    const bulkCount = 2_048;
+    for (let i = 0; i < bulkCount; i += 1) {
+      writeFileSync(join(bulkDir, `conv-${i}.db`), "SQLite format 3\0");
+    }
+
+    const proto = DatabaseDebounce.prototype as unknown as {
+      deadlineOf: (entry: unknown) => number;
+      arm: (now: number) => void;
+      armAt: (now: number, earliest: number) => void;
+    };
+    const deadlineSpy = vi.spyOn(proto, "deadlineOf");
+    const armSpy = vi.spyOn(proto, "arm");
+    const armAtSpy = vi.spyOn(proto, "armAt");
+    try {
+      await stream.rescan();
+      expect(deadlineSpy.mock.calls.length).toBeGreaterThanOrEqual(bulkCount);
+      expect(deadlineSpy.mock.calls.length).toBeLessThanOrEqual(bulkCount * 2);
+      expect(armSpy.mock.calls.length).toBe(0);
+      expect(armAtSpy.mock.calls.length).toBe(1);
+    } finally {
+      deadlineSpy.mockRestore();
+      armSpy.mockRestore();
+      armAtSpy.mockRestore();
+    }
+
+    // A later pages-database commit still crosses immediately via watchLogs without waiting on dbDebounceMs.
+    home.db.prepare("INSERT INTO items (id, text) VALUES (?, ?)").run(77, "pages-after-bulk-scan");
+    const readCopyItems = () => {
+      const copyDb = new Database(join(follower.workDir, "standby", STANDBY_COPY, "firstmate.db"), {
+        readonly: true,
+      });
+      try {
+        return copyDb.prepare("SELECT id, text FROM items ORDER BY id").all() as {
+          id: number;
+          text: string;
+        }[];
+      } finally {
+        copyDb.close();
+      }
+    };
+    await vi.waitFor(
+      () => expect(readCopyItems()).toContainEqual({ id: 77, text: "pages-after-bulk-scan" }),
+      { timeout: 2_500, interval: 20 },
+    );
   });
 });
