@@ -1000,7 +1000,8 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
 
   it("defers blob uploads until candidate batch resolves so changing healthy DB H before refused DB Q writes zero keeper blobs", async () => {
     const home = createHome();
-    const hRel = "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/h.db";
+    // Named `a-healthy.db` so directory/rescan ordering queues H strictly before Q (`c1.db`).
+    const hRel = "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/a-healthy.db";
     const hPath = join(home.userData, ...hRel.split("/"));
     const hDb = new Database(hPath);
     hDb.pragma("journal_mode = WAL");
@@ -1017,11 +1018,15 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     let refuseQ = false;
     let qRefusals = 0;
     let hBackupsDuringRefusal = 0;
+    const backupOrder: string[] = [];
     const follower = createComputer("mini");
     const { stream, reach, synced } = createStream(home, [follower], {
       dbDebounceMs: 2_000,
       dbMaxWaitMs: 60_000,
       backupDatabase: async (abs, dest) => {
+        if (refuseQ && (abs === hPath || abs === home.agyDbPath)) {
+          backupOrder.push(abs === hPath ? "H" : "Q");
+        }
         if (refuseQ && abs === home.agyDbPath) {
           qRefusals += 1;
           return { kind: "refused", transient: false, error: "ENOSPC: refused Q" };
@@ -1071,12 +1076,14 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       );
     }
 
-    // Zero remote blob pieces or bytes written to keeper standby/blobs while Q refuses,
-    // and preferFirstPath avoided repeating local H backups on retries 2 and 3.
+    // Confirm H genuinely appeared before Q on attempt 1 (H backed up first, then Q refused),
+    // zero remote blob pieces or bytes were written to keeper standby/blobs while Q refused,
+    // and preferFirstPath skipped local H backups on retries 2 and 3.
+    expect(backupOrder.slice(0, 2)).toEqual(["H", "Q"]);
     expect(pieceOrdersSince(mark)).toEqual([]);
     expect(pieceBytesSince(mark)).toBe(0);
     expect(retainedBlobStats()).toEqual({ files: [], bytes: 0 });
-    expect(hBackupsDuringRefusal).toBeLessThanOrEqual(1);
+    expect(hBackupsDuringRefusal).toBe(1);
 
     // Clear Q's refusal: only the final v3 H blob transfers once and keeper retains 0 bytes in blobs/.
     refuseQ = false;
