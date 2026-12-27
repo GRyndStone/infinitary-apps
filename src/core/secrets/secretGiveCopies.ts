@@ -62,10 +62,15 @@ export async function sourceCurrent(
   return !source || (await vault.entry(source.ref))?.version === source.version;
 }
 
+/** Outcome of syncing a freshly published Give copy to its source secret. */
+export type CopySyncResult = "synced" | "current" | "unavailable";
+
 /**
  * Advances a freshly published Give copy to its source secret's current version
  * when `Replace` ran on the source while that copy was unpublished and excluded
- * from `putWithCopies`. Returns `true` when the copy was updated.
+ * from `putWithCopies`. Returns `"synced"` when updated, `"current"` when no
+ * sync is needed (or the copy already moved on), and `"unavailable"` when the
+ * source could not be opened.
  */
 export async function syncCopyFromSource(
   vault: SecretVault,
@@ -74,7 +79,7 @@ export async function syncCopyFromSource(
   fromSourceVersion: number,
   writes: SecretWrites,
   onWrite: () => Promise<void>,
-): Promise<boolean> {
+): Promise<CopySyncResult> {
   const currentCopy = await vault.entry(copy.ref);
   if (
     !currentCopy ||
@@ -84,20 +89,20 @@ export async function syncCopyFromSource(
     currentCopy.source?.ref !== sourceRef ||
     currentCopy.source.version !== fromSourceVersion
   )
-    return false;
+    return "current";
   const currentSource = await vault.entry(sourceRef);
-  if (!currentSource?.discoverable || currentSource.version <= fromSourceVersion) return false;
+  if (!currentSource?.discoverable || currentSource.version <= fromSourceVersion) return "current";
   const opened = await vault.open(sourceRef);
-  if (!opened) return false;
+  if (!opened) return "unavailable";
   try {
-    if (!opened.entry.discoverable || opened.entry.version <= fromSourceVersion) return false;
+    if (!opened.entry.discoverable || opened.entry.version <= fromSourceVersion) return "current";
     await writes.write(copy.ref, async () => {
       await onWrite();
       await vault.put(copy.ref, currentCopy.label, opened.value, {
         source: { ref: sourceRef, version: opened.entry.version },
       });
     });
-    return true;
+    return "synced";
   } finally {
     opened.value.fill(0);
   }

@@ -64,7 +64,12 @@ import {
 } from "./requests";
 import { SavedTaskUses } from "./savedTaskUses";
 import { SecretCopies } from "./secretCopies";
-import { putWithCopies, sourceCurrent, syncCopyFromSource } from "./secretGiveCopies";
+import {
+  type CopySyncResult,
+  putWithCopies,
+  sourceCurrent,
+  syncCopyFromSource,
+} from "./secretGiveCopies";
 import { SecretWrites } from "./secretWrites";
 import { checkSignedUses } from "./signedUses";
 import { type TaskUse, type TaskUseSecret, TaskUses } from "./taskUses";
@@ -1375,10 +1380,10 @@ export class ProtectedSecrets implements SecretsBackend {
     copy: { ref: string; version: number; revision: string },
     sourceRef: string,
     fromSourceVersion: number,
-  ): Promise<boolean> {
+  ): Promise<CopySyncResult> {
     return this.change(async () => {
       const vault = this.ready?.vault;
-      if (!(await this.custodyCurrent()) || !vault) return false;
+      if (!(await this.custodyCurrent()) || !vault) return "unavailable";
       return syncCopyFromSource(
         vault,
         copy,
