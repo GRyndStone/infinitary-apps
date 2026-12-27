@@ -835,7 +835,8 @@ describe("Secrets Give relock source-sync and restart cleanup-ledger load orderi
       expect(sentTokens.every((form) => form.client_secret === rotatedSecret)).toBe(true);
       expect(existsSync(syncFile)).toBe(false);
       const afterMeta = reopenedOwner ? await reopenedOwner.metadata() : [];
-      expect(afterMeta.find((entry) => entry.ref === giveCopy.ref)?.source).toEqual({
+      const giveCopyRef = giveCopy.ref;
+      expect(afterMeta.find((entry) => entry.ref === giveCopyRef)?.source).toEqual({
         ref: sourceEntry.ref,
         version: 2,
       });
@@ -1060,7 +1061,8 @@ describe("Secrets Give relock source-sync and restart cleanup-ledger load orderi
       expect(sentTokens.every((form) => form.client_secret === rotatedSecret)).toBe(true);
       expect(existsSync(syncFile)).toBe(false);
       const afterMeta = reopenedOwner ? await reopenedOwner.metadata() : [];
-      expect(afterMeta.find((entry) => entry.ref === giveCopy.ref)?.source).toEqual({
+      const giveCopyRef = giveCopy.ref;
+      expect(afterMeta.find((entry) => entry.ref === giveCopyRef)?.source).toEqual({
         ref: sourceEntry.ref,
         version: 2,
       });
@@ -1685,11 +1687,13 @@ describe("Secrets Give relock source-sync and restart cleanup-ledger load orderi
       expect(existsSync(syncFile)).toBe(false);
       expect(backupReplacedRefs).toContain(giveCopy2.ref);
       const afterMeta = reopenedOwner ? await reopenedOwner.metadata() : [];
-      expect(afterMeta.find((entry) => entry.ref === giveCopy1.ref)?.source).toEqual({
+      const copy1Ref = giveCopy1.ref;
+      const copy2Ref = giveCopy2.ref;
+      expect(afterMeta.find((entry) => entry.ref === copy1Ref)?.source).toEqual({
         ref: sourceEntry.ref,
         version: 2,
       });
-      expect(afterMeta.find((entry) => entry.ref === giveCopy2.ref)?.source).toEqual({
+      expect(afterMeta.find((entry) => entry.ref === copy2Ref)?.source).toEqual({
         ref: sourceB.ref,
         version: 2,
       });
