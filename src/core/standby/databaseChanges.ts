@@ -255,7 +255,7 @@ export async function resolveBatchPrefix(options: {
   releaseAll: () => Promise<void>;
 }> {
   const { entries, ack, initialAt, pieceBytes, preferFirstPath } = options;
-  const maxStagingBytes = options.maxStagingBytes ?? BATCH_STAGING_MAX_BYTES;
+  let effectiveMaxStaging = options.maxStagingBytes ?? BATCH_STAGING_MAX_BYTES;
   const batch: BatchEntry[] = [];
   for (let queuedBytes = 0, i = 0; i < entries.length; i += 1) {
     const entry = entries[i] as BatchEntry;
@@ -265,6 +265,7 @@ export async function resolveBatchPrefix(options: {
     queuedBytes += entry.bytes;
   }
   const entryReleases = new Map<number, (() => Promise<void>)[]>();
+  const entryLeaseBytes = new Map<number, number>();
   const trackReleaseFor = (seq: number) => (release: () => Promise<void>) => {
     let list = entryReleases.get(seq);
     if (!list) {
@@ -274,6 +275,7 @@ export async function resolveBatchPrefix(options: {
     list.push(release);
   };
   const releaseSeq = async (seq: number) => {
+    entryLeaseBytes.delete(seq);
     const list = entryReleases.get(seq);
     if (!list) return;
     entryReleases.delete(seq);
@@ -284,7 +286,26 @@ export async function resolveBatchPrefix(options: {
   };
   const stagedSizeOf = (blob: PendingBlob | undefined): number =>
     blob?.kind === "file" ? blob.size : 0;
+  const totalLiveLeasedBytes = (): number => {
+    let total = 0;
+    for (const size of entryLeaseBytes.values()) total += size;
+    return total;
+  };
+  const hasLaterLeases = (afterSeq: number): boolean => {
+    for (const seq of entryReleases.keys()) {
+      if (seq > afterSeq) return true;
+    }
+    return false;
+  };
   const resolved = new Map<number, ResolvedPrefixEntry>();
+  const releaseLaterLeases = async (afterSeq: number) => {
+    for (const seq of [...entryReleases.keys()]) {
+      if (seq > afterSeq) {
+        resolved.delete(seq);
+        await releaseSeq(seq);
+      }
+    }
+  };
   const invalidateOverlapping = async (skipped: ReadonlySet<string>) => {
     for (const [seq, cached] of [...resolved.entries()]) {
       if (cached.kind !== "pages" && pathOverlapsSet(cached.path, skipped)) {
@@ -316,6 +337,8 @@ export async function resolveBatchPrefix(options: {
           const target = batch[targetIndex] as Extract<BatchEntry, { kind: "touch" }>;
           const probeSent = new BatchSent();
           const built = await options.fileChange(target, probeSent, trackReleaseFor(target.seq));
+          const leaseSize = stagedSizeOf(built.blob);
+          if (leaseSize > 0) entryLeaseBytes.set(target.seq, leaseSize);
           const wireBytes =
             built.change && "data" in built.change && built.change.data
               ? built.change.data.length
@@ -349,7 +372,7 @@ export async function resolveBatchPrefix(options: {
       let narrowed = false;
       for (let index = 0; index < limit; index += 1) {
         const entry = batch[index] as BatchEntry;
-        if (bytes >= pieceBytes || (stagedBytes > 0 && stagedBytes >= maxStagingBytes)) {
+        if (bytes >= pieceBytes || (stagedBytes > 0 && stagedBytes >= effectiveMaxStaging)) {
           if (skipped.size > 0) {
             await invalidateOverlapping(skipped);
             limit = index;
@@ -420,25 +443,62 @@ export async function resolveBatchPrefix(options: {
           }
           continue;
         }
+        // Release any later-seq cached/probed leases if total live scratch already
+        // reached effectiveMaxStaging so an earlier outstanding touch is never starved.
+        if (hasLaterLeases(entry.seq) && totalLiveLeasedBytes() >= effectiveMaxStaging) {
+          await releaseLaterLeases(entry.seq);
+        }
         const opStart = sentNow.opsLength();
         let built: BuiltChange;
+        let rescuedByLaterRelease = false;
         try {
           built = await options.fileChange(entry, sentNow, trackReleaseFor(entry.seq));
         } catch (error) {
-          if (error instanceof SnapshotRefused && stagedBytes > 0 && last > ack) {
+          await releaseSeq(entry.seq);
+          if (error instanceof SnapshotRefused && hasLaterLeases(entry.seq)) {
+            // A later cached/probed snapshot (e.g. from a prior narrowing pass or
+            // probe) may be holding scratch under a quota smaller than effectiveMaxStaging:
+            // release all later leases and retry this earliest touch once.
+            await releaseLaterLeases(entry.seq);
+            try {
+              built = await options.fileChange(entry, sentNow, trackReleaseFor(entry.seq));
+              rescuedByLaterRelease = true;
+            } catch (retryError) {
+              await releaseSeq(entry.seq);
+              if (retryError instanceof SnapshotRefused && stagedBytes > 0 && last > ack) {
+                effectiveMaxStaging = Math.min(effectiveMaxStaging, stagedBytes);
+                if (skipped.size > 0) {
+                  await invalidateOverlapping(skipped);
+                  limit = index;
+                  narrowed = true;
+                }
+                break;
+              }
+              throw retryError;
+            }
+          } else if (error instanceof SnapshotRefused && stagedBytes > 0 && last > ack) {
             // An earlier prefix already holds local staging bytes (which may be
-            // exhausting scratch): flush that safe prefix before retrying here,
-            // never applying past the refusal or a skipped coalesced touch.
+            // exhausting scratch): lower the batch's live staging cap and flush
+            // that safe prefix before retrying here, never applying past the refusal.
+            effectiveMaxStaging = Math.min(effectiveMaxStaging, stagedBytes);
             if (skipped.size > 0) {
               await invalidateOverlapping(skipped);
               limit = index;
               narrowed = true;
             }
             break;
+          } else {
+            throw error;
           }
-          throw error;
         }
         skipped.delete(entry.path);
+        const leaseSize = stagedSizeOf(built.blob);
+        if (leaseSize > 0) {
+          entryLeaseBytes.set(entry.seq, leaseSize);
+          if (rescuedByLaterRelease) {
+            effectiveMaxStaging = Math.min(effectiveMaxStaging, stagedBytes + leaseSize);
+          }
+        }
         const wireBytes =
           built.change && "data" in built.change && built.change.data
             ? built.change.data.length
@@ -457,7 +517,7 @@ export async function resolveBatchPrefix(options: {
           changes.push(built.change);
           if (built.blob) {
             pendingBlobs.push(built.blob);
-            stagedBytes += stagedSizeOf(built.blob);
+            stagedBytes += leaseSize;
           }
           bytes += wireBytes;
         }
