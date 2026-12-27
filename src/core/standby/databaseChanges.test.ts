@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -416,19 +417,25 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     await stream.settled();
     expect(applyChangesOf(first, markAfterResend)).toEqual([]);
 
-    // 6. Deleting a parent directory invalidates descendant hashes so recreating the DB
-    // with the exact same bytes is never skipped.
+    // 6. Removing a parent directory via rename (emitting only a parent `gone`, never a leaf `c1.db`
+    // touch) invalidates descendant hashes so recreating the DB with exact same bytes is never skipped.
     const savedCopy = join(scratchDir("infinitary-standby-saved-db-"), "c1.db");
     home.agyDb.pragma("wal_checkpoint(TRUNCATE)");
     home.agyDb.close();
     copyFileSync(home.agyDbPath, savedCopy);
     const convDir = dirname(home.agyDbPath);
-    rmSync(convDir, { recursive: true, force: true });
-    await stream.rescan();
-    stream.flush();
-    await stream.settled();
+    const convRel = "crewmates/t1/sessions/antigravity/antigravity-cli/conversations";
+    const movedAside = join(scratchDir("infinitary-standby-moved-conv-"), "conversations");
+    const markParentGone = first.orders.length;
+    renameSync(convDir, movedAside);
     const copyPath = join(first.workDir, "standby", STANDBY_COPY, ...AGY_REL.split("/"));
-    expect(existsSync(copyPath)).toBe(false);
+    await vi.waitFor(() => expect(existsSync(copyPath)).toBe(false), {
+      timeout: 4_000,
+      interval: 20,
+    });
+    const parentGoneChanges = applyChangesOf(first, markParentGone);
+    expect(parentGoneChanges.some((c) => c.kind === "gone" && c.path === convRel)).toBe(true);
+    expect(parentGoneChanges.some((c) => c.kind === "gone" && c.path === AGY_REL)).toBe(false);
 
     const markRecreate = first.orders.length;
     mkdirSync(convDir, { recursive: true });
