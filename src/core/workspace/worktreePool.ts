@@ -36,6 +36,34 @@ import { OPERATION_UNDER_WAY } from "./operationUnderWay";
  * no leases, PIDs or lock files.
  */
 
+export type DirectorySizeResult =
+  | { kind: "ok"; bytes: number }
+  | { kind: "missing" }
+  | { kind: "device-boundary" }
+  | { kind: "unreadable" };
+
+export type DirectoryScanIo = {
+  lstat: (
+    path: string,
+    options: { bigint: true },
+  ) => Promise<{
+    dev: bigint;
+    ino: bigint;
+    nlink: bigint;
+    size: bigint;
+    blocks?: bigint;
+    isSymbolicLink(): boolean;
+    isDirectory(): boolean;
+    isFile(): boolean;
+  }>;
+  readdir: (path: string) => Promise<string[]>;
+};
+
+const defaultScanIo: DirectoryScanIo = {
+  lstat: (path, options) => lstat(path, options),
+  readdir: (path) => readdir(path),
+};
+
 export type WorktreePoolOptions = {
   /** Idle slots kept per repository; the oldest beyond it are retired. */
   idlePerRepo?: number;
@@ -44,8 +72,10 @@ export type WorktreePoolOptions = {
   maxIdleAgeMs?: number;
   /** Maximum combined disk bytes of all idle slots across every repository. */
   maxIdleBytes?: number;
-  /** Measures one slot's disk bytes, or null when a scan is incomplete; defaults to `measureDirectoryBytes`. */
-  measureSlotBytes?: (dir: string) => Promise<number | null>;
+  /** Measures one slot's disk bytes; defaults to `measureDirectoryBytes`. */
+  measureSlotBytes?: (dir: string) => Promise<DirectorySizeResult>;
+  /** Filesystem read seam used for size scans and device-boundary safety checks. */
+  scanIo?: DirectoryScanIo;
 };
 
 /** A slot costs ~370 MB on small repos and 2.4–3.4 GiB on large monorepos with `node_modules`. */
@@ -88,19 +118,26 @@ export type IdleBudgetLimits = {
 /**
  * Decides which idle slots stay and which retire, newest first, against age,
  * per-repository count, total count, and combined disk bytes. Slots already
- * over age or count limits are retired without calling `measure`, and any slot
- * whose size scan is incomplete (`null` or rejected) is retired instead of
- * counted as zero bytes.
+ * over age or count limits are retired without calling `measure` (still subject
+ * to reachability and device-boundary safety at the deletion owner). Slots
+ * whose scan hits a device boundary or cannot be read are placed in `refused`
+ * instead of counted as zero bytes or routed to blind deletion.
  */
 export async function planIdleBudget(
   slots: readonly IdleBudgetSlot[],
   limits: IdleBudgetLimits,
-  measure: (dir: string) => Promise<number | null>,
-): Promise<{ keep: IdleBudgetSlot[]; retire: IdleBudgetSlot[]; totalBytes: number }> {
+  measure: (dir: string) => Promise<DirectorySizeResult>,
+): Promise<{
+  keep: IdleBudgetSlot[];
+  retire: IdleBudgetSlot[];
+  refused: { slot: IdleBudgetSlot; reason: "device-boundary" | "unreadable" }[];
+  totalBytes: number;
+}> {
   const ordered = [...slots].sort((a, b) => b.parkedAt - a.parkedAt || b.dir.localeCompare(a.dir));
   const perRepo = new Map<string, number>();
   const keep: IdleBudgetSlot[] = [];
   const retire: IdleBudgetSlot[] = [];
+  const refused: { slot: IdleBudgetSlot; reason: "device-boundary" | "unreadable" }[] = [];
   let totalBytes = 0;
   for (const slot of ordered) {
     const count = perRepo.get(slot.key) ?? 0;
@@ -112,20 +149,32 @@ export async function planIdleBudget(
       retire.push(slot);
       continue;
     }
-    const bytes = await measure(slot.dir).catch(() => null);
-    if (bytes === null || !Number.isFinite(bytes) || bytes < 0) {
+    const result = await measure(slot.dir).catch(
+      (): DirectorySizeResult => ({
+        kind: "unreadable",
+      }),
+    );
+    if (result.kind === "missing") {
       retire.push(slot);
       continue;
     }
-    if (totalBytes + bytes > limits.maxIdleBytes) {
+    if (result.kind === "device-boundary" || result.kind === "unreadable") {
+      refused.push({ slot, reason: result.kind });
+      continue;
+    }
+    if (!Number.isFinite(result.bytes) || result.bytes < 0) {
+      refused.push({ slot, reason: "unreadable" });
+      continue;
+    }
+    if (totalBytes + result.bytes > limits.maxIdleBytes) {
       retire.push(slot);
       continue;
     }
     perRepo.set(slot.key, count + 1);
     keep.push(slot);
-    totalBytes += bytes;
+    totalBytes += result.bytes;
   }
-  return { keep, retire, totalBytes };
+  return { keep, retire, refused, totalBytes };
 }
 
 export class WorktreePool {
@@ -280,7 +329,9 @@ export class WorktreePool {
 
   /** Newest first, per repository, total count and total bytes; everything past a limit goes. */
   private async enforceBudget(): Promise<void> {
-    const measure = this.options.measureSlotBytes ?? measureDirectoryBytes;
+    const measure =
+      this.options.measureSlotBytes ??
+      ((dir: string) => measureDirectoryBytes(dir, this.options.scanIo));
     const plan = await planIdleBudget(
       this.allIdleSlots(),
       {
@@ -292,6 +343,9 @@ export class WorktreePool {
       },
       measure,
     );
+    for (const { slot, reason } of plan.refused) {
+      console.warn(`[worktree-pool] skipped ${slot.dir} during budget scan: ${reason}`);
+    }
     for (const slot of plan.retire) await this.retireOrStrip(slot.dir);
   }
 
@@ -303,17 +357,23 @@ export class WorktreePool {
    */
   private async retireOrStrip(dir: string): Promise<void> {
     if (await slotHasUnreachableHistory(dir)) {
-      await stripSlotDependencyTrees(dir, this.discard);
+      await stripSlotDependencyTrees(dir, this.discard, this.options.scanIo);
       return;
     }
     await this.retire(dir);
   }
 
   /**
-   * A slot leaves the pool for good: out of its path in one rename (the
-   * caller's discard), then git forgets the worktree. Never throws.
+   * A slot leaves the pool for good: verifies no mount/device boundary or
+   * unreadable subtree sits inside before moving it out via `discard` and
+   * pruning git's worktree metadata. Never throws.
    */
   private async retire(dir: string): Promise<void> {
+    const refusal = await slotRemovalRefusal(dir, this.options.scanIo);
+    if (refusal) {
+      console.warn(`[worktree-pool] refused to retire ${dir}: ${refusal}`);
+      return;
+    }
     const common = await commonDir(dir).catch(() => null);
     await this.discard(dir).catch((caught) => {
       console.warn(`[worktree-pool] could not retire ${dir}:`, caught);
@@ -554,13 +614,17 @@ export async function slotHasUnreachableHistory(dir: string): Promise<boolean> {
 /**
  * Removes only regenerable git-ignored `node_modules` directories inside a
  * parked worktree through `discard`, leaving the checkout, `HEAD`, reflogs,
- * worktree-local refs and git registration untouched. Never follows symlinks.
+ * worktree-local refs and git registration untouched. Never follows symlinks
+ * and refuses any tree containing a device boundary or unreadable subtree.
  */
 export async function stripSlotDependencyTrees(
   dir: string,
   discard: (path: string) => Promise<void>,
+  io: DirectoryScanIo = defaultScanIo,
 ): Promise<string[]> {
   const root = resolve(dir);
+  const rootStat = await io.lstat(root, { bigint: true }).catch(() => undefined);
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
   let status: string;
   try {
     status = await git(dir, ["status", "--porcelain=v2", "--ignored", "--untracked-files=normal"]);
@@ -574,7 +638,12 @@ export async function stripSlotDependencyTrees(
     const target = resolve(root, rel);
     const within = relative(root, target);
     if (!within || within.startsWith(`..${sep}`) || within === ".." || isAbsolute(within)) continue;
-    const stat = await lstat(target).catch(() => undefined);
+    const refusal = await slotRemovalRefusal(target, io, rootStat.dev);
+    if (refusal) {
+      console.warn(`[worktree-pool] refused to strip ${target}: ${refusal}`);
+      continue;
+    }
+    const stat = await io.lstat(target, { bigint: true }).catch(() => undefined);
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
     try {
       await discard(target);
@@ -633,19 +702,81 @@ function parkedAt(name: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+function isMissingFsError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/**
+ * Checks whether recursively deleting `dir` would cross a filesystem/device
+ * boundary or an unreadable/unverified subtree. A missing directory returns
+ * `null` so stale git worktree metadata can still be pruned.
+ */
+export async function slotRemovalRefusal(
+  dir: string,
+  io: DirectoryScanIo = defaultScanIo,
+  expectedDev?: bigint,
+): Promise<"device-boundary" | "unreadable" | null> {
+  let rootStat: Awaited<ReturnType<DirectoryScanIo["lstat"]>>;
+  try {
+    rootStat = await io.lstat(dir, { bigint: true });
+  } catch (error) {
+    return isMissingFsError(error) ? null : "unreadable";
+  }
+  if (rootStat.isSymbolicLink()) return "unreadable";
+  if (!rootStat.isDirectory()) return null;
+  let parentDev = expectedDev;
+  if (parentDev === undefined) {
+    const parentStat = await io
+      .lstat(dirname(resolve(dir)), { bigint: true })
+      .catch(() => undefined);
+    if (!parentStat || !parentStat.isDirectory()) return "unreadable";
+    parentDev = parentStat.dev;
+  }
+  if (rootStat.dev !== parentDev) return "device-boundary";
+  const stack: string[] = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    const names = await io.readdir(current).catch(() => undefined);
+    if (!names) return "unreadable";
+    for (const name of names) {
+      const child = join(current, name);
+      const stat = await io.lstat(child, { bigint: true }).catch(() => undefined);
+      if (!stat) return "unreadable";
+      if (stat.isSymbolicLink()) continue;
+      if (stat.dev !== rootStat.dev) return "device-boundary";
+      if (stat.isDirectory()) stack.push(child);
+    }
+  }
+  return null;
+}
+
 /**
  * Real disk bytes under `root`, read through `plainFs` so `.asar` archives in
  * `node_modules/electron` are counted as files rather than traversed as virtual
  * folders. Never follows symlinks, stays on `root`'s filesystem device, counts
- * each hardlinked inode under `root` once, and returns `null` if the root is
- * missing/linked or any directory read, `lstat`, or device boundary makes the
- * scan incomplete.
+ * each hardlinked inode under `root` once, and distinguishes missing paths,
+ * device boundaries, and unreadable subtrees from measured bytes.
  */
-export async function measureDirectoryBytes(root: string): Promise<number | null> {
-  const rootStat = await lstat(root, { bigint: true }).catch(() => undefined);
-  if (!rootStat || rootStat.isSymbolicLink()) return null;
-  if (rootStat.isFile()) return fileDiskBytes(rootStat);
-  if (!rootStat.isDirectory()) return null;
+export async function measureDirectoryBytes(
+  root: string,
+  io: DirectoryScanIo = defaultScanIo,
+): Promise<DirectorySizeResult> {
+  let rootStat: Awaited<ReturnType<DirectoryScanIo["lstat"]>>;
+  try {
+    rootStat = await io.lstat(root, { bigint: true });
+  } catch (error) {
+    return isMissingFsError(error) ? { kind: "missing" } : { kind: "unreadable" };
+  }
+  if (rootStat.isSymbolicLink()) return { kind: "unreadable" };
+  if (rootStat.isFile()) return { kind: "ok", bytes: fileDiskBytes(rootStat) };
+  if (!rootStat.isDirectory()) return { kind: "unreadable" };
+  const parentStat = await io
+    .lstat(dirname(resolve(root)), { bigint: true })
+    .catch(() => undefined);
+  if (!parentStat || !parentStat.isDirectory()) return { kind: "unreadable" };
+  if (rootStat.dev !== parentStat.dev) return { kind: "device-boundary" };
   const rootDev = rootStat.dev;
   const seenInodes = new Set<string>();
   let total = 0;
@@ -653,14 +784,14 @@ export async function measureDirectoryBytes(root: string): Promise<number | null
   while (stack.length > 0) {
     const dir = stack.pop();
     if (!dir) continue;
-    const names = await readdir(dir).catch(() => undefined);
-    if (!names) return null;
+    const names = await io.readdir(dir).catch(() => undefined);
+    if (!names) return { kind: "unreadable" };
     for (const name of names) {
       const child = join(dir, name);
-      const stat = await lstat(child, { bigint: true }).catch(() => undefined);
-      if (!stat) return null;
+      const stat = await io.lstat(child, { bigint: true }).catch(() => undefined);
+      if (!stat) return { kind: "unreadable" };
       if (stat.isSymbolicLink()) continue;
-      if (stat.dev !== rootDev) return null;
+      if (stat.dev !== rootDev) return { kind: "device-boundary" };
       if (stat.isDirectory()) {
         stack.push(child);
         continue;
@@ -674,7 +805,7 @@ export async function measureDirectoryBytes(root: string): Promise<number | null
       total += fileDiskBytes(stat);
     }
   }
-  return total;
+  return { kind: "ok", bytes: total };
 }
 
 function fileDiskBytes(stat: { blocks?: bigint; size: bigint }): number {
