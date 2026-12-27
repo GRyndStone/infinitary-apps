@@ -330,7 +330,7 @@ export class StandbyKeeper {
   private unsealedGone: PathIndex<true> | null = null;
   private unsealedJournalLines = 0;
   private readonly access: CopyAccess;
-  private readonly blobIo: { readSync: typeof readSync; readFileSync: typeof readFileSync };
+  private readonly blobIo: NonNullable<StandbyKeeperOptions["blobIo"]>;
 
   constructor(private readonly options: StandbyKeeperOptions) {
     this.dir = join(options.workDir, STANDBY_DIR);
