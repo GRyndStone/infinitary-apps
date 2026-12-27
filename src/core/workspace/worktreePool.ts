@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { lstat, readdir } from "../plainFs";
 import { hostPlatform } from "../platform";
 import { git } from "./git";
@@ -151,11 +151,11 @@ export class WorktreePool {
       const now = Date.now();
       for (const slot of this.idleSlots(key)) {
         if (now - slot.parkedAt > this.maxIdleAgeMs) {
-          await this.retire(slot.dir);
+          await this.retireOrStrip(slot.dir);
           continue;
         }
         if (!(await isPristineSlot(slot.dir, common))) {
-          await this.retire(slot.dir);
+          await this.retireOrStrip(slot.dir);
           continue;
         }
         try {
@@ -287,7 +287,21 @@ export class WorktreePool {
       },
       measure,
     );
-    for (const slot of plan.retire) await this.retire(slot.dir);
+    for (const slot of plan.retire) await this.retireOrStrip(slot.dir);
+  }
+
+  /**
+   * Retires a parked slot only when every commit its `HEAD` and `refs/worktree/*`
+   * hold is reachable from common repository refs and no custom worktree-local
+   * ref sits there; otherwise preserves the checkout and its refs and strips
+   * only regenerable git-ignored `node_modules` directories.
+   */
+  private async retireOrStrip(dir: string): Promise<void> {
+    if (await slotHasUnreachableHistory(dir)) {
+      await stripSlotDependencyTrees(dir, this.discard);
+      return;
+    }
+    await this.retire(dir);
   }
 
   /**
@@ -525,6 +539,99 @@ function isKeptDependencyTree(line: string): boolean {
   if (!line.startsWith("! ")) return false;
   const path = line.slice(2).replace(/\/$/, "");
   return basename(path) === KEPT_DIR;
+}
+
+/**
+ * True when a parked slot holds any git history or worktree-local ref that
+ * retiring the worktree and running `git worktree prune` could orphan:
+ * - its `HEAD` commit is not reachable from any common repository ref;
+ * - any custom `refs/worktree/*` ref (other than `HANDOVER_REF`) exists there;
+ * - `HANDOVER_REF` points to a commit not reachable from common refs; or
+ * - the directory has a `.git` entry whose reachability cannot be verified
+ *   (fail closed so a transient git error never destroys local objects).
+ */
+export async function slotHasUnreachableHistory(dir: string): Promise<boolean> {
+  const dotGit = await lstat(join(dir, ".git")).catch(() => undefined);
+  if (!dotGit) return false;
+  try {
+    const common = await ownCheckout(dir);
+    const head = await git(dir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if (!head) return true;
+    const commits = new Set<string>([head]);
+    const localRefs = (
+      await git(dir, [
+        "for-each-ref",
+        "--format=%(refname)%09%(objecttype)%09%(objectname)",
+        "refs/worktree/",
+      ])
+    )
+      .split("\n")
+      .filter(Boolean);
+    for (const line of localRefs) {
+      const [refname, objecttype, objectname] = line.split("\t");
+      if (!refname || !objectname) return true;
+      // Preserve any custom worktree-local ref (e.g. a proof ref) that `worktree prune` would drop.
+      if (refname !== HANDOVER_REF) return true;
+      if (objecttype === "commit") {
+        commits.add(objectname);
+      } else {
+        const peeled = await git(dir, ["rev-parse", "--verify", "--quiet", `${refname}^{commit}`]);
+        if (!peeled) return true;
+        commits.add(peeled);
+      }
+    }
+    const repo = repoOf(common);
+    for (const sha of commits) {
+      const containing = await git(repo, [
+        "for-each-ref",
+        "--contains",
+        sha,
+        "--format=%(refname)",
+      ]);
+      const reachable = containing
+        .split("\n")
+        .some((ref) => ref.length > 0 && !ref.startsWith("refs/worktree/"));
+      if (!reachable) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Removes only regenerable git-ignored `node_modules` directories inside a
+ * parked worktree through `discard`, leaving the checkout, `HEAD`, reflogs,
+ * worktree-local refs and git registration untouched. Never follows symlinks.
+ */
+export async function stripSlotDependencyTrees(
+  dir: string,
+  discard: (path: string) => Promise<void>,
+): Promise<string[]> {
+  const root = resolve(dir);
+  let status: string;
+  try {
+    status = await git(dir, ["status", "--porcelain=v2", "--ignored", "--untracked-files=normal"]);
+  } catch {
+    return [];
+  }
+  const stripped: string[] = [];
+  for (const line of status.split("\n").filter(Boolean)) {
+    if (!isKeptDependencyTree(line)) continue;
+    const rel = line.slice(2).replace(/\/$/, "");
+    const target = resolve(root, rel);
+    const within = relative(root, target);
+    if (!within || within.startsWith(`..${sep}`) || within === ".." || isAbsolute(within)) continue;
+    const stat = await lstat(target).catch(() => undefined);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    try {
+      await discard(target);
+      stripped.push(target);
+    } catch (caught) {
+      console.warn(`[worktree-pool] could not strip ${target}:`, caught);
+    }
+  }
+  return stripped;
 }
 
 /** The repository's shared git directory, resolved: one pool per repository. */

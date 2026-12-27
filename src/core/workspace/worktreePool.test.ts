@@ -23,7 +23,7 @@ import {
   WorkspaceService,
   type WorkspaceServiceOptions,
 } from "./workspaceService";
-import { isPristineSlot, WorktreePool } from "./worktreePool";
+import { isPristineSlot, slotHasUnreachableHistory, WorktreePool } from "./worktreePool";
 
 // Integration budget (docs/test-cohorts.md): real git, the slowest test
 // 2.177 s at its fastest of three eight-worker Mac runs (pass 4).
@@ -262,6 +262,105 @@ describe("warm worktree pool: a closed task's tree is reused, never dirty", () =
     expect(await git(repo, ["show", `${kept}:work-a.txt`])).toBe("kept commit from retired slot");
     expect(await git(repo, ["cat-file", "-t", savedCommit])).toBe("commit");
   });
+
+  // Bounded check (all 8 combinations of HEAD reachability, custom worktree-local proof ref,
+  // and ignored root+nested node_modules): enforceBudget retires+prunes a slot over budget
+  // only when HEAD is reachable from common refs and no custom refs/worktree/* exists;
+  // otherwise it preserves the checkout, HEAD, unreachable commit and proof ref while
+  // stripping only regenerable git-ignored node_modules directories.
+  it("preserves slots with unreachable HEAD or worktree-local proof refs across all 8 bounded layouts and strips only node_modules", async () => {
+    const cases = [false, true].flatMap((headUnreachable) =>
+      [false, true].flatMap((hasProofRef) =>
+        [false, true].map((hasNodeModules) => ({ headUnreachable, hasProofRef, hasNodeModules })),
+      ),
+    );
+    expect(cases).toHaveLength(8);
+
+    for (const { headUnreachable, hasProofRef, hasNodeModules } of cases) {
+      const repo = await project();
+      // Add a tracked subdirectory so nested apps/web/node_modules/ is reported cleanly by git status.
+      mkdirSync(join(repo, "apps", "web"), { recursive: true });
+      await commitFile(repo, join("apps", "web", "package.json"), '{"name":"web"}\n');
+
+      const { paths, workspace } = service({
+        pool: { idlePerRepo: 1, idleTotal: 8, maxIdleBytes: 512 * 1024 },
+      });
+      const first = await workspace.createTaskWorktree("ec011111", repo);
+      // Open the second task before closing the first so it gets its own checkout instead of acquiring slotA.
+      const second = await workspace.createTaskWorktree("ec022222", repo);
+      let unreachableSha: string | undefined;
+      if (headUnreachable) {
+        unreachableSha = await commitFile(first.cwd, "orphan.txt", "only in parked slot\n");
+      }
+      if (hasNodeModules) {
+        mkdirSync(join(first.cwd, "node_modules", "electron"), { recursive: true });
+        writeFileSync(
+          join(first.cwd, "node_modules", "electron", "app.asar"),
+          Buffer.alloc(256 * 1024, 1),
+        );
+        mkdirSync(join(first.cwd, "apps", "web", "node_modules", "pkg"), { recursive: true });
+        writeFileSync(
+          join(first.cwd, "apps", "web", "node_modules", "pkg", "bundle.js"),
+          Buffer.alloc(128 * 1024, 2),
+        );
+      }
+      await closeTask(workspace, first);
+      const [slotA] = workspace.pooledTrees();
+      if (!slotA) throw new Error("expected first parked slot");
+
+      if (headUnreachable) {
+        // Drop the kept ref so only slotA's detached HEAD holds unreachableSha.
+        await git(repo, ["update-ref", "-d", keptRefFor("ec011111")]);
+        expect(await git(repo, ["for-each-ref", "--contains", unreachableSha as string])).toBe("");
+      }
+      let proofSha: string | undefined;
+      if (hasProofRef) {
+        const mainSha = await git(repo, ["rev-parse", "main"]);
+        proofSha = unreachableSha ?? mainSha;
+        await git(slotA, ["update-ref", "refs/worktree/proof-1", proofSha]);
+      }
+
+      const mustPreserve = headUnreachable || hasProofRef;
+      expect(await slotHasUnreachableHistory(slotA)).toBe(mustPreserve);
+
+      // Park the newer slot so enforceBudget tries to evict slotA by both idlePerRepo (1) and maxIdleBytes.
+      mkdirSync(join(second.cwd, "node_modules", "dep"), { recursive: true });
+      writeFileSync(
+        join(second.cwd, "node_modules", "dep", "index.js"),
+        Buffer.alloc(256 * 1024, 3),
+      );
+      await closeTask(workspace, second);
+      await workspace.deletionsSettled();
+
+      if (mustPreserve) {
+        // Slot A stayed registered with its checkout, HEAD and proof ref intact; only node_modules went.
+        expect(existsSync(slotA)).toBe(true);
+        expect(existsSync(join(slotA, "node_modules"))).toBe(false);
+        expect(existsSync(join(slotA, "apps", "web", "node_modules"))).toBe(false);
+        expect(existsSync(join(slotA, "apps", "web", "package.json"))).toBe(true);
+        if (headUnreachable && unreachableSha) {
+          expect(await git(slotA, ["rev-parse", "HEAD"])).toBe(unreachableSha);
+          expect(await git(repo, ["cat-file", "-t", unreachableSha])).toBe("commit");
+        }
+        if (hasProofRef && proofSha) {
+          expect(await git(slotA, ["rev-parse", "refs/worktree/proof-1"])).toBe(proofSha);
+        }
+        // Newest warm slot stays intact with its dependencies.
+        const remaining = workspace.pooledTrees();
+        expect(remaining).toContain(slotA);
+        expect(remaining).toHaveLength(2);
+      } else {
+        // Reachable slot with no custom worktree-local refs was retired and pruned cleanly.
+        expect(existsSync(slotA)).toBe(false);
+        expect(workspace.pooledTrees()).toHaveLength(1);
+        const seeds = realpathSync(dirname(paths.worktreeSeedsDir));
+        const trees = (await git(repo, ["worktree", "list"]))
+          .split("\n")
+          .filter((tree) => !tree.startsWith(join(seeds, "worktree-seeds")));
+        expect(trees).toHaveLength(2);
+      }
+    }
+  }, 60_000);
 
   it("retires a tree idle past the age limit instead of handing it out", async () => {
     const repo = await project();
