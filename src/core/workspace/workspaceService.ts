@@ -87,7 +87,10 @@ import {
 import { isMatchingWorktree, worktreePlace } from "./worktreePlace";
 import {
   copyToTakeBack,
+  type DirectoryScanIo,
   dropHandoverMark,
+  type ParkOutcome,
+  slotRemovalRefusal,
   WorktreePool,
   type WorktreePoolOptions,
 } from "./worktreePool";
@@ -1341,13 +1344,29 @@ export class WorkspaceService {
     workspace: TaskWorkspace,
     options: { keepAlways?: boolean } = {},
   ): Promise<WorktreeRetirement> {
+    if (workspace.cwd && !holds(workspace.cwd, workspace.repoDir)) {
+      const boundary = await slotRemovalRefusal(workspace.cwd, this.scanIo());
+      if (boundary) {
+        console.warn(`[workspace] kept ${workspace.cwd}: refused removal across ${boundary}`);
+        return { outcome: "kept", reason: boundary };
+      }
+    }
     const retired = await retireCopy(
       homeCopies(this, async () => workspace),
       workspace.taskId,
       // Its own kept ref is in its own repository already.
       { ...options, home: async () => workspace.repoDir || workspace.cwd },
     );
-    if (retired.outcome === "removed") return retired;
+    if (retired.outcome === "removed") {
+      if (workspace.cwd && !holds(workspace.cwd, workspace.repoDir) && existsSync(workspace.cwd)) {
+        const postBoundary = await slotRemovalRefusal(workspace.cwd, this.scanIo());
+        if (postBoundary) {
+          console.warn(`[workspace] kept ${workspace.cwd}: refused removal across ${postBoundary}`);
+          return { outcome: "kept", reason: postBoundary };
+        }
+      }
+      return retired;
+    }
     const reason =
       retired.outcome === "kept"
         ? retired.reason
@@ -1513,11 +1532,21 @@ export class WorkspaceService {
     // directory: there is no worktree, and the fallback below would delete
     // that folder with everything in it (INF-585).
     if (!workspace.cwd || holds(workspace.cwd, workspace.repoDir)) return;
+    const boundary = await slotRemovalRefusal(workspace.cwd, this.scanIo());
+    if (boundary) {
+      console.warn(`[workspace] refused to remove ${workspace.cwd}: ${boundary}`);
+      return;
+    }
     // Optional metadata cleanup must not prevent retirement when the project moved or vanished.
     await releaseTaskRemote(workspace.repoDir, workspace.branch).catch((error: unknown) => {
       console.warn("[workspace] task remote cleanup was unavailable:", gitFailure(error));
     });
-    if (await this.parkInPool(workspace)) {
+    const parked = await this.parkInPool(workspace);
+    if (parked === "refused") {
+      console.warn(`[workspace] refused to remove ${workspace.cwd} after pool safety refusal`);
+      return;
+    }
+    if (parked === "parked") {
       if (options.keepBranch) return;
       try {
         await git(workspace.repoDir, ["branch", "-D", workspace.branch]);
@@ -1565,13 +1594,19 @@ export class WorkspaceService {
    * throw it away - exactly what deleting it assumed - and the pool resets
    * it clean before any other task can have it.
    */
-  private async parkInPool(workspace: TaskWorkspace): Promise<boolean> {
+  private scanIo(): DirectoryScanIo | undefined {
+    return this.options.pool && typeof this.options.pool === "object"
+      ? this.options.pool.scanIo
+      : undefined;
+  }
+
+  private async parkInPool(workspace: TaskWorkspace): Promise<ParkOutcome> {
     const { cwd, repoDir } = workspace;
-    if (!this.pool || !cwd || !repoDir) return false;
+    if (!this.pool || !cwd || !repoDir) return "unavailable";
     if (dirname(resolve(cwd)) !== resolve(this.paths.worktreesDir) || !existsSync(cwd)) {
-      return false;
+      return "unavailable";
     }
-    return this.pool.park(cwd, repoDir);
+    return this.pool.parkResult(cwd, repoDir);
   }
 
   /**
@@ -1657,6 +1692,11 @@ export class WorkspaceService {
   /** Out of its path in one rename, deleted in the background; in place when the rename fails. */
   private async discardDir(dir: string): Promise<void> {
     if (!existsSync(dir)) return;
+    const boundary = await slotRemovalRefusal(dir, this.scanIo());
+    if (boundary) {
+      console.warn(`[workspace] refused to discard ${dir}: ${boundary}`);
+      return;
+    }
     const target = join(
       this.paths.worktreeTrashDir,
       `${basename(dir)}-${randomUUID().slice(0, 8)}`,
