@@ -166,8 +166,8 @@ Every session of a task shares its folder, and a renewal starts the next program
 When the last `agy` process in a task's `antigravity` folder exits (and after a kept sign-in check or on closed-task cleanup),
 Infinitary folds and truncates any SQLite write-ahead logs under `antigravity-cli/` and `antigravity-cli/conversations/` off the main thread (`checkpointAntigravityWals`,
 `checkpointCrewWals`,
-`sqliteThread().truncateLog`) without following symbolic links,
-so idle `-wal` files do not remain large on disk or churn standby backups.
+`sqliteThread().truncateLog`) after verifying every directory below the trusted app root is real (never following symbolic links),
+and retries busy checkpoints with a bound (`WAL_CHECKPOINT_RETRY_MAX`) through the idle-home gate so idle `-wal` files do not remain large on disk or churn standby backups.
 Removing the account sends the program nothing and leaves its sign-in as it is.
 Pausing and resuming the account makes it active again (`pinOneActiveOnPause`), since there is no other to choose.
 Switching the program to another Google account waits until no Antigravity work runs: a running program refreshes its sign-in about hourly and can write the earlier account back (agy #1692), and the docs site says to stop that work first.

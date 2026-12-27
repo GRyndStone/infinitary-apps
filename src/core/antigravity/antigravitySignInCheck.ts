@@ -1,4 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type { ReasoningCapabilities } from "@shared/modelSlots";
 import { ACP_AUTH_REQUIRED, AcpConnection, AcpError, isRecord } from "./acpConnection";
 import {
@@ -146,7 +147,7 @@ export async function checkSignIn(options: SignInCheckOptions): Promise<SignInCh
     await acp.close(500);
     if (options.agyOwnSignIn && !options.ownFolder) dropAgyOwnSignInLink(folder);
     if (options.keepFolder) {
-      await checkpointAntigravityWals(folder);
+      await checkpointAntigravityWals(folder, { trustedRoot: dirname(resolve(folder)) });
     } else {
       // Only the program's answer decides. A folder something still holds,
       // such as a helper the stopped program started or, on Windows, a
