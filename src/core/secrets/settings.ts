@@ -206,6 +206,8 @@ export type SecretsSettingsOptions = {
   computerName?: (device: string) => string | undefined;
   /** File reader for Give cleanup/sync ledgers beside `asksFile`; defaults to `readFile`. */
   readGiveLedger?: (path: string) => Promise<string>;
+  /** Atomic rename for Give cleanup/sync ledgers beside `asksFile`; defaults to `rename`. */
+  renameGiveLedger?: (from: string, to: string) => Promise<void>;
   now?: ProtectedSecretsOptions["now"];
 };
 type Owner = { protected: ProtectedSecrets; requests: SecretRequests };
@@ -444,7 +446,10 @@ export class SecretsSettings {
       if (still && still.protected.availability === opened.protected.availability) return still;
       for (const broker of this.appServices.brokers.values())
         opened.protected.registerBroker(broker);
-      opened.protected.setSkipReplaceCopy((entry) => this.gives.skipReplaceCopy(entry));
+      opened.protected.setSkipReplaceCopy(
+        (entry) => this.gives.skipReplaceCopy(entry),
+        () => this.gives.ensureCleanupLoaded(),
+      );
       this.owner = opened;
       // Only Linux supplies the password probe, even when its store answers no.
       if (this.lockedStart === undefined) {
