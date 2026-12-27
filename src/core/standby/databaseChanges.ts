@@ -182,12 +182,19 @@ export type BatchEntry =
     }
   | { kind: "touch"; seq: number; at: number; path: string; bytes: number };
 
+export type PendingBlob =
+  | { kind: "buffer"; sha256: string; data: Buffer }
+  | { kind: "file"; sha256: string; path: string; size: number };
+
+export type BuiltChange = { change: StandbyChange | null; blob?: PendingBlob };
+
 type ResolvedPrefixEntry =
-  | { kind: "pages"; change: StandbyChange; wireBytes: number }
+  | { kind: "pages"; change: StandbyChange; blob?: PendingBlob; wireBytes: number }
   | {
       kind: "touch";
       path: string;
       change: StandbyChange | null;
+      blob?: PendingBlob;
       ops: readonly BatchOp[];
       wireBytes: number;
     };
@@ -204,31 +211,40 @@ function pathOverlapsSet(path: string, skipped: ReadonlySet<string>): boolean {
   return false;
 }
 
+function pathsOverlapStrict(a: string, b: string): boolean {
+  if (a === b) return false;
+  return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
 /**
- * Selects a candidate batch after `ack` and resolves a prefix whose coalesced
- * touches never skip an earlier touch whose final occurrence sits past a
- * wire-byte cutoff, reusing already-resolved snapshots and blob transfers
- * across narrowing passes for unaffected paths. Any `SnapshotRefused` aborts
- * the batch before `APPLY` so the sealed copy stays untouched until retry.
+ * Selects a candidate batch after `ack` and resolves every entry locally before
+ * any blob crosses to the keeper: coalesced touches never skip an earlier touch
+ * whose final occurrence sits past a wire-byte cutoff, unaffected snapshots are
+ * reused across narrowing passes, a previously refused non-overlapping path is
+ * probed first to avoid repeating wasted backups of earlier healthy entries,
+ * and any `SnapshotRefused` releases all local staging files before aborting.
  */
 export async function resolveBatchPrefix(options: {
   entries: readonly BatchEntry[];
   ack: number;
   initialAt: number;
   pieceBytes: number;
+  preferFirstPath?: string | null;
   readPages: (entry: Extract<BatchEntry, { kind: "pages" }>) => Buffer;
-  sendBlob: (data: Buffer) => Promise<string>;
   fileChange: (
     entry: Extract<BatchEntry, { kind: "touch" }>,
     sentNow: BatchSent,
-  ) => Promise<StandbyChange | null>;
+    onRelease: (release: () => Promise<void>) => void,
+  ) => Promise<BuiltChange>;
 }): Promise<{
   changes: StandbyChange[];
+  pendingBlobs: PendingBlob[];
   sentNow: BatchSent;
   last: number;
   lastAt: number;
+  releaseAll: () => Promise<void>;
 }> {
-  const { entries, ack, initialAt, pieceBytes } = options;
+  const { entries, ack, initialAt, pieceBytes, preferFirstPath } = options;
   const batch: BatchEntry[] = [];
   for (let queuedBytes = 0, i = 0; i < entries.length; i += 1) {
     const entry = entries[i] as BatchEntry;
@@ -237,6 +253,13 @@ export async function resolveBatchPrefix(options: {
     batch.push(entry);
     queuedBytes += entry.bytes;
   }
+  const releases: (() => Promise<void>)[] = [];
+  const onRelease = (release: () => Promise<void>) => {
+    releases.push(release);
+  };
+  const releaseAll = async () => {
+    for (const release of releases.splice(0)) await release();
+  };
   const resolved = new Map<number, ResolvedPrefixEntry>();
   const invalidateOverlapping = (skipped: ReadonlySet<string>) => {
     for (const [seq, cached] of resolved) {
@@ -245,97 +268,156 @@ export async function resolveBatchPrefix(options: {
       }
     }
   };
-  let limit = batch.length;
-  for (;;) {
-    const lastTouch = new Map<string, number>();
-    for (let i = 0; i < limit; i += 1) {
-      const entry = batch[i];
-      if (entry?.kind === "touch") lastTouch.set(entry.path, entry.seq);
-    }
-    const skipped = new Set<string>();
-    const changes: StandbyChange[] = [];
-    const sentNow = new BatchSent();
-    let last = ack;
-    let lastAt = initialAt;
-    let bytes = 0;
-    let narrowed = false;
-    for (let index = 0; index < limit; index += 1) {
-      const entry = batch[index] as BatchEntry;
-      if (bytes >= pieceBytes) {
-        if (skipped.size > 0) {
-          invalidateOverlapping(skipped);
-          limit = index;
-          narrowed = true;
-        }
-        break;
+  try {
+    // Probe a previously refused path first when no earlier entry in the batch
+    // has a strict ancestor/descendant overlap, avoiding repeated local backups
+    // of earlier changing healthy databases while the refusal persists.
+    if (preferFirstPath) {
+      let targetIndex = -1;
+      for (let i = 0; i < batch.length; i += 1) {
+        const entry = batch[i];
+        if (entry?.kind === "touch" && entry.path === preferFirstPath) targetIndex = i;
       }
-      if (entry.kind === "pages") {
-        last = entry.seq;
-        lastAt = entry.at;
-        const cached = resolved.get(entry.seq);
-        if (cached?.kind === "pages") {
-          changes.push(cached.change);
-          bytes += cached.wireBytes;
+      if (targetIndex > 0) {
+        let overlaps = false;
+        for (let i = 0; i < targetIndex; i += 1) {
+          const entry = batch[i];
+          if (entry?.kind === "touch" && pathsOverlapStrict(entry.path, preferFirstPath)) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (!overlaps) {
+          const target = batch[targetIndex] as Extract<BatchEntry, { kind: "touch" }>;
+          const probeSent = new BatchSent();
+          const built = await options.fileChange(target, probeSent, onRelease);
+          const wireBytes =
+            built.change && "data" in built.change && built.change.data
+              ? built.change.data.length
+              : 0;
+          resolved.set(target.seq, {
+            kind: "touch",
+            path: target.path,
+            change: built.change,
+            ...(built.blob ? { blob: built.blob } : {}),
+            ops: probeSent.opsSince(0),
+            wireBytes,
+          });
+        }
+      }
+    }
+    let limit = batch.length;
+    for (;;) {
+      const lastTouch = new Map<string, number>();
+      for (let i = 0; i < limit; i += 1) {
+        const entry = batch[i];
+        if (entry?.kind === "touch") lastTouch.set(entry.path, entry.seq);
+      }
+      const skipped = new Set<string>();
+      const changes: StandbyChange[] = [];
+      const pendingBlobs: PendingBlob[] = [];
+      const sentNow = new BatchSent();
+      let last = ack;
+      let lastAt = initialAt;
+      let bytes = 0;
+      let narrowed = false;
+      for (let index = 0; index < limit; index += 1) {
+        const entry = batch[index] as BatchEntry;
+        if (bytes >= pieceBytes) {
+          if (skipped.size > 0) {
+            invalidateOverlapping(skipped);
+            limit = index;
+            narrowed = true;
+          }
+          break;
+        }
+        if (entry.kind === "pages") {
+          last = entry.seq;
+          lastAt = entry.at;
+          const cached = resolved.get(entry.seq);
+          if (cached?.kind === "pages") {
+            changes.push(cached.change);
+            if (cached.blob) pendingBlobs.push(cached.blob);
+            bytes += cached.wireBytes;
+            continue;
+          }
+          const packed = options.readPages(entry);
+          const base = {
+            kind: "pages" as const,
+            seq: entry.seq,
+            at: entry.at,
+            path: entry.path,
+            pageSize: entry.pageSize,
+            dbPages: entry.dbPages,
+          };
+          let change: StandbyChange;
+          let blob: PendingBlob | undefined;
+          let wireBytes = 0;
+          if (packed.length <= pieceBytes / 2) {
+            change = { ...base, pages: unpackToWire(packed, entry.pageSize) };
+            wireBytes = packed.length;
+          } else {
+            const sha256 = createHash("sha256").update(packed).digest("hex");
+            change = { ...base, blob: sha256 };
+            blob = { kind: "buffer", sha256, data: packed };
+          }
+          resolved.set(entry.seq, {
+            kind: "pages",
+            change,
+            ...(blob ? { blob } : {}),
+            wireBytes,
+          });
+          changes.push(change);
+          if (blob) pendingBlobs.push(blob);
+          bytes += wireBytes;
           continue;
         }
-        const packed = options.readPages(entry);
-        const base = {
-          kind: "pages" as const,
-          seq: entry.seq,
-          at: entry.at,
+        if (lastTouch.get(entry.path) !== entry.seq) {
+          skipped.add(entry.path);
+          last = entry.seq;
+          lastAt = entry.at;
+          continue;
+        }
+        skipped.delete(entry.path);
+        const cached = resolved.get(entry.seq);
+        if (cached?.kind === "touch") {
+          sentNow.replayOps(cached.ops);
+          last = entry.seq;
+          lastAt = entry.at;
+          if (cached.change) {
+            changes.push(cached.change);
+            if (cached.blob) pendingBlobs.push(cached.blob);
+            bytes += cached.wireBytes;
+          }
+          continue;
+        }
+        const opStart = sentNow.opsLength();
+        const built = await options.fileChange(entry, sentNow, onRelease);
+        const wireBytes =
+          built.change && "data" in built.change && built.change.data
+            ? built.change.data.length
+            : 0;
+        resolved.set(entry.seq, {
+          kind: "touch",
           path: entry.path,
-          pageSize: entry.pageSize,
-          dbPages: entry.dbPages,
-        };
-        let change: StandbyChange;
-        let wireBytes = 0;
-        if (packed.length <= pieceBytes / 2) {
-          change = { ...base, pages: unpackToWire(packed, entry.pageSize) };
-          wireBytes = packed.length;
-        } else {
-          change = { ...base, blob: await options.sendBlob(packed) };
-        }
-        resolved.set(entry.seq, { kind: "pages", change, wireBytes });
-        changes.push(change);
-        bytes += wireBytes;
-        continue;
-      }
-      if (lastTouch.get(entry.path) !== entry.seq) {
-        skipped.add(entry.path);
+          change: built.change,
+          ...(built.blob ? { blob: built.blob } : {}),
+          ops: sentNow.opsSince(opStart),
+          wireBytes,
+        });
         last = entry.seq;
         lastAt = entry.at;
-        continue;
-      }
-      skipped.delete(entry.path);
-      const cached = resolved.get(entry.seq);
-      if (cached?.kind === "touch") {
-        sentNow.replayOps(cached.ops);
-        last = entry.seq;
-        lastAt = entry.at;
-        if (cached.change) {
-          changes.push(cached.change);
-          bytes += cached.wireBytes;
+        if (built.change) {
+          changes.push(built.change);
+          if (built.blob) pendingBlobs.push(built.blob);
+          bytes += wireBytes;
         }
-        continue;
       }
-      const opStart = sentNow.opsLength();
-      const change = await options.fileChange(entry, sentNow);
-      const wireBytes = change && "data" in change && change.data ? change.data.length : 0;
-      resolved.set(entry.seq, {
-        kind: "touch",
-        path: entry.path,
-        change,
-        ops: sentNow.opsSince(opStart),
-        wireBytes,
-      });
-      last = entry.seq;
-      lastAt = entry.at;
-      if (change) {
-        changes.push(change);
-        bytes += wireBytes;
-      }
+      if (!narrowed) return { changes, pendingBlobs, sentNow, last, lastAt, releaseAll };
     }
-    if (!narrowed) return { changes, sentNow, last, lastAt };
+  } catch (error) {
+    await releaseAll();
+    throw error;
   }
 }
 
@@ -605,7 +687,10 @@ export class SharedDatabaseBackups {
     private readonly backup: (abs: string, dest: string) => Promise<BackedUpDb> = backupDatabaseTo,
   ) {}
 
-  async use<T>(key: string, abs: string, read: (backup: BackedUpDb) => Promise<T>): Promise<T> {
+  async acquire(
+    key: string,
+    abs: string,
+  ): Promise<{ backup: BackedUpDb; release: () => Promise<void> }> {
     let entry = this.active.get(key);
     if (!entry) {
       const dest = join(this.dir(), randomUUID());
@@ -614,15 +699,31 @@ export class SharedDatabaseBackups {
     }
     entry.refs += 1;
     let backup: BackedUpDb | undefined;
-    try {
-      backup = await entry.promise;
-      return await read(backup);
-    } finally {
+    let released = false;
+    const release = async () => {
+      if (released) return;
+      released = true;
       entry.refs -= 1;
       if (entry.refs === 0) {
         if (this.active.get(key) === entry) this.active.delete(key);
         if (backup?.kind === "ok") await rm(backup.copy, { force: true }).catch(() => {});
       }
+    };
+    try {
+      backup = await entry.promise;
+      return { backup, release };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
+
+  async use<T>(key: string, abs: string, read: (backup: BackedUpDb) => Promise<T>): Promise<T> {
+    const { backup, release } = await this.acquire(key, abs);
+    try {
+      return await read(backup);
+    } finally {
+      await release();
     }
   }
 
@@ -633,9 +734,10 @@ export class SharedDatabaseBackups {
 
 /**
  * Builds the standby change for one non-pages SQLite database touch using the
- * shared backup cache, returning `"plain"` if SQLite reports `SQLITE_NOTADB`.
+ * shared backup cache, deferring blob transfer until the whole batch resolves
+ * and returning `"plain"` if SQLite reports `SQLITE_NOTADB`.
  */
-export function buildDatabaseChange(options: {
+export async function buildDatabaseChange(options: {
   backups: SharedDatabaseBackups;
   key: string;
   abs: string;
@@ -643,26 +745,41 @@ export function buildDatabaseChange(options: {
   before: Known | undefined;
   sentNow: BatchSent;
   pieceBytes: number;
-  inlineChange: (data: Buffer, sha256: string) => Promise<StandbyChange>;
-  sendFileBlob: (copy: string, sha256: string, size: number) => Promise<void>;
-}): Promise<StandbyChange | null | "plain"> {
-  const { backups, key, abs, base, before, sentNow, pieceBytes, inlineChange, sendFileBlob } =
-    options;
-  return backups.use(key, abs, async (backup) => {
-    if (backup.kind === "not-database") return "plain" as const;
+  onRelease: (release: () => Promise<void>) => void;
+}): Promise<BuiltChange | "plain"> {
+  const { backups, key, abs, base, before, sentNow, pieceBytes, onRelease } = options;
+  const { backup, release } = await backups.acquire(key, abs);
+  let handedOff = false;
+  try {
+    if (backup.kind === "not-database") return "plain";
     if (backup.kind === "gone") {
       sentNow.markGone(base.path);
-      return { kind: "gone", ...base } as StandbyChange;
+      return { change: { kind: "gone", ...base } };
     }
     if (backup.kind === "refused") throw new SnapshotRefused(base.path, backup.error);
-    // Re-mark known even on hash match so a previously refused DB clears on recovery.
     sentNow.markSet(base.path, { size: backup.size, sha256: backup.sha256 });
-    if (before?.sha256 === backup.sha256) return null;
-    if (backup.size <= pieceBytes / 2)
-      return inlineChange(await readFile(backup.copy), backup.sha256);
-    await sendFileBlob(backup.copy, backup.sha256, backup.size);
-    return { kind: "file", ...base, sha256: backup.sha256, size: backup.size } as StandbyChange;
-  });
+    if (before?.sha256 === backup.sha256) return { change: null };
+    if (backup.size <= pieceBytes / 2) {
+      const data = await readFile(backup.copy);
+      return {
+        change: {
+          kind: "file",
+          ...base,
+          sha256: backup.sha256,
+          size: data.length,
+          data: data.toString("base64"),
+        },
+      };
+    }
+    handedOff = true;
+    onRelease(release);
+    return {
+      change: { kind: "file", ...base, sha256: backup.sha256, size: backup.size },
+      blob: { kind: "file", sha256: backup.sha256, path: backup.copy, size: backup.size },
+    };
+  } finally {
+    if (!handedOff) await release();
+  }
 }
 
 /** Sends a Buffer blob in `pieceBytes` slices over `STANDBY_PIECE_ORDER`, returning its SHA-256. */
@@ -718,7 +835,8 @@ export async function sendFileBlobPieces(
 /**
  * Reads or stages a plain (non-database) record file for incremental apply,
  * confirming source absence via `isConfirmedAbsent` before emitting `gone` so
- * staging-destination errors raise `SnapshotRefused` instead.
+ * staging-destination errors raise `SnapshotRefused` instead, and deferring
+ * blob upload until the full candidate batch resolves.
  */
 export async function buildPlainFileChange(options: {
   abs: string;
@@ -729,21 +847,9 @@ export async function buildPlainFileChange(options: {
   endings: Endings;
   stagingDir: string;
   pieceBytes: number;
-  inlineChange: (data: Buffer, sha256: string) => Promise<StandbyChange>;
-  sendFileBlob: (copy: string, sha256: string, size: number) => Promise<void>;
-}): Promise<StandbyChange | null> {
-  const {
-    abs,
-    size,
-    base,
-    before,
-    sentNow,
-    endings,
-    stagingDir,
-    pieceBytes,
-    inlineChange,
-    sendFileBlob,
-  } = options;
+  onRelease: (release: () => Promise<void>) => void;
+}): Promise<BuiltChange> {
+  const { abs, size, base, before, sentNow, endings, stagingDir, pieceBytes, onRelease } = options;
   if (size <= pieceBytes / 2) {
     let data: Buffer;
     try {
@@ -751,16 +857,32 @@ export async function buildPlainFileChange(options: {
     } catch (error) {
       if (await isConfirmedAbsent(abs)) {
         sentNow.markGone(base.path);
-        return { kind: "gone", ...base };
+        return { change: { kind: "gone", ...base } };
       }
       throw new SnapshotRefused(base.path, error instanceof Error ? error.message : String(error));
     }
     const known = endings.of(data);
     sentNow.markSet(base.path, known);
-    if (before?.sha256 === known.sha256) return null;
-    return inlineChange(data, known.sha256);
+    if (before?.sha256 === known.sha256) return { change: null };
+    if (data.length <= pieceBytes / 2) {
+      return {
+        change: {
+          kind: "file",
+          ...base,
+          sha256: known.sha256,
+          size: data.length,
+          data: data.toString("base64"),
+        },
+      };
+    }
+    return {
+      change: { kind: "file", ...base, sha256: known.sha256, size: data.length },
+      blob: { kind: "buffer", sha256: known.sha256, data },
+    };
   }
   const own = join(stagingDir, "now", randomUUID());
+  let handedOff = false;
+  const release = () => rm(own, { force: true }).catch(() => {});
   try {
     try {
       await mkdir(dirname(own), { recursive: true, mode: 0o700 });
@@ -768,16 +890,20 @@ export async function buildPlainFileChange(options: {
     } catch (error) {
       if (await isConfirmedAbsent(abs)) {
         sentNow.markGone(base.path);
-        return { kind: "gone", ...base };
+        return { change: { kind: "gone", ...base } };
       }
       throw new SnapshotRefused(base.path, error instanceof Error ? error.message : String(error));
     }
     const known = await endings.ofFile(own);
     sentNow.markSet(base.path, known);
-    if (before?.sha256 === known.sha256) return null;
-    await sendFileBlob(own, known.sha256, known.size);
-    return { kind: "file", ...base, sha256: known.sha256, size: known.size };
+    if (before?.sha256 === known.sha256) return { change: null };
+    handedOff = true;
+    onRelease(release);
+    return {
+      change: { kind: "file", ...base, sha256: known.sha256, size: known.size },
+      blob: { kind: "file", sha256: known.sha256, path: own, size: known.size },
+    };
   } finally {
-    await rm(own, { force: true }).catch(() => {});
+    if (!handedOff) await release();
   }
 }

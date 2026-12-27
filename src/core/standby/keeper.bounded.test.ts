@@ -7,18 +7,22 @@ import {
   renameSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
   STANDBY_APPLY_ORDER,
   STANDBY_FULL_ORDER,
   STANDBY_HELLO_ORDER,
+  STANDBY_HOME_ORDER,
   STANDBY_LACKS_ORDER,
   STANDBY_PACK_ORDER,
   type StandbyFile,
 } from "@shared/standby";
+import { COPY_WHERE_ORDER } from "@shared/standbyPeers";
 import { expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { writePrivate } from "../devices/identity";
 import { packBytes, sha256Of } from "../homeMove/packs";
 import {
   BLOB_VERIFY_CHUNK_BYTES,
@@ -27,7 +31,9 @@ import {
   STANDBY_DIR,
   StandbyKeeper,
 } from "./keeper";
+import { StandbyPeers } from "./peers";
 import { FULL_PART_BYTES, fullParts } from "./stream";
+import { askTakeOver, TakeOverHere } from "./takeOver";
 
 // Outside issue #1061 (INF-12550): a full copy the home gave up was built
 // again from nothing, each time holding the thread that answers the home.
@@ -448,4 +454,412 @@ it("applies pages and append deltas in place on standby/copy without copying the
   ).toBe(true);
   expect(readFileSync(logPath, "utf8")).toBe("line-1\nline-2\n");
   expect(readdirSync(join(workDir, STANDBY_DIR)).sort()).toEqual([STANDBY_COPY, "state.json"]);
+});
+
+it("dropCopy writes NO_COPY before deleting redo.json and copy readers reject an unresolved redo.json on peer and sole-keeper takeover", async () => {
+  const baseListing: Listing = {
+    "tasks/a": "one",
+    "tasks/b": "two",
+    "devices/standbys.json": JSON.stringify({
+      version: 1,
+      standbys: [
+        { deviceId: "peer-a", copyAt: 1 },
+        { deviceId: "peer-b", copyAt: 1 },
+      ],
+      dropping: [],
+    }),
+    "devices/returning.json": JSON.stringify({ version: 1, deviceId: "old-home", name: "Home" }),
+    "devices/names.json": JSON.stringify({
+      version: 1,
+      names: { "peer-a": "Peer A", "peer-b": "Peer B" },
+    }),
+  };
+  const homeInfo = {
+    name: "Home",
+    from: { userData: "/tmp/home-user-data", homeDir: "/tmp/home" },
+    projects: [],
+    signIns: { providers: [], forges: [] },
+    homeNumber: 1,
+    stream: STREAM,
+    seq: 1,
+    at: 1,
+    copies: [],
+  };
+
+  // 1. Normal dropCopy() writes NO_COPY while redo.json is STILL present, then deletes redo.json.
+  const orderDir = scratchDir("infinitary-standby-drop-order-");
+  await untilWhole(keeperIn(orderDir), baseListing, 1);
+  let redoPresentDuringNoCopyWrite: boolean | null = null;
+  const orderKeeper = new StandbyKeeper({
+    workDir: orderDir,
+    log: () => {},
+    writeState: (file, content) => {
+      if (JSON.parse(content).stream === null) {
+        redoPresentDuringNoCopyWrite = existsSync(join(orderDir, STANDBY_DIR, "redo.json"));
+      }
+      writePrivate(file, content);
+    },
+  });
+  const missingSha = sha256Of(Buffer.from("missing-blob"));
+  const dropRes = await orderKeeper.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: 1,
+      through: 2,
+      at: 2,
+      changes: [
+        {
+          kind: "file",
+          seq: 2,
+          at: 2,
+          path: "tasks/a",
+          sha256: missingSha,
+          size: 12,
+        },
+      ],
+    },
+  ]);
+  expect(dropRes).toEqual({ ok: false, stream: null, seq: 0 });
+  expect(redoPresentDuringNoCopyWrite).toBe(true);
+  expect(existsSync(join(orderDir, STANDBY_DIR, "redo.json"))).toBe(false);
+  expect(readStandbyState(orderDir)).toEqual({ stream: null, seq: 0, at: null });
+
+  // 2. Failed NO_COPY write after partial mutation leaves redo.json on disk and blocks both
+  // sole-keeper takeover and peer selection (even when raw state.json has a higher seq).
+  const peerADir = scratchDir("infinitary-standby-peera-");
+  const peerBDir = scratchDir("infinitary-standby-peerb-");
+  const seedA = keeperIn(peerADir);
+  await untilWhole(seedA, baseListing, 5);
+  await seedA.answer(STANDBY_HOME_ORDER, [homeInfo]);
+  const seedB = keeperIn(peerBDir);
+  await untilWhole(seedB, baseListing, 1);
+  await seedB.answer(STANDBY_HOME_ORDER, [homeInfo]);
+
+  const keeperA = new StandbyKeeper({
+    workDir: peerADir,
+    log: () => {},
+    writeState: (file, content) => {
+      if (JSON.parse(content).stream === null) throw new Error("ENOSPC: state write failed");
+      writePrivate(file, content);
+    },
+  });
+  const mutatedBytes = Buffer.from("mutated-half", "utf8");
+  const partialRes = await keeperA.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: 5,
+      through: 7,
+      at: 7,
+      changes: [
+        {
+          kind: "file",
+          seq: 6,
+          at: 6,
+          path: "tasks/a",
+          sha256: sha256Of(mutatedBytes),
+          size: mutatedBytes.length,
+          data: mutatedBytes.toString("base64"),
+        },
+        {
+          kind: "file",
+          seq: 7,
+          at: 7,
+          path: "tasks/b",
+          sha256: missingSha,
+          size: 12,
+        },
+      ],
+    },
+  ]);
+  expect(partialRes).toEqual({ ok: false, stream: null, seq: 0 });
+  // Copy was mutated partway and raw state.json still holds seq 5, while redo.json remains.
+  expect(readFileSync(join(peerADir, STANDBY_DIR, STANDBY_COPY, "tasks", "a"), "utf8")).toBe(
+    "mutated-half",
+  );
+  expect(JSON.parse(readFileSync(join(peerADir, STANDBY_DIR, "state.json"), "utf8")).seq).toBe(5);
+  expect(existsSync(join(peerADir, STANDBY_DIR, "redo.json"))).toBe(true);
+  // Every reader rejects the copy because redo.json is unresolved.
+  expect(readStandbyState(peerADir)).toEqual({ stream: null, seq: 0, at: null });
+  expect(await keeperA.answer(STANDBY_HELLO_ORDER, [])).toEqual({
+    stream: null,
+    seq: 0,
+    at: null,
+  });
+
+  // Sole-keeper takeover on Peer A refuses.
+  let arrivedA = 0;
+  const soleA = new TakeOverHere({
+    workDir: peerADir,
+    own: async () => ({ deviceId: "peer-a", name: "Peer A" }),
+    homeNumber: () => 1,
+    inReach: () => false,
+    firstMateHere: async () => false,
+    arrive: async () => {
+      arrivedA += 1;
+      return { addresses: [] };
+    },
+    filesOf: (move) => join(scratchDir("infinitary-takeover-a-"), move),
+    started: () => {},
+    log: () => {},
+    lookMs: 10,
+  });
+  soleA.start();
+  try {
+    const soleAnswer = await askTakeOver(peerADir, "11111111-1111-4111-8111-111111111111", {
+      look: () => soleA.look(),
+      lookMs: 10,
+    });
+    expect(soleAnswer.state).toBe("refused");
+    expect(arrivedA).toBe(0);
+  } finally {
+    soleA.dispose();
+  }
+
+  // Peer takeover on Peer B asks Peer A via StandbyPeers; Peer A advertises stream: null so
+  // Peer B keeps its own intact seq 1 copy instead of importing Peer A's half-mutated seq 5.
+  const peersA = new StandbyPeers({
+    workDir: peerADir,
+    own: { deviceId: "peer-a", key: "", cert: "" },
+    hosts: () => [],
+    port: 0,
+    homeNumber: () => 1,
+    log: () => {},
+  });
+  try {
+    expect(await peersA.answerCopy(COPY_WHERE_ORDER, [])).toEqual({
+      stream: null,
+      seq: 0,
+      at: null,
+      homeNumber: 1,
+    });
+    const laidOutRoot = scratchDir("infinitary-takeover-b-");
+    let laidOutMove = "";
+    const peerB = new TakeOverHere({
+      workDir: peerBDir,
+      own: async () => ({ deviceId: "peer-b", name: "Peer B" }),
+      homeNumber: () => 1,
+      inReach: () => false,
+      firstMateHere: async () => false,
+      copies: {
+        inReach: () => [{ deviceId: "peer-a", name: "Peer A", gathers: true }],
+        ask: (_id, channel, args) => peersA.answerCopy(channel, args),
+      },
+      arrive: async ({ move }) => {
+        laidOutMove = move;
+        return { addresses: ["127.0.0.1:1"] };
+      },
+      filesOf: (move) => join(laidOutRoot, move),
+      started: () => {},
+      log: () => {},
+      lookMs: 10,
+    });
+    peerB.start();
+    try {
+      const peerAnswer = await askTakeOver(peerBDir, "22222222-2222-4222-8222-222222222222", {
+        look: () => peerB.look(),
+        lookMs: 10,
+      });
+      expect(peerAnswer.state).toBe("started");
+      expect(readFileSync(join(laidOutRoot, laidOutMove, "tasks", "a"), "utf8")).toBe("one");
+    } finally {
+      peerB.dispose();
+    }
+  } finally {
+    peersA.stop();
+  }
+
+  // 3. Crash cut: unresolved redo.json on disk before dropCopy runs is rejected by readStandbyState,
+  // StandbyPeers, and sole-keeper TakeOverHere alike.
+  const crashDir = scratchDir("infinitary-standby-crash-cut-");
+  const seedCrash = keeperIn(crashDir);
+  await untilWhole(seedCrash, baseListing, 5);
+  await seedCrash.answer(STANDBY_HOME_ORDER, [homeInfo]);
+  writeFileSync(join(crashDir, STANDBY_DIR, STANDBY_COPY, "tasks", "a"), "crashed-half");
+  writeFileSync(
+    join(crashDir, STANDBY_DIR, "redo.json"),
+    JSON.stringify({ stream: STREAM, from: 5, through: 6, at: 6, changes: [] }),
+  );
+  expect(readStandbyState(crashDir)).toEqual({ stream: null, seq: 0, at: null });
+  const peersCrash = new StandbyPeers({
+    workDir: crashDir,
+    own: { deviceId: "peer-c", key: "", cert: "" },
+    hosts: () => [],
+    port: 0,
+    homeNumber: () => 1,
+    log: () => {},
+  });
+  try {
+    expect(await peersCrash.answerCopy(COPY_WHERE_ORDER, [])).toEqual({
+      stream: null,
+      seq: 0,
+      at: null,
+      homeNumber: 1,
+    });
+  } finally {
+    peersCrash.stop();
+  }
+  const soleCrash = new TakeOverHere({
+    workDir: crashDir,
+    own: async () => ({ deviceId: "peer-c", name: "Peer C" }),
+    homeNumber: () => 1,
+    inReach: () => false,
+    firstMateHere: async () => false,
+    arrive: async () => ({ addresses: [] }),
+    filesOf: (move) => join(scratchDir("infinitary-takeover-c-"), move),
+    started: () => {},
+    log: () => {},
+    lookMs: 10,
+  });
+  soleCrash.start();
+  try {
+    const crashAnswer = await askTakeOver(crashDir, "33333333-3333-4333-8333-333333333333", {
+      look: () => soleCrash.look(),
+      lookMs: 10,
+    });
+    expect(crashAnswer.state).toBe("refused");
+  } finally {
+    soleCrash.dispose();
+  }
+});
+
+it("loops writeSync on positive short writes for pages and append deltas and fails cleanly on zero progress", async () => {
+  const pageSize = 4096;
+  const initialDb = Buffer.alloc(pageSize * 4, 0x11).toString("latin1");
+  const initialLog = "line-1\n";
+
+  // 1. Positive short writes (capped to 1000 bytes for pages, 3 bytes for append) complete in full.
+  const okDir = scratchDir("infinitary-standby-shortwrite-ok-");
+  await untilWhole(
+    keeperIn(okDir),
+    { "firstmate.db": initialDb, "tasks/log.jsonl": initialLog },
+    1,
+  );
+  const copyDir = join(okDir, STANDBY_DIR, STANDBY_COPY);
+  const dbPath = join(copyDir, "firstmate.db");
+  const logPath = join(copyDir, "tasks/log.jsonl");
+  const dbIno = statSync(dbPath, { bigint: true }).ino;
+  const logIno = statSync(logPath, { bigint: true }).ino;
+  const writeSizes: number[] = [];
+  const shortKeeper = new StandbyKeeper({
+    workDir: okDir,
+    log: (line) => {
+      throw new Error(line);
+    },
+    blobIo: {
+      readSync,
+      readFileSync,
+      writeSync: ((
+        fd: number,
+        buffer: NodeJS.ArrayBufferView,
+        offset?: number,
+        length?: number,
+        position?: number | null,
+      ) => {
+        const requested = length ?? buffer.byteLength;
+        const cap = requested > 64 ? 1000 : 3;
+        const slice = Math.min(requested, cap);
+        writeSizes.push(slice);
+        return writeSync(fd, buffer, offset ?? 0, slice, position ?? null);
+      }) as typeof writeSync,
+    },
+  });
+  const pagePayload = Buffer.alloc(pageSize);
+  for (let i = 0; i < pageSize; i += 1) pagePayload[i] = (i * 17 + 3) & 0xff;
+  const appendPayload = Buffer.from("0123456789", "utf8");
+  const okRes = await shortKeeper.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: 1,
+      through: 3,
+      at: 3,
+      changes: [
+        {
+          kind: "pages",
+          seq: 2,
+          at: 2,
+          path: "firstmate.db",
+          pageSize,
+          dbPages: 4,
+          pages: [{ pgno: 2, data: pagePayload.toString("base64") }],
+        },
+        {
+          kind: "append",
+          seq: 3,
+          at: 3,
+          path: "tasks/log.jsonl",
+          offset: Buffer.byteLength(initialLog),
+          data: appendPayload.toString("base64"),
+        },
+      ],
+    },
+  ]);
+  expect(okRes).toEqual({ ok: true, stream: STREAM, seq: 3 });
+  expect(writeSizes).toEqual([1000, 1000, 1000, 1000, 96, 3, 3, 3, 1]);
+  expect(
+    readFileSync(dbPath)
+      .subarray(pageSize, pageSize * 2)
+      .equals(pagePayload),
+  ).toBe(true);
+  expect(readFileSync(logPath, "utf8")).toBe("line-1\n0123456789");
+  expect(statSync(dbPath, { bigint: true }).ino).toBe(dbIno);
+  expect(statSync(logPath, { bigint: true }).ino).toBe(logIno);
+  expect(existsSync(join(okDir, STANDBY_DIR, "redo.json"))).toBe(false);
+
+  // 2. Positive short write followed by 0-byte progress throws before fsync/state advance on both pages and append.
+  for (const kind of ["pages", "append"] as const) {
+    const zeroDir = scratchDir(`infinitary-standby-shortwrite-zero-${kind}-`);
+    await untilWhole(
+      keeperIn(zeroDir),
+      { "firstmate.db": initialDb, "tasks/log.jsonl": initialLog },
+      1,
+    );
+    let calls = 0;
+    const zeroKeeper = new StandbyKeeper({
+      workDir: zeroDir,
+      log: () => {},
+      blobIo: {
+        readSync,
+        readFileSync,
+        writeSync: ((
+          fd: number,
+          buffer: NodeJS.ArrayBufferView,
+          offset?: number,
+          length?: number,
+          position?: number | null,
+        ) => {
+          calls += 1;
+          if (calls === 1) {
+            const first = Math.min(length ?? buffer.byteLength, 2);
+            return writeSync(fd, buffer, offset ?? 0, first, position ?? null);
+          }
+          return 0;
+        }) as typeof writeSync,
+      },
+    });
+    const change =
+      kind === "pages"
+        ? {
+            kind: "pages" as const,
+            seq: 2,
+            at: 2,
+            path: "firstmate.db",
+            pageSize,
+            dbPages: 4,
+            pages: [{ pgno: 2, data: pagePayload.toString("base64") }],
+          }
+        : {
+            kind: "append" as const,
+            seq: 2,
+            at: 2,
+            path: "tasks/log.jsonl",
+            offset: Buffer.byteLength(initialLog),
+            data: appendPayload.toString("base64"),
+          };
+    const res = await zeroKeeper.answer(STANDBY_APPLY_ORDER, [
+      { stream: STREAM, from: 1, through: 2, at: 2, changes: [change] },
+    ]);
+    expect(res).toEqual({ ok: false, stream: null, seq: 0 });
+    expect(readStandbyState(zeroDir)).toEqual({ stream: null, seq: 0, at: null });
+    expect(calls).toBe(2);
+  }
 });

@@ -952,33 +952,38 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       initialAt: 0,
       pieceBytes: 100,
       readPages: () => Buffer.alloc(0),
-      sendBlob: async () => "blob",
       fileChange: async (entry, sentNow) => {
         reads.set(entry.path, (reads.get(entry.path) ?? 0) + 1);
         if (entry.path === "crewmates/t1/big.db") {
           sentNow.markSet(entry.path, { size: 500, sha256: "db-hash" });
           return {
-            kind: "file",
-            seq: entry.seq,
-            at: entry.at,
-            path: entry.path,
-            sha256: "db-hash",
-            size: 500,
+            change: {
+              kind: "file",
+              seq: entry.seq,
+              at: entry.at,
+              path: entry.path,
+              sha256: "db-hash",
+              size: 500,
+            },
+            blob: { kind: "file", sha256: "db-hash", path: "/tmp/big.db", size: 500 },
           };
         }
         const payload = entry.path === "crewmates/t1/fill.txt" ? "x".repeat(120) : "small-a";
         sentNow.markSet(entry.path, { size: payload.length, sha256: `h-${entry.seq}` });
         return {
-          kind: "file",
-          seq: entry.seq,
-          at: entry.at,
-          path: entry.path,
-          sha256: `h-${entry.seq}`,
-          size: payload.length,
-          data: payload,
+          change: {
+            kind: "file",
+            seq: entry.seq,
+            at: entry.at,
+            path: entry.path,
+            sha256: `h-${entry.seq}`,
+            size: payload.length,
+            data: payload,
+          },
         };
       },
     });
+    await result.releaseAll();
     // Cutoff stopped before seq 4, narrowed prefix to [1, 2, 3] so a.txt at seq 1 was NOT skipped,
     // and reused big.db and fill.txt snapshots without reading either twice.
     expect(result.last).toBe(3);
@@ -987,9 +992,225 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       "2:crewmates/t1/big.db",
       "3:crewmates/t1/fill.txt",
     ]);
+    expect(result.pendingBlobs.map((b) => b.sha256)).toEqual(["db-hash"]);
     expect(reads.get("crewmates/t1/big.db")).toBe(1);
     expect(reads.get("crewmates/t1/fill.txt")).toBe(1);
     expect(reads.get("crewmates/t1/a.txt")).toBe(1);
+  });
+
+  it("defers blob uploads until candidate batch resolves so changing healthy DB H before refused DB Q writes zero keeper blobs", async () => {
+    const home = createHome();
+    const hRel = "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/h.db";
+    const hPath = join(home.userData, ...hRel.split("/"));
+    const hDb = new Database(hPath);
+    hDb.pragma("journal_mode = WAL");
+    hDb.exec("CREATE TABLE blobs (id INTEGER PRIMARY KEY, data TEXT)");
+    const makeBigText = (tag: string) =>
+      `${tag}-`.repeat(Math.ceil((PLACED_COPY_CHUNK_BYTES * 0.7) / (tag.length + 1)));
+    hDb.prepare("INSERT INTO blobs (id, data) VALUES (1, ?)").run(makeBigText("v0"));
+    closers.push(() => {
+      try {
+        hDb.close();
+      } catch {}
+    });
+
+    let refuseQ = false;
+    let qRefusals = 0;
+    let hBackupsDuringRefusal = 0;
+    const follower = createComputer("mini");
+    const { stream, reach, synced } = createStream(home, [follower], {
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+      backupDatabase: async (abs, dest) => {
+        if (refuseQ && abs === home.agyDbPath) {
+          qRefusals += 1;
+          return { kind: "refused", transient: false, error: "ENOSPC: refused Q" };
+        }
+        if (refuseQ && abs === hPath) hBackupsDuringRefusal += 1;
+        return backupDatabaseTo(abs, dest);
+      },
+    });
+    stream.start();
+    stream.name(follower.id, true);
+    await synced(follower.id);
+
+    const pieceOrdersSince = (mark: number) =>
+      follower.orders.slice(mark).filter((order) => order.channel === STANDBY_PIECE_ORDER);
+    const pieceBytesSince = (mark: number) =>
+      pieceOrdersSince(mark).reduce((sum, order) => {
+        const payload = (order.args as [{ data?: string }])[0]?.data ?? "";
+        return sum + Buffer.from(payload, "base64").length;
+      }, 0);
+    const retainedBlobStats = () => {
+      const blobsDir = join(follower.workDir, "standby", "blobs");
+      if (!existsSync(blobsDir)) return { files: [] as string[], bytes: 0 };
+      const files = readdirSync(blobsDir);
+      const bytes = files.reduce((sum, name) => sum + statSync(join(blobsDir, name)).size, 0);
+      return { files, bytes };
+    };
+
+    const mark = follower.orders.length;
+    refuseQ = true;
+    // Queue changing large healthy DB H BEFORE refused DB Q across 3 retries.
+    for (let cycle = 1; cycle <= 3; cycle += 1) {
+      hDb.prepare("UPDATE blobs SET data = ? WHERE id = 1").run(makeBigText(`v${cycle}`));
+      utimesSync(hPath, new Date(Date.now() + cycle * 5_000), new Date(Date.now() + cycle * 5_000));
+      if (cycle === 1) {
+        home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "q-after-h");
+        utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+      }
+      await stream.rescan();
+      stream.flush();
+      const targetRefusals = qRefusals + 1;
+      reach(follower.id, true);
+      await vi.waitFor(
+        () => {
+          expect(qRefusals).toBeGreaterThanOrEqual(targetRefusals);
+        },
+        { timeout: 3_000, interval: 15 },
+      );
+    }
+
+    // Zero remote blob pieces or bytes written to keeper standby/blobs while Q refuses,
+    // and preferFirstPath avoided repeating local H backups on retries 2 and 3.
+    expect(pieceOrdersSince(mark)).toEqual([]);
+    expect(pieceBytesSince(mark)).toBe(0);
+    expect(retainedBlobStats()).toEqual({ files: [], bytes: 0 });
+    expect(hBackupsDuringRefusal).toBeLessThanOrEqual(1);
+
+    // Clear Q's refusal: only the final v3 H blob transfers once and keeper retains 0 bytes in blobs/.
+    refuseQ = false;
+    reach(follower.id, true);
+    await stream.settled();
+    const copyH = join(follower.workDir, "standby", STANDBY_COPY, ...hRel.split("/"));
+    const copyHSize = statSync(copyH).size;
+    expect(copyHSize).toBeGreaterThan(PLACED_COPY_CHUNK_BYTES / 2);
+    expect(pieceBytesSince(mark)).toBe(copyHSize);
+    expect(retainedBlobStats()).toEqual({ files: [], bytes: 0 });
+    const verifyH = new Database(copyH, { readonly: true });
+    try {
+      const row = verifyH.prepare("SELECT data FROM blobs WHERE id = 1").get() as { data: string };
+      expect(row.data.startsWith("v3-")).toBe(true);
+    } finally {
+      verifyH.close();
+    }
+    expect(readCopyTurns(follower)).toEqual([
+      { id: 1, body: "initial" },
+      { id: 2, body: "q-after-h" },
+    ]);
+  });
+
+  it("preserves settled() wait across log eviction into fullCopy for an already-following copy until resync or loss of reach, without blocking on a never-seeded copy", async () => {
+    const home = createHome();
+    let refuseAgy = false;
+    const syncedFollower = createComputer("one");
+    const neverSeeded = createComputer("two");
+    const { stream, reach, synced } = createStream(home, [syncedFollower, neverSeeded], {
+      dbDebounceMs: 2_000,
+      dbMaxWaitMs: 60_000,
+      backupDatabase: async (abs, dest) => {
+        if (refuseAgy && abs === home.agyDbPath) {
+          return { kind: "refused", transient: false, error: "ENOSPC: evicted resync" };
+        }
+        return backupDatabaseTo(abs, dest);
+      },
+    });
+    stream.start();
+    // Follower "one" catches up; follower "two" stays unseeded (refused during initial fullCopy).
+    stream.name(syncedFollower.id, true);
+    await synced(syncedFollower.id);
+
+    refuseAgy = true;
+    stream.name(neverSeeded.id, true);
+    await vi.waitFor(
+      () => {
+        expect(stream.view(neverSeeded.id)?.state).toBe("copying");
+      },
+      { timeout: 3_000, interval: 15 },
+    );
+    // A never-seeded copy does not block settled().
+    await stream.settled();
+
+    const evictPastAck = async (startId: number) => {
+      // Queue agyDb refusal first, then commit > PIECE bytes of firstmate.db page deltas so
+      // trim() evicts entries past follower "one"'s ack.
+      home.agyDb
+        .prepare("INSERT INTO turns (id, body) VALUES (?, ?)")
+        .run(startId, `turn-${startId}`);
+      utimesSync(
+        home.agyDbPath,
+        new Date(Date.now() + startId * 5_000),
+        new Date(Date.now() + startId * 5_000),
+      );
+      await stream.rescan();
+      stream.flush();
+      const targetBytes =
+        Math.max(statSync(join(home.userData, "firstmate.db")).size, PLACED_COPY_CHUNK_BYTES) +
+        2 * 1024 * 1024;
+      const chunkBytes = 260_000;
+      const writes = Math.ceil(targetBytes / chunkBytes);
+      const bigRow = `${startId}-`.repeat(Math.ceil(chunkBytes / 2));
+      for (let i = 0; i < writes; i += 1) {
+        home.db
+          .prepare("INSERT OR REPLACE INTO items (id, text) VALUES (?, ?)")
+          .run((i % 20) + 1, `${i}:${bigRow}`);
+        stream.flush();
+      }
+    };
+
+    // Subcase A: Eviction into fullCopy keeps settled() blocked across retries, then releases on resync.
+    await evictPastAck(2);
+    let settledA = false;
+    const waitA = stream.settled().then(() => {
+      settledA = true;
+    });
+    // Wake "one" so serve() hits `ack < oldest`, sets resyncing=true, and enters fullCopy().
+    reach(syncedFollower.id, true);
+    await vi.waitFor(
+      () => {
+        expect(stream.view(syncedFollower.id)?.state).toBe("copying");
+      },
+      { timeout: 3_000, interval: 15 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(settledA).toBe(false);
+
+    refuseAgy = false;
+    reach(syncedFollower.id, true);
+    await waitA;
+    expect(settledA).toBe(true);
+    expect(readCopyTurns(syncedFollower).some((row) => row.id === 2)).toBe(true);
+    const copyMain = new Database(
+      join(syncedFollower.workDir, "standby", STANDBY_COPY, "firstmate.db"),
+      { readonly: true },
+    );
+    try {
+      const count = (copyMain.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number }).n;
+      expect(count).toBe(20);
+    } finally {
+      copyMain.close();
+    }
+
+    // Subcase B: Eviction into fullCopy keeps settled() blocked, then releases on genuine loss of reach.
+    refuseAgy = true;
+    await evictPastAck(3);
+    let settledB = false;
+    const waitB = stream.settled().then(() => {
+      settledB = true;
+    });
+    reach(syncedFollower.id, true);
+    await vi.waitFor(
+      () => {
+        expect(stream.view(syncedFollower.id)?.state).toBe("copying");
+      },
+      { timeout: 3_000, interval: 15 },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(settledB).toBe(false);
+
+    reach(syncedFollower.id, false);
+    await waitB;
+    expect(settledB).toBe(true);
   });
 
   it("PathIndex bounds bulk deletions in SentIndex in O(subtree) time", () => {

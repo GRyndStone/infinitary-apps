@@ -78,7 +78,9 @@ export function readStandbyState(workDir: string): {
   seq: number;
   at: number | null;
 } {
-  const file = join(workDir, STANDBY_DIR, STATE_FILE);
+  const dir = join(workDir, STANDBY_DIR);
+  if (existsSync(join(dir, REDO_FILE))) return { stream: null, seq: 0, at: null };
+  const file = join(dir, STATE_FILE);
   try {
     const state = stateSchema.parse(JSON.parse(readFileSync(file, "utf8")));
     return { stream: state.stream, seq: state.seq, at: state.at };
@@ -121,8 +123,14 @@ export type StandbyKeeperOptions = {
    * rename or remove what another reader holds open. Its own when absent.
    */
   access?: CopyAccess;
-  /** File-reading seam for whole-blob verification tests; defaults to Node's `readSync`/`readFileSync`. */
-  blobIo?: { readSync: typeof readSync; readFileSync: typeof readFileSync };
+  /** File-I/O seam for whole-blob verification and short-write delta tests; defaults to Node's sync I/O. */
+  blobIo?: {
+    readSync: typeof readSync;
+    readFileSync: typeof readFileSync;
+    writeSync?: typeof writeSync;
+  };
+  /** State-persistence seam for failed `NO_COPY` write tests; defaults to `writePrivate`. */
+  writeState?: (file: string, content: string) => void;
 };
 
 type ApplyOrder = {
@@ -323,7 +331,7 @@ export class StandbyKeeper {
     return join(this.dir, STANDBY_COPY, ...path.split("/"));
   }
 
-  private state(): State {
+  private rawState(): State {
     try {
       return stateSchema.parse(JSON.parse(readFileSync(this.at(STATE_FILE), "utf8")));
     } catch {
@@ -331,9 +339,17 @@ export class StandbyKeeper {
     }
   }
 
+  private state(): State {
+    if (existsSync(this.at(REDO_FILE))) return NO_COPY;
+    return this.rawState();
+  }
+
   private writeState(state: State): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    writePrivate(this.at(STATE_FILE), `${JSON.stringify(state)}\n`);
+    const file = this.at(STATE_FILE);
+    const content = `${JSON.stringify(state)}\n`;
+    if (this.options.writeState) this.options.writeState(file, content);
+    else writePrivate(file, content);
   }
 
   private async hello(): Promise<StandbyHello> {
@@ -367,7 +383,7 @@ export class StandbyKeeper {
         const redo = standbyOrders[STANDBY_APPLY_ORDER].request.parse([
           JSON.parse(readFileSync(redoFile, "utf8")),
         ])[0];
-        const state = this.state();
+        const state = this.rawState();
         // Only an apply from where the copy stands is finished; any other is stale.
         if (state.stream === redo.stream && state.seq === redo.from) this.applyWhole(redo);
         else rmSync(redoFile, { force: true });
@@ -379,9 +395,17 @@ export class StandbyKeeper {
   }
 
   private dropCopy(): void {
+    // Write NO_COPY before deleting redo.json so a crash or failed write leaves
+    // redo.json on disk as the durable marker that copy/ is incomplete.
+    try {
+      this.writeState(NO_COPY);
+    } catch (error) {
+      // i18n-exempt: internal standby log line.
+      this.options.log(`could not clear standby state after failed apply: ${String(error)}`);
+      return;
+    }
     rmSync(this.at(REDO_FILE), { force: true });
     rmSync(this.at(FULL_FILE), { force: true });
-    this.writeState(NO_COPY);
   }
 
   private piece(order: { sha256: string; size: number; offset: number; data: string }): Promise<{
@@ -406,7 +430,7 @@ export class StandbyKeeper {
     if (order.offset + data.length > order.size) throw new Error("A piece runs past its blob.");
     const fd = openSync(part, existsSync(part) ? "r+" : "w+", 0o600);
     try {
-      writeSync(fd, data, 0, data.length, order.offset);
+      writeAllAtSync(fd, data, order.offset, this.blobIo.writeSync);
       if (order.offset + data.length < order.size) return { complete: false };
       ftruncateSync(fd, order.size);
       fsyncSync(fd);
@@ -449,7 +473,7 @@ export class StandbyKeeper {
       const part = `${done}.part`;
       const fd = openSync(part, "w", 0o600);
       try {
-        writeSync(fd, parts[index] as Buffer);
+        writeAllAtSync(fd, parts[index] as Buffer, 0, this.blobIo.writeSync);
       } finally {
         closeSync(fd);
       }
@@ -621,8 +645,8 @@ export class StandbyKeeper {
       }
       renameSync(incoming, copy);
     }
-    rmSync(this.at(REDO_FILE), { force: true });
     this.writeState(marked);
+    rmSync(this.at(REDO_FILE), { force: true });
     this.setAside(OLD_COPY);
     this.setAside(BLOBS);
     rmSync(this.at(FULL_FILE), { force: true });
@@ -711,7 +735,7 @@ export class StandbyKeeper {
         try {
           for (const page of pages) {
             if (page.data.length !== change.pageSize) throw new Refused("a page of another size");
-            writeSync(fd, page.data, 0, page.data.length, (page.pgno - 1) * change.pageSize);
+            writeAllAtSync(fd, page.data, (page.pgno - 1) * change.pageSize, this.blobIo.writeSync);
           }
           ftruncateSync(fd, change.dbPages * change.pageSize);
           fsyncSync(fd);
@@ -752,7 +776,7 @@ export class StandbyKeeper {
         if (size !== change.offset) throw new Refused(`${change.path} is not the size it was`);
         const fd = openSync(file, "r+");
         try {
-          writeSync(fd, data, 0, data.length, change.offset);
+          writeAllAtSync(fd, data, change.offset, this.blobIo.writeSync);
           fsyncSync(fd);
         } finally {
           closeSync(fd);
@@ -776,6 +800,21 @@ function missingBlob(sha256: string): Refused {
 
 function wrongSize(path: string): Refused {
   return new Refused(`${path} arrived at another size`);
+}
+
+/** Writes every byte of `data` at `position`, looping on positive short writes and throwing on non-positive progress. */
+function writeAllAtSync(
+  fd: number,
+  data: Buffer,
+  position: number,
+  writeChunk: typeof writeSync = writeSync,
+): void {
+  let written = 0;
+  while (written < data.length) {
+    const n = writeChunk(fd, data, written, data.length - written, position + written);
+    if (n <= 0) throw new Error("short write");
+    written += n;
+  }
 }
 
 /** Hashes a file in fixed-size chunks without reading the whole file into memory. */
