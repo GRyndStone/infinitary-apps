@@ -1,9 +1,28 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { asAView } from "@core/askedFromAView";
+import type { CoreDispatch } from "@core/dispatcher";
+import type { Systemctl } from "@core/helper/serviceLifecycle";
+import { SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP } from "@core/secrets/fromAWindow";
+import { SecretsSettings } from "@core/secrets/settings";
+import * as m from "@shared/i18n/messages.generated";
+import {
+  type SecretAction,
+  type SecretApprovals,
+  type SecretEnrollConfirm,
+  type SecretEnrollConfirmInput,
+  type SecretEnrollInput,
+  type SecretEntryInput,
+  type SecretsView,
+  secretsViewSchema,
+} from "@shared/secrets";
 import { afterEach, describe, expect, it } from "vitest";
+import { connectClient } from "../../../tests/helpers/connectionClient";
+import { home as startHome } from "../../../tests/helpers/connectionHome";
 import {
   endSession,
   installed,
@@ -19,11 +38,15 @@ import type {
   CustodyRead,
   CustodyRemove,
   CustodyWrite,
+  KeyringPassword,
+  KeyringPasswordAnswer,
   SecretCustody,
 } from "../../core/secrets/custody";
 import { ProtectedSecrets } from "../../core/secrets/protected";
 import { SecretRequests } from "../../core/secrets/requests";
+import { linuxNoGraphicalSession } from "./linuxFreshAuthentication";
 import type { LibsecretApi } from "./linuxSecretCustody";
+import { sessionScreenState } from "./sessionScreen";
 
 /**
  * Secrets custody on a REAL Linux Secret Service (a probe, docs/test-cohorts.md).
@@ -475,5 +498,271 @@ describe.skipIf(!runs)("Linux Secret Service custody", () => {
       cwd: project,
     });
     expect(receipt.state).toBe("unavailable");
+  });
+
+  it("joins paired WebSocket requests to native Linux keyring creation, approver enrollment, and first secret save while denying seatless active X11", async () => {
+    const SERVER_ENV = [
+      "HOME=/home/lab",
+      "LANG=C.UTF-8",
+      "PATH=/usr/local/bin:/usr/bin:/bin",
+      "XDG_RUNTIME_DIR=/run/user/1000",
+    ].join("\n");
+    const okSystemctl = Object.assign(async () => ({
+      ok: true,
+      output: SERVER_ENV,
+    })) as Systemctl;
+    const busctlScript = (
+      answers: Record<string, { code: number; stdout?: string; stderr?: string }>,
+    ) => {
+      const dir = scratchDir("linux-keyring-busctl-");
+      const path = join(dir, "busctl");
+      for (const [key, answer] of Object.entries(answers)) {
+        writeFileSync(`${path}.${key}.out`, answer.stdout ?? "");
+        writeFileSync(`${path}.${key}.err`, answer.stderr ?? "");
+        writeFileSync(`${path}.${key}.code`, String(answer.code));
+      }
+      writeFileSync(
+        path,
+        `#!/bin/sh\nkey="$(basename "$4")_$6"\ncat "${path}.$key.out"; cat "${path}.$key.err" >&2; exit "$(cat "${path}.$key.code")"\n`,
+      );
+      chmodSync(path, 0o755);
+      return path;
+    };
+    const INPUT: SecretEntryInput = {
+      label: "Staging backup key",
+      value: "invented-native-linux-secret",
+      expectedVersion: 0,
+      expectedRevision: null,
+      environment: "staging",
+    };
+    const VIEW_CHANGES = [
+      "secrets-from-a-view",
+      "secrets-view-setup",
+      "secrets-view-allows",
+      "secrets-keyring-password",
+      "secrets-headless-remote-init",
+      SECRET_APPROVER_FROM_CONTROLLER,
+      SIGNED_SECRET_UPKEEP,
+    ];
+
+    async function pairedNativeRun(
+      logindAnswers: Record<string, { code: number; stdout?: string; stderr?: string }>,
+      canConfirm: boolean,
+    ) {
+      const sess = await session(true, true);
+      const store = sess.custody("infinitary-headless-joined-probe");
+      const secretsDir = join(sess.home, "secrets-owner");
+      const nativeCustody: SecretCustody = {
+        read: (slot) => store.read(slot),
+        write: (slot, bytes) => store.write(slot, bytes),
+        setup: async () => {
+          const lacking = await store.lacking();
+          return lacking === "ready" ? undefined : (lacking as "no-keyring" | "no-store");
+        },
+      };
+      const keyringPassword: KeyringPassword = {
+        offered: () => store.offered(),
+        open: async (password, create) =>
+          (await store.open(password.toString("utf8"), create)) as KeyringPasswordAnswer,
+      };
+      const screenState = sessionScreenState(
+        {},
+        () => okSystemctl,
+        linuxNoGraphicalSession(busctlScript(logindAnswers)),
+      );
+      let pairedId = "";
+      const settings = new SecretsSettings({
+        open: (initialize) =>
+          ProtectedSecrets.open({
+            dir: secretsDir,
+            custody: nativeCustody,
+            initialize,
+            environment: () => hostEnv(),
+            authentication: {
+              available: async () => canConfirm,
+              confirm: async () => canConfirm,
+            },
+          }),
+        keyringPassword,
+        screen: async () => (await screenState()) === "yes",
+        screenState,
+        raise: () => {},
+        withdraw: () => {},
+        changed: () => {},
+        homeName: () => "Headless Linux",
+        computerName: (device) => (device === pairedId ? "MacBook Air" : undefined),
+        controller: (device) => device === pairedId,
+      });
+      const srv = await startHome({
+        dispatch: (async (channel, args, actor) => {
+          const list = args as unknown[];
+          const run = () => {
+            if (channel === "inf:secrets:view") return settings.view();
+            if (channel === "inf:secrets:action") return settings.action(list[0] as SecretAction);
+            if (channel === "inf:secrets:entry") return settings.put(list[0] as SecretEntryInput);
+            if (channel === "inf:secrets:enroll")
+              return settings.enroll(list[0] as SecretEnrollInput);
+            if (channel === "inf:secrets:approvals")
+              return settings.approvals((list[0] as { device: string }).device);
+            if (channel === "inf:secrets:enroll-confirm")
+              return settings.confirmEnrollment(list[0] as SecretEnrollConfirmInput);
+            throw new Error(`Unexpected channel ${channel}`);
+          };
+          return actor?.kind === "captain" && actor.view
+            ? asAView(run, {
+                view: actor.view,
+                version: actor.viewVersion,
+                changes: actor.viewChanges,
+              })
+            : run();
+        }) as CoreDispatch,
+      });
+      const grant = await srv.join("view", "MacBook Air");
+      pairedId = grant.deviceId;
+      const client = await connectClient(grant, { changes: VIEW_CHANGES });
+      return { sess, store, secretsDir, nativeCustody, srv, client, pairedId };
+    }
+
+    // 1. Mixed seatless active X11 on CanGraphical=false: denied over real paired WebSocket and native keyring.
+    const denied = await pairedNativeRun(
+      {
+        login1_ListSeats: {
+          code: 0,
+          stdout: 'a(so) 1 "seat0" "/org/freedesktop/login1/seat/seat0"\n',
+        },
+        seat0_CanGraphical: { code: 0, stdout: "b false\n" },
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "3" 1000 "sam" "" "/org/freedesktop/login1/session/_33"\n',
+        },
+        _33_Type: { code: 0, stdout: 's "x11"\ns ":10"\ns "active"\n' },
+      },
+      true,
+    );
+    try {
+      const before = secretsViewSchema.parse(await denied.client.invoke("inf:secrets:view", []));
+      expect(before.availability).toBe("uninitialized");
+      expect(before.setup).toBe("no-keyring");
+      expect(before.keyringPassword).toBe(true);
+      expect(before.remoteInitHere).toBeUndefined();
+
+      // Creating the keyring via password succeeds on GNOME Keyring, but MUST NOT initialize native Secrets custody.
+      const created = secretsViewSchema.parse(
+        await denied.client.invoke("inf:secrets:action", [
+          { kind: "unlock", password: { value: "denied-keyring-pass", create: true } },
+        ]),
+      );
+      expect(created.availability).toBe("uninitialized");
+      expect(created.setup).toBeUndefined();
+      expect(created.remoteInitHere).toBeUndefined();
+      expect(await denied.store.read("root")).toEqual({ kind: "absent" });
+
+      const putRefused = secretsViewSchema.parse(
+        await denied.client.invoke("inf:secrets:entry", [INPUT]),
+      );
+      expect(putRefused.availability).toBe("uninitialized");
+      expect(putRefused.message).toBe(m.settingsSecretsOnlyThere({ mac: "Headless Linux" }));
+      expect(await denied.store.read("root")).toEqual({ kind: "absent" });
+      expect(prompters(denied.sess.home)).toEqual([]);
+    } finally {
+      await denied.client.close();
+      await denied.srv.connection.close();
+      for (const child of children.splice(0)) child.stdin?.end();
+      const oldHome = sessionHome;
+      sessionHome = "";
+      if (oldHome) await endSession(oldHome);
+    }
+
+    // 2. Confirmed console-only SSH session: full joined paired WebSocket -> native keyring create ->
+    //    custody init -> approver enrollment -> first secret save -> reopen persistence check.
+    const allowed = await pairedNativeRun(
+      {
+        login1_ListSeats: {
+          code: 0,
+          stdout: 'a(so) 1 "seat0" "/org/freedesktop/login1/seat/seat0"\n',
+        },
+        seat0_CanGraphical: { code: 0, stdout: "b false\n" },
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "1" 1000 "sam" "" "/org/freedesktop/login1/session/_31"\n',
+        },
+        _31_Type: { code: 0, stdout: 's "tty"\ns ""\ns "active"\n' },
+      },
+      false,
+    );
+    try {
+      const before = secretsViewSchema.parse(await allowed.client.invoke("inf:secrets:view", []));
+      expect(before.availability).toBe("uninitialized");
+      expect(before.setup).toBe("no-keyring");
+      expect(before.keyringPassword).toBe(true);
+
+      const initialized = secretsViewSchema.parse(
+        await allowed.client.invoke("inf:secrets:action", [
+          { kind: "unlock", password: { value: "headless-keyring-pass", create: true } },
+        ]),
+      );
+      expect(initialized.availability).toBe("available");
+      expect(initialized.home).toBeTruthy();
+      expect(initialized.setup).toBeUndefined();
+      expect(secretService(allowed.sess.env).locked()).toBe("(<false>,)");
+      expect((await allowed.store.read("root")).kind).toBe("value");
+
+      // Enroll the paired controlling MacBook Air as an approving device over the real WebSocket.
+      const asked = secretsViewSchema.parse(
+        await allowed.client.invoke("inf:secrets:action", [
+          { kind: "ask-phone", paired: allowed.pairedId },
+        ]),
+      );
+      expect(asked.phones).toEqual([{ paired: allowed.pairedId, state: "waiting" }]);
+
+      const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+        .publicKey.export({ format: "der", type: "spki" })
+        .toString("base64");
+      await allowed.client.invoke("inf:secrets:enroll", [
+        { device: "air-approver", label: "MacBook Air", key },
+      ]);
+      const approvals = (await allowed.client.invoke("inf:secrets:approvals", [
+        { device: "air-approver" },
+      ])) as SecretApprovals;
+      const pass = approvals.confirmHere?.[0]?.pass ?? "";
+      expect(pass).toBeTruthy();
+      const confirmed = (await allowed.client.invoke("inf:secrets:enroll-confirm", [
+        { pass },
+      ])) as SecretEnrollConfirm;
+      expect(confirmed).toEqual({ saved: true });
+
+      const enrolledView = (await allowed.client.invoke("inf:secrets:view", [])) as SecretsView;
+      expect(enrolledView.devices).toEqual([
+        expect.objectContaining({
+          device: "air-approver",
+          label: "MacBook Air",
+          paired: allowed.pairedId,
+        }),
+      ]);
+
+      // Save the first secret from the paired window now that an approver exists.
+      const saved = secretsViewSchema.parse(
+        await allowed.client.invoke("inf:secrets:entry", [INPUT]),
+      );
+      expect(saved.availability).toBe("available");
+      expect(saved.entries.map((entry) => entry.label)).toEqual([INPUT.label]);
+
+      // Reopen a fresh ProtectedSecrets against the SAME disposable gnome-keyring-daemon to prove persistence.
+      const reopened = await ProtectedSecrets.open({
+        dir: allowed.secretsDir,
+        custody: allowed.nativeCustody,
+        environment: () => hostEnv(),
+        initialize: false,
+      });
+      expect(reopened.availability).toBe("available");
+      expect(reopened.authority()?.devices.map((d) => d.device)).toEqual(["air-approver"]);
+      expect((await reopened.metadata()).map((entry) => entry.label)).toEqual([INPUT.label]);
+      expect(prompters(allowed.sess.home)).toEqual([]);
+      for (const file of filesUnder(allowed.sess.home))
+        expect(readFileSync(file).includes("headless-keyring-pass")).toBe(false);
+    } finally {
+      await allowed.client.close();
+      await allowed.srv.connection.close();
+    }
   });
 });

@@ -1,6 +1,15 @@
+import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { asAView } from "@core/askedFromAView";
+import type { Systemctl } from "@core/helper/serviceLifecycle";
+import { SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP } from "@core/secrets/fromAWindow";
+import { ProtectedSecrets } from "@core/secrets/protected";
+import { SecretsSettings } from "@core/secrets/settings";
+import * as m from "@shared/i18n/messages.generated";
+import type { SecretEntryInput } from "@shared/secrets";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { disposableCustody, standInKeyring } from "../../../tests/helpers/disposableCustody";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import {
   createLinuxFreshAuthentication,
@@ -10,6 +19,7 @@ import {
   type PolkitPrograms,
   trustedProgram,
 } from "./linuxFreshAuthentication";
+import { sessionScreenState } from "./sessionScreen";
 
 // Intent: INF-1105 - fresh system authentication for a human Allow on Linux
 // (docs/secrets.md, "Trusted approvals"): only polkit's own yes confirms, and
@@ -341,14 +351,59 @@ describe("why this computer's own desktop is out of polkit's reach", () => {
     expected: "no" | "unknown";
   }>([
     {
-      label: "seat with no display hardware (CanGraphical=false)",
-      answers: { login1_ListSeats: SEAT0, seat0_CanGraphical: TEXT_ONLY },
+      label: "seat with no display hardware (CanGraphical=false) and only console tty session",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: TEXT_ONLY,
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "1" 1000 "sam" "seat0" "/org/freedesktop/login1/session/_31"\n',
+        },
+        _31_Type: { code: 0, stdout: 's "tty"\ns ""\ns "active"\n' },
+      },
       expected: "no",
     },
     {
-      label: "zero seats listed by logind",
-      answers: { login1_ListSeats: { code: 0, stdout: "a(so) 0\n" } },
+      label: "zero seats listed by logind with zero sessions",
+      answers: {
+        login1_ListSeats: { code: 0, stdout: "a(so) 0\n" },
+        login1_ListSessions: { code: 0, stdout: "a(susso) 0\n" },
+      },
       expected: "no",
+    },
+    {
+      label: "seat with CanGraphical=false still denies when a seatless active X11 session exists",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: TEXT_ONLY,
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "3" 1000 "sam" "" "/org/freedesktop/login1/session/_33"\n',
+        },
+        _33_Type: { code: 0, stdout: 's "x11"\ns ":10"\ns "active"\n' },
+      },
+      expected: "unknown",
+    },
+    {
+      label: "zero seats still denies when a seatless active Wayland session exists",
+      answers: {
+        login1_ListSeats: { code: 0, stdout: "a(so) 0\n" },
+        login1_ListSessions: {
+          code: 0,
+          stdout: 'a(susso) 1 "8" 1000 "sam" "" "/org/freedesktop/login1/session/_38"\n',
+        },
+        _38_Type: { code: 0, stdout: 's "wayland"\ns ""\ns "active"\n' },
+      },
+      expected: "unknown",
+    },
+    {
+      label: "seat with CanGraphical=false fails closed when ListSessions fails",
+      answers: {
+        login1_ListSeats: SEAT0,
+        seat0_CanGraphical: TEXT_ONLY,
+        login1_ListSessions: { code: 1, stderr: "Failed to connect to bus\n" },
+      },
+      expected: "unknown",
     },
     {
       label: "graphical seat with zero sessions",
@@ -457,5 +512,157 @@ describe("why this computer's own desktop is out of polkit's reach", () => {
     },
   ])("linuxNoGraphicalSession: $label -> $expected", async ({ answers, expected }) => {
     expect(await linuxNoGraphicalSession(sessionBusctl(answers))()).toBe(expected);
+  });
+
+  it("denies seatless active X11 on CanGraphical=false and allows console-only SSH through SecretsSettings custody", async () => {
+    const SERVER_ENV = [
+      "HOME=/home/lab",
+      "LANG=C.UTF-8",
+      "PATH=/usr/local/bin:/usr/bin:/bin",
+      "XDG_RUNTIME_DIR=/run/user/1000",
+    ].join("\n");
+    const okSystemctl = Object.assign(async () => ({
+      ok: true,
+      output: SERVER_ENV,
+    })) as Systemctl;
+    const AIR = "paired-macbook-air";
+    const HOME = "Linux home";
+    const INPUT: SecretEntryInput = {
+      label: "Deploy key",
+      value: "invented-deploy-value",
+      expectedVersion: 0,
+      expectedRevision: null,
+      environment: "staging",
+    };
+
+    function buildSettings(
+      answers: Record<string, { code: number; stdout?: string; stderr?: string }>,
+      canConfirm: boolean,
+    ) {
+      const dir = scratchDir("linux-headless-settings-");
+      const custody = disposableCustody();
+      const keyring = standInKeyring(custody, "invented-password");
+      const screenState = sessionScreenState(
+        {},
+        () => okSystemctl,
+        linuxNoGraphicalSession(sessionBusctl(answers)),
+      );
+      const settings = new SecretsSettings({
+        open: (initialize) =>
+          ProtectedSecrets.open({
+            dir,
+            custody,
+            initialize,
+            environment: () => ({}),
+            authentication: {
+              available: async () => canConfirm,
+              confirm: async () => canConfirm,
+            },
+          }),
+        keyringPassword: keyring,
+        screen: async () => (await screenState()) === "yes",
+        screenState,
+        raise: () => {},
+        withdraw: () => {},
+        changed: () => {},
+        homeName: () => HOME,
+        computerName: (device) => (device === AIR ? "MacBook Air" : undefined),
+        controller: (device) => device === AIR,
+      });
+      const fromAir = <T>(work: () => T): T =>
+        asAView(work, {
+          view: AIR,
+          changes: [SECRET_APPROVER_FROM_CONTROLLER, SIGNED_SECRET_UPKEEP],
+        });
+      return { custody, settings, fromAir };
+    }
+
+    // 1. Seat with CanGraphical=false + seatless active X11 session MUST stay local-only across all 3 remote paths.
+    const seatlessX11 = {
+      login1_ListSeats: SEAT0,
+      seat0_CanGraphical: TEXT_ONLY,
+      login1_ListSessions: {
+        code: 0,
+        stdout: 'a(susso) 1 "3" 1000 "sam" "" "/org/freedesktop/login1/session/_33"\n',
+      },
+      _33_Type: { code: 0, stdout: 's "x11"\ns ":10"\ns "active"\n' },
+    };
+    const deniedPut = buildSettings(seatlessX11, true);
+    const deniedView = await deniedPut.fromAir(() => deniedPut.settings.view());
+    expect(deniedView.availability).toBe("uninitialized");
+    expect(deniedView.remoteInitHere).toBeUndefined();
+    const putRefused = await deniedPut.fromAir(() => deniedPut.settings.put(INPUT));
+    expect(putRefused.availability).toBe("uninitialized");
+    expect(putRefused.message).toBe(m.settingsSecretsOnlyThere({ mac: HOME }));
+
+    const deniedEnroll = buildSettings(seatlessX11, false);
+    expect(
+      (await deniedEnroll.fromAir(() => deniedEnroll.settings.view())).setupConfirmation,
+    ).toBeUndefined();
+    const askRefused = await deniedEnroll.fromAir(() =>
+      deniedEnroll.settings.action({ kind: "ask-phone", paired: AIR }),
+    );
+    expect(askRefused.availability).toBe("uninitialized");
+    expect(askRefused.phones).toEqual([]);
+
+    deniedEnroll.custody.lacks = "no-keyring";
+    const createdOnly = await deniedEnroll.fromAir(() =>
+      deniedEnroll.settings.action({
+        kind: "unlock",
+        password: { value: "chosen-password", create: true },
+      }),
+    );
+    expect(createdOnly.availability).toBe("uninitialized");
+
+    // 2. Confirmed console-only SSH tty session on CanGraphical=false succeeds across password init, enrollment, and first save.
+    const consoleOnly = {
+      login1_ListSeats: SEAT0,
+      seat0_CanGraphical: TEXT_ONLY,
+      login1_ListSessions: {
+        code: 0,
+        stdout: 'a(susso) 1 "1" 1000 "sam" "" "/org/freedesktop/login1/session/_31"\n',
+      },
+      _31_Type: { code: 0, stdout: 's "tty"\ns ""\ns "active"\n' },
+    };
+    const allowedEnroll = buildSettings(consoleOnly, false);
+    allowedEnroll.custody.lacks = "no-keyring";
+    const unlocked = await allowedEnroll.fromAir(() =>
+      allowedEnroll.settings.action({
+        kind: "unlock",
+        password: { value: "chosen-password", create: true },
+      }),
+    );
+    expect(unlocked.availability).toBe("available");
+    expect(unlocked.home).toBeTruthy();
+
+    const asked = await allowedEnroll.fromAir(() =>
+      allowedEnroll.settings.action({ kind: "ask-phone", paired: AIR }),
+    );
+    expect(asked.phones).toEqual([{ paired: AIR, state: "waiting" }]);
+    const key = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+      .publicKey.export({ format: "der", type: "spki" })
+      .toString("base64");
+    await allowedEnroll.fromAir(() =>
+      allowedEnroll.settings.enroll({ device: "air-key", label: "MacBook Air", key }),
+    );
+    const pass =
+      (await allowedEnroll.fromAir(() => allowedEnroll.settings.approvals("air-key")))
+        .confirmHere?.[0]?.pass ?? "";
+    expect(
+      await allowedEnroll.fromAir(() => allowedEnroll.settings.confirmEnrollment({ pass })),
+    ).toEqual({
+      saved: true,
+    });
+    const savedAfterEnroll = await allowedEnroll.fromAir(() => allowedEnroll.settings.put(INPUT));
+    expect(savedAfterEnroll.availability).toBe("available");
+    expect(savedAfterEnroll.entries.map((entry) => entry.label)).toEqual([INPUT.label]);
+
+    const allowedDirectPut = buildSettings(consoleOnly, true);
+    expect(
+      (await allowedDirectPut.fromAir(() => allowedDirectPut.settings.view())).remoteInitHere,
+    ).toBe(true);
+    const savedDirect = await allowedDirectPut.fromAir(() => allowedDirectPut.settings.put(INPUT));
+    expect(savedDirect.availability).toBe("available");
+    expect(savedDirect.entries.map((entry) => entry.label)).toEqual([INPUT.label]);
   });
 });
