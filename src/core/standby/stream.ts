@@ -55,18 +55,23 @@ import { privateCopyApart } from "../storage/privateCopyApart";
 import type { LogFolding } from "../storage/sqliteThread";
 import { type CopyFile, CopySender, CopyStopped } from "./copyPacks";
 import {
-  applySentUpdates,
   type BackedUpDb,
+  BatchSent,
   backupDatabaseTo,
+  buildDatabaseChange,
   DatabaseDebounce,
+  FULL_PART_BYTES,
+  fullParts,
   isConfirmedAbsent,
+  isFolder,
   isMissingFile,
-  knownInBatch,
   looksLikeDatabase,
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
+  SentIndex,
   SharedDatabaseBackups,
   SnapshotRefused,
+  unpackToWire,
 } from "./databaseChanges";
 import { packPages } from "./keeper";
 import { Endings, type Known, knownFile } from "./known";
@@ -165,8 +170,12 @@ type Follower = {
   done?: number;
   total?: number;
   copyAt: number | null;
-  /** What it holds of each plain file, so a file that only grew sends what it added (`Endings.grown`). */
-  sent: Map<string, Known>;
+  /** What it holds of each plain file, indexed by parent dir for bounded invalidation on delete. */
+  sent: SentIndex;
+  /** Paths whose latest snapshot failed locally, retried without blocking unrelated pages updates. */
+  refused: Map<string, string>;
+  /** Earliest timestamp to retry paths in `refused`. */
+  refuseRetryAt: number;
   /** How long to wait after the next failure: it doubles each time, and a copy in sync starts it over. */
   retryMs: number;
   /** Set when the computer comes into reach or goes out of it: the one thing that ends a wait after a failure early. */
@@ -565,7 +574,7 @@ export class StandbyStream {
         (follower) =>
           !follower.stopped &&
           follower.ack !== null &&
-          follower.ack < target &&
+          (follower.ack < target || follower.refused.size > 0) &&
           follower.phase !== "away" &&
           follower.phase !== "needs-update" &&
           this.host.inReach(follower.deviceId),
@@ -663,7 +672,7 @@ export class StandbyStream {
         };
       default: {
         if (follower.ack === null) return { ...base, state: "copying" };
-        const behind = this.seq - follower.ack;
+        const behind = this.seq - follower.ack + follower.refused.size;
         return behind > 0
           ? { ...base, state: "catching-up", behind }
           : { ...base, state: "in-sync" };
@@ -824,6 +833,8 @@ export class StandbyStream {
     for (const db of this.host.pagesDatabases()) this.readLog(db, false);
     for (const follower of this.followers.values()) {
       follower.ack = null;
+      follower.refused.clear();
+      follower.refuseRetryAt = 0;
       follower.phase = "hello";
       follower.wake?.();
     }
@@ -1114,7 +1125,9 @@ export class StandbyStream {
       ackAt: null,
       phase: "hello",
       copyAt,
-      sent: new Map(),
+      sent: new SentIndex(),
+      refused: new Map(),
+      refuseRetryAt: 0,
       retryMs: ASK_AGAIN_MS,
       reachChanged: false,
       stopped: false,
@@ -1256,6 +1269,27 @@ export class StandbyStream {
       const ack = follower.ack;
       if (ack === null) return;
       if (ack >= this.seq) {
+        if (follower.refused.size > 0) {
+          this.setPhase(follower, "sending");
+          this.emit();
+          const wait = follower.refuseRetryAt - Date.now();
+          if (wait > 0 && !follower.reachChanged) {
+            await this.sleep(follower, wait);
+            if (follower.stopped || this.disposed) return;
+            if (!this.host.inReach(follower.deviceId)) {
+              follower.ack = null;
+              return;
+            }
+            if (follower.ack !== null && follower.ack < this.seq) continue;
+          }
+          const retryNow = follower.reachChanged || Date.now() >= follower.refuseRetryAt;
+          follower.reachChanged = false;
+          if (retryNow && follower.refused.size > 0) {
+            for (const path of follower.refused.keys()) this.dirty.add(path);
+            this.flushDue(false);
+          }
+          continue;
+        }
         follower.retryMs = ASK_AGAIN_MS;
         follower.copyAt = this.now();
         this.setPhase(follower, "idle");
@@ -1297,7 +1331,8 @@ export class StandbyStream {
       bytes += entry.bytes;
     }
     bytes = 0;
-    const sentNow = new Map<string, Known | null>();
+    const sentNow = new BatchSent();
+    const refusedInBatch = new Map<string, string>();
     let last = ack;
     let lastAt = follower.ackAt ?? this.now();
     for (const entry of batch) {
@@ -1326,11 +1361,31 @@ export class StandbyStream {
         continue;
       }
       if (lastTouch.get(entry.path) !== entry.seq) continue;
-      const change = await this.fileChange(follower, entry, sentNow);
+      let change: StandbyChange | null;
+      try {
+        change = await this.fileChange(follower, entry, sentNow);
+      } catch (error) {
+        if (error instanceof SnapshotRefused) {
+          // Keep the follower's last valid copy and let unrelated pages/files
+          // cross now; `follower.refused` keeps `settled()` held and retries.
+          // i18n-exempt: internal standby log line.
+          this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
+          refusedInBatch.set(entry.path, error.message);
+          continue;
+        }
+        throw error;
+      }
       if (change) {
         changes.push(change);
         bytes += "data" in change && change.data ? change.data.length : 0;
       }
+    }
+    // Record batch refusals before asking APPLY so even a lost reply preserves
+    // the incomplete state across reconnect until retry or full copy clears it.
+    if (refusedInBatch.size > 0) {
+      for (const [path, reason] of refusedInBatch) follower.refused.set(path, reason);
+      follower.refuseRetryAt = Date.now() + follower.retryMs;
+      follower.retryMs = Math.min(follower.retryMs * 2, RESCAN_MS);
     }
     const answer = standbyOrders[STANDBY_APPLY_ORDER].response.parse(
       await this.ask(follower, STANDBY_APPLY_ORDER, [
@@ -1343,14 +1398,15 @@ export class StandbyStream {
     }
     follower.ack = answer.seq;
     follower.ackAt = lastAt;
-    applySentUpdates(follower.sent, sentNow);
+    sentNow.applyTo(follower.sent, follower.refused);
+    if (follower.refused.size === 0) follower.refuseRetryAt = 0;
   }
 
   /** What a touched file is now, as a change: gone, added to, or whole. */
   private async fileChange(
     follower: Follower,
     entry: Extract<Entry, { kind: "touch" }>,
-    sentNow: Map<string, Known | null>,
+    sentNow: BatchSent,
   ): Promise<StandbyChange | null> {
     const base = { seq: entry.seq, at: entry.at, path: entry.path };
     const abs = this.abs(entry.path);
@@ -1358,39 +1414,36 @@ export class StandbyStream {
     try {
       const facts = await lstat(abs);
       if (!facts.isFile()) {
-        sentNow.set(entry.path, null);
+        sentNow.markGone(entry.path);
         return { kind: "gone", ...base };
       }
       size = facts.size;
     } catch (error) {
       if (isMissingFile(error)) {
-        sentNow.set(entry.path, null);
+        sentNow.markGone(entry.path);
         return { kind: "gone", ...base };
       }
       throw new SnapshotRefused(entry.path, error instanceof Error ? error.message : String(error));
     }
-    const before = knownInBatch(follower.sent, sentNow, entry.path);
+    const before = sentNow.known(follower.sent, entry.path);
     if (looksLikeDatabase(abs)) {
-      return this.dbBackups.use(`${entry.seq}:${entry.path}`, abs, async (backup) => {
-        if (backup.kind === "gone") {
-          sentNow.set(entry.path, null);
-          return { kind: "gone", ...base };
-        }
-        if (backup.kind === "refused") throw new SnapshotRefused(entry.path, backup.error);
-        if (before?.sha256 === backup.sha256) return null;
-        sentNow.set(entry.path, { size: backup.size, sha256: backup.sha256 });
-        if (backup.size <= PIECE / 2) {
-          const data = await readFile(backup.copy);
-          return this.wholeChange(follower, base, data, backup.sha256);
-        }
-        await this.sendFileBlob(follower, backup.copy, backup.sha256, backup.size);
-        return { kind: "file", ...base, sha256: backup.sha256, size: backup.size };
+      const dbResult = await buildDatabaseChange({
+        backups: this.dbBackups,
+        key: `${entry.seq}:${entry.path}`,
+        abs,
+        base,
+        before,
+        sentNow,
+        pieceBytes: PIECE,
+        inlineChange: (data, sha256) => this.wholeChange(follower, base, data, sha256),
+        sendFileBlob: (copy, sha256, dbSize) => this.sendFileBlob(follower, copy, sha256, dbSize),
       });
+      if (dbResult !== "plain") return dbResult;
     }
     if (before && size > before.size && size - before.size <= PIECE / 2) {
       const grown = await this.endings.grown(abs, before, size);
       if (grown) {
-        sentNow.set(entry.path, grown.known);
+        sentNow.markSet(entry.path, grown.known);
         return {
           kind: "append",
           ...base,
@@ -1404,8 +1457,8 @@ export class StandbyStream {
       try {
         data = await readFile(abs);
       } catch (error) {
-        if (await isConfirmedAbsent(abs, error)) {
-          sentNow.set(entry.path, null);
+        if (await isConfirmedAbsent(abs)) {
+          sentNow.markGone(entry.path);
           return { kind: "gone", ...base };
         }
         throw new SnapshotRefused(
@@ -1414,19 +1467,19 @@ export class StandbyStream {
         );
       }
       const known = this.endings.of(data);
+      sentNow.markSet(entry.path, known);
       if (before?.sha256 === known.sha256) return null;
-      sentNow.set(entry.path, known);
       return this.wholeChange(follower, base, data, known.sha256);
     }
     // A long file written anew: its own copy, read in pieces, so what is hashed is what crosses.
     const own = join(this.host.stagingDir, "now", randomUUID());
     try {
-      mkdirSync(dirname(own), { recursive: true, mode: 0o700 });
       try {
+        mkdirSync(dirname(own), { recursive: true, mode: 0o700 });
         await privateCopyApart(abs, own);
       } catch (error) {
-        if (await isConfirmedAbsent(abs, error)) {
-          sentNow.set(entry.path, null);
+        if (await isConfirmedAbsent(abs)) {
+          sentNow.markGone(entry.path);
           return { kind: "gone", ...base };
         }
         throw new SnapshotRefused(
@@ -1435,12 +1488,14 @@ export class StandbyStream {
         );
       }
       const known = await this.endings.ofFile(own);
+      sentNow.markSet(entry.path, known);
       if (before?.sha256 === known.sha256) return null;
-      sentNow.set(entry.path, known);
       await this.sendFileBlob(follower, own, known.sha256, known.size);
       return { kind: "file", ...base, sha256: known.sha256, size: known.size };
     } finally {
-      rmSync(own, { force: true });
+      try {
+        rmSync(own, { force: true });
+      } catch {}
     }
   }
 
@@ -1546,9 +1601,18 @@ export class StandbyStream {
         for (const each of pinned) each.reader.close();
       }
       const pages = new Set(this.pagesPaths());
-      const listed = (
-        await listRecordInTurns(this.host.userData, this.host.claudeDir, this.walkOptions())
-      ).filter((entry) => !pages.has(entry.path) && !MOVE_ONLY_ROOTS.includes(entry.path));
+      let allListed: Awaited<ReturnType<typeof listRecordInTurns>>;
+      try {
+        allListed = await listRecordInTurns(this.host.userData, this.host.claudeDir, {
+          ...this.walkOptions(),
+          strict: true,
+        });
+      } catch (error) {
+        throw new SnapshotRefused(".", error instanceof Error ? error.message : String(error));
+      }
+      const listed = allListed.filter(
+        (entry) => !pages.has(entry.path) && !MOVE_ONLY_ROOTS.includes(entry.path),
+      );
       going();
       this.recordBytes =
         listed.reduce((sum, entry) => sum + entry.size, 0) +
@@ -1573,15 +1637,18 @@ export class StandbyStream {
           const backup = await backupDb(entry.abs, abs);
           if (backup.kind === "gone") continue;
           if (backup.kind === "refused") throw new SnapshotRefused(entry.path, backup.error);
-          files.push({
-            path: entry.path,
-            abs,
-            size: backup.size,
-            sha256: backup.sha256,
-            database: true,
-            known: { size: backup.size, sha256: backup.sha256 },
-          });
-          continue;
+          if (backup.kind === "ok") {
+            files.push({
+              path: entry.path,
+              abs,
+              size: backup.size,
+              sha256: backup.sha256,
+              database: true,
+              known: { size: backup.size, sha256: backup.sha256 },
+            });
+            continue;
+          }
+          // `not-database`: fall through to plain-file replication.
         }
         let known: Known;
         try {
@@ -1594,7 +1661,7 @@ export class StandbyStream {
             known = read;
           }
         } catch (error) {
-          if (await isConfirmedAbsent(entry.abs, error)) continue;
+          if (await isConfirmedAbsent(entry.abs)) continue;
           throw new SnapshotRefused(
             entry.path,
             error instanceof Error ? error.message : String(error),
@@ -1675,7 +1742,9 @@ export class StandbyStream {
       }
       follower.ack = seq;
       follower.ackAt = at;
-      follower.sent = sent;
+      follower.sent = SentIndex.fromMap(sent);
+      follower.refused.clear();
+      follower.refuseRetryAt = 0;
       follower.copyAt = at;
       this.keepTime(follower.deviceId, at);
       follower.done = undefined;
@@ -1723,49 +1792,4 @@ export class StandbyStream {
   }
 }
 
-/**
- * The most bytes one order of a full copy puts in place, but for a single
- * larger file: a copy whose version is from before `StandbyKeeper` copied off
- * its thread is held for the whole order, and the home drops a computer that
- * misses a ping, 30 seconds apart. The slowest disk measured took 67 MB a second.
- */
-export const FULL_PART_BYTES = 1024 * 1024 * 1024;
-
-/** A full copy's files over its `inf:standby:full` orders, in order; one empty order for no file. */
-export function fullParts<T extends { size: number }>(files: readonly T[]): T[][] {
-  const parts: T[][] = [];
-  let part: T[] = [];
-  let bytes = 0;
-  for (const file of files) {
-    if (
-      part.length >= STANDBY_FILES_PER_ORDER ||
-      (part.length > 0 && bytes + file.size > FULL_PART_BYTES)
-    ) {
-      parts.push(part);
-      part = [];
-      bytes = 0;
-    }
-    part.push(file);
-    bytes += file.size;
-  }
-  parts.push(part);
-  return parts;
-}
-
-function unpackToWire(packed: Buffer, pageSize: number): { pgno: number; data: string }[] {
-  const pages: { pgno: number; data: string }[] = [];
-  for (let at = 0; at + 4 + pageSize <= packed.length; at += 4 + pageSize)
-    pages.push({
-      pgno: packed.readUInt32BE(at),
-      data: packed.subarray(at + 4, at + 4 + pageSize).toString("base64"),
-    });
-  return pages;
-}
-
-function isFolder(abs: string): boolean {
-  try {
-    return lstatSync(abs).isDirectory();
-  } catch {
-    return false;
-  }
-}
+export { FULL_PART_BYTES, fullParts };

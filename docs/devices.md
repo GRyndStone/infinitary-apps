@@ -1658,8 +1658,12 @@ Watch touches on a non-pages SQLite database coalesce behind a quiet window (`OT
 `DatabaseDebounce`),
 share one backup across concurrent followers (`SharedDatabaseBackups`),
 stream copies past half a piece as blobs (validated by streaming during restart recovery too),
-distinguish confirmed absence from read/staging refusals so low disk space or locks retry instead of emitting `gone`,
-invalidate descendant hashes when a parent directory is removed,
+distinguish confirmed absence from read/staging/walk refusals (using a strict full-copy walk and stating the source directly) so low disk space,
+unreadable directories or locks retry without emitting `gone`,
+stalling unrelated page updates,
+or swapping an incomplete full copy while keeping `settled()` held,
+fall back to plain-file replication for non-SQLite `.db` files,
+invalidate descendant hashes in bounded time through a parent-indexed sent cache when a parent directory is removed,
 and send no file change when the backed-up SHA-256 matches what the follower already holds;
 `flush()` and `settled()` drain pending touches at once.
 What the home keeps of each file a copy holds is its size and SHA-256 alone, so a record of a million files costs the home a few hundred bytes a file, never its last bytes.

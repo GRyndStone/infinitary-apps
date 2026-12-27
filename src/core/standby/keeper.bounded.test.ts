@@ -3,6 +3,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   statSync,
   writeFileSync,
@@ -18,7 +19,13 @@ import {
 import { expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { packBytes, sha256Of } from "../homeMove/packs";
-import { readStandbyState, STANDBY_COPY, STANDBY_DIR, StandbyKeeper } from "./keeper";
+import {
+  BLOB_VERIFY_CHUNK_BYTES,
+  readStandbyState,
+  STANDBY_COPY,
+  STANDBY_DIR,
+  StandbyKeeper,
+} from "./keeper";
 import { FULL_PART_BYTES, fullParts } from "./stream";
 
 // Outside issue #1061 (INF-12550): a full copy the home gave up was built
@@ -295,7 +302,38 @@ it("restart recovery validates whole-file blobs by streaming and refuses corrupt
   expect(existsSync(join(corruptAt, STANDBY_COPY, "crewmates", "t9", "blob.bin"))).toBe(false);
   expect(logs.some((line) => line.includes("could not be recovered"))).toBe(true);
 
-  // 2. Valid multi-chunk blob recovers cleanly without reading the whole file into memory.
+  // 2. Valid SHA-256 blob with mismatched declared size in redo.json is rejected.
+  const wrongSizeDir = scratchDir("infinitary-standby-redo-size-");
+  await untilWhole(keeperIn(wrongSizeDir), { "tasks/a": "one" }, 1);
+  const wrongSizeAt = join(wrongSizeDir, STANDBY_DIR);
+  mkdirSync(join(wrongSizeAt, "blobs"), { recursive: true });
+  writeFileSync(join(wrongSizeAt, "blobs", sha256), payload);
+  writeFileSync(
+    join(wrongSizeAt, "redo.json"),
+    JSON.stringify({
+      stream: STREAM,
+      from: 1,
+      through: 2,
+      at: 2,
+      changes: [
+        {
+          kind: "file",
+          seq: 2,
+          at: 2,
+          path: "crewmates/t9/blob.bin",
+          sha256,
+          size: payload.length - 1,
+        },
+      ],
+    }),
+  );
+  const wrongSizeLogs: string[] = [];
+  new StandbyKeeper({ workDir: wrongSizeDir, log: (line) => wrongSizeLogs.push(line) });
+  expect(readStandbyState(wrongSizeDir)).toEqual({ stream: null, seq: 0, at: null });
+  expect(existsSync(join(wrongSizeAt, STANDBY_COPY, "crewmates", "t9", "blob.bin"))).toBe(false);
+  expect(wrongSizeLogs.some((line) => line.includes("another size"))).toBe(true);
+
+  // 3. Valid multi-chunk blob recovers via bounded readSync chunks and never calls readFileSync on the blob.
   const validDir = scratchDir("infinitary-standby-redo-valid-");
   await untilWhole(keeperIn(validDir), { "tasks/a": "one" }, 1);
   const validAt = join(validDir, STANDBY_DIR);
@@ -320,7 +358,33 @@ it("restart recovery validates whole-file blobs by streaming and refuses corrupt
       ],
     }),
   );
-  keeperIn(validDir);
+  const wholeBlobReads: string[] = [];
+  const chunkLengths: number[] = [];
+  new StandbyKeeper({
+    workDir: validDir,
+    log: (line) => {
+      throw new Error(line);
+    },
+    blobIo: {
+      readFileSync: ((path: Parameters<typeof readFileSync>[0], options?: never) => {
+        wholeBlobReads.push(String(path));
+        return readFileSync(path, options);
+      }) as typeof readFileSync,
+      readSync: ((
+        fd: number,
+        buffer: NodeJS.ArrayBufferView,
+        offset: number,
+        length: number,
+        position: number | bigint | null,
+      ) => {
+        chunkLengths.push(length);
+        return readSync(fd, buffer, offset, length, position);
+      }) as typeof readSync,
+    },
+  });
+  expect(wholeBlobReads).toEqual([]);
+  expect(chunkLengths.length).toBeGreaterThanOrEqual(payload.length / BLOB_VERIFY_CHUNK_BYTES);
+  expect(Math.max(...chunkLengths)).toBeLessThanOrEqual(BLOB_VERIFY_CHUNK_BYTES);
   const recovered = join(validAt, STANDBY_COPY, "crewmates", "t9", "blob.bin");
   expect(readFileSync(recovered).equals(payload)).toBe(true);
   expect(readStandbyState(validDir)).toEqual({ stream: STREAM, seq: 2, at: 2 });
