@@ -1,4 +1,4 @@
-import { linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
@@ -60,13 +60,26 @@ describe("measureDirectoryBytes", () => {
 
     // Adding a second distinct file increases the measured bytes.
     writeFileSync(join(slot, "node_modules", "other.bin"), Buffer.alloc(64 * 1024, 0x43));
-    expect(await measureDirectoryBytes(slot)).toBeGreaterThan(singleBytes);
+    expect(await measureDirectoryBytes(slot)).toBeGreaterThan(singleBytes as number);
 
-    // Symlink root or missing path returns 0 safely.
+    // Unreadable subdirectory makes the scan incomplete (null, never 0 bytes).
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const blocked = join(slot, "node_modules", "unreadable");
+      mkdirSync(blocked, { recursive: true });
+      writeFileSync(join(blocked, "hidden.bin"), Buffer.alloc(64 * 1024, 0x44));
+      chmodSync(blocked, 0o000);
+      try {
+        expect(await measureDirectoryBytes(slot)).toBeNull();
+      } finally {
+        chmodSync(blocked, 0o700);
+      }
+    }
+
+    // Symlink root or missing path returns null (incomplete / not a real slot), never 0 bytes.
     const symlinkRoot = join(root, "root-link");
     symlinkSync(slot, symlinkRoot);
-    expect(await measureDirectoryBytes(symlinkRoot)).toBe(0);
-    expect(await measureDirectoryBytes(join(root, "missing"))).toBe(0);
+    expect(await measureDirectoryBytes(symlinkRoot)).toBeNull();
+    expect(await measureDirectoryBytes(join(root, "missing"))).toBeNull();
   });
 });
 
@@ -89,7 +102,7 @@ describe("planIdleBudget seeded property test", () => {
       const maxIdleBytes = Math.floor(rand() * 10_000);
 
       const slots: IdleBudgetSlot[] = [];
-      const sizes = new Map<string, number>();
+      const sizes = new Map<string, number | null | "throw">();
       for (let i = 0; i < slotCount; i += 1) {
         const key = `repo-${Math.floor(rand() * repoCount)}`;
         // Include timestamp ties and expired slots.
@@ -100,13 +113,18 @@ describe("planIdleBudget seeded property test", () => {
         const parkedAt = NOW - Math.floor(age / 10) * 10;
         const dir = `/pool/${key}/${parkedAt}-${i.toString(16).padStart(8, "0")}`;
         slots.push({ dir, key, parkedAt });
-        // Include 0-byte slots, huge slots > maxIdleBytes, and normal slots.
-        const size =
-          rand() < 0.1
-            ? 0
-            : rand() < 0.15
-              ? maxIdleBytes + 1 + Math.floor(rand() * 5_000)
-              : Math.floor(rand() * 4_000);
+        // Include incomplete scans (null / throw), 0-byte slots, huge slots > maxIdleBytes, and normal slots.
+        const roll = rand();
+        const size: number | null | "throw" =
+          roll < 0.08
+            ? null
+            : roll < 0.13
+              ? "throw"
+              : roll < 0.2
+                ? 0
+                : roll < 0.35
+                  ? maxIdleBytes + 1 + Math.floor(rand() * 5_000)
+                  : Math.floor(rand() * 4_000);
         sizes.set(dir, size);
       }
 
@@ -116,7 +134,9 @@ describe("planIdleBudget seeded property test", () => {
         { now: NOW, maxIdleAgeMs, idlePerRepo, idleTotal, maxIdleBytes },
         async (dir) => {
           measured.add(dir);
-          return sizes.get(dir) ?? 0;
+          const value = sizes.get(dir);
+          if (value === "throw") throw new Error("EACCES");
+          return value === undefined ? 0 : value;
         },
       );
 
@@ -132,7 +152,9 @@ describe("planIdleBudget seeded property test", () => {
       for (const slot of result.keep) {
         expect(NOW - slot.parkedAt, `trial ${trial}`).toBeLessThanOrEqual(maxIdleAgeMs);
         repoCounts.set(slot.key, (repoCounts.get(slot.key) ?? 0) + 1);
-        actualBytes += sizes.get(slot.dir) ?? 0;
+        const size = sizes.get(slot.dir);
+        expect(typeof size, `trial ${trial} kept valid size`).toBe("number");
+        actualBytes += size as number;
       }
       for (const count of repoCounts.values()) {
         expect(count, `trial ${trial}`).toBeLessThanOrEqual(idlePerRepo);
@@ -140,7 +162,7 @@ describe("planIdleBudget seeded property test", () => {
       expect(actualBytes, `trial ${trial}`).toBeLessThanOrEqual(maxIdleBytes);
       expect(result.totalBytes, `trial ${trial}`).toBe(actualBytes);
 
-      // Independent verification of greedy newest-first optimality and lazy measurement.
+      // Independent verification of greedy newest-first optimality, incomplete-scan retirement, and lazy measurement.
       const keptSet = new Set(result.keep.map((s) => s.dir));
       const sorted = [...slots].sort(
         (a, b) => b.parkedAt - a.parkedAt || b.dir.localeCompare(a.dir),
@@ -149,17 +171,18 @@ describe("planIdleBudget seeded property test", () => {
       let keptBeforeTotal = 0;
       let keptBeforeBytes = 0;
       for (const slot of sorted) {
-        const size = sizes.get(slot.dir) ?? 0;
+        const size = sizes.get(slot.dir);
         const expired = NOW - slot.parkedAt > maxIdleAgeMs;
         const repoFull = (keptBeforeRepo.get(slot.key) ?? 0) >= idlePerRepo;
         const totalFull = keptBeforeTotal >= idleTotal;
-        const overBytes = keptBeforeBytes + size > maxIdleBytes;
-        const shouldRetire = expired || repoFull || totalFull || overBytes;
+        const incomplete = typeof size !== "number";
+        const overBytes = typeof size === "number" && keptBeforeBytes + size > maxIdleBytes;
+        const shouldRetire = expired || repoFull || totalFull || incomplete || overBytes;
         expect(keptSet.has(slot.dir), `trial ${trial} slot ${slot.dir}`).toBe(!shouldRetire);
         if (expired || repoFull || totalFull) {
           expect(measured.has(slot.dir), `trial ${trial} lazy skip ${slot.dir}`).toBe(false);
         }
-        if (!shouldRetire) {
+        if (!shouldRetire && typeof size === "number") {
           keptBeforeRepo.set(slot.key, (keptBeforeRepo.get(slot.key) ?? 0) + 1);
           keptBeforeTotal += 1;
           keptBeforeBytes += size;

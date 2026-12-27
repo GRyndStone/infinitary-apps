@@ -499,7 +499,8 @@ Idle slots are bounded per repository,
 in total,
 by combined disk bytes (`MAX_IDLE_BYTES`,
 4 GiB,
-measured through `plainFs` without following symbolic links) and by age,
+measured through `plainFs` without following symbolic links,
+with incomplete scans routed to retirement rather than counted as zero bytes) and by age,
 and boot finishes any return a quit interrupted.
 Before retiring a parked slot,
 the pool verifies that its `HEAD` and any handover ref are reachable from common repository refs and that no custom worktree-local ref exists (`slotHasUnreachableHistory`);
