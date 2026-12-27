@@ -63,8 +63,10 @@ const FULL_FILE = "full.json";
 const UNSEALED_GONE = "unsealed-gone.jsonl";
 /** Legacy JSON-array tombstone file cleaned up on drop/swap/seal. */
 const LEGACY_UNSEALED_GONE = "unsealed-gone.json";
-/** Pre-materialized replacement files copied from `unsealed/` before touching `copy/`. */
+/** Pre-materialized replacement files copied from `unsealed/` or staged for sealed apply before touching `copy/`. */
 const PROMOTE = "promote";
+/** Exact list of staged relative paths present in `promote/` when Phase 2 starts, distinguishing committed renames. */
+const PROMOTE_MANIFEST = "promote-manifest.json";
 /** Same-volume rename destination holding original `copy/` entries during promotion for zero-allocation rollback. */
 const ROLLBACK = "rollback";
 const BLOBS = "blobs";
@@ -91,8 +93,20 @@ function moveInto(src: string, dest: string, replaceExisting = false): void {
   renameSync(src, dest);
 }
 
+function isDirSync(file: string): boolean {
+  try {
+    return statSync(file).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function readRawFile(file: string): Buffer {
+  return readFileSync(file);
+}
+
 function readTextFile(file: string): string {
-  return readFileSync(file, "utf8");
+  return readRawFile(file).toString("utf8");
 }
 
 function readJsonFile(file: string): unknown {
@@ -103,12 +117,36 @@ function listDirEntries(dir: string) {
   return readdirSync(dir, { withFileTypes: true });
 }
 
-/** Appends newline-delimited lines to `file` and flushes them without rewriting prior entries. */
-function appendLines(file: string, lines: readonly string[]): void {
-  const payload = `${lines.join("\n")}\n`;
+function truncateFileSync(file: string, length: number): void {
+  const fd = openSync(file, "r+");
+  try {
+    ftruncateSync(fd, length);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Appends newline-delimited UTF-8 lines to `file`, handling short writes, and flushes without rewriting prior entries. */
+function appendLines(
+  file: string,
+  lines: readonly string[],
+  writeChunk: (fd: number, buf: Buffer, offset: number, length: number) => number = (
+    fd,
+    buf,
+    offset,
+    length,
+  ) => writeSync(fd, buf, offset, length),
+): void {
+  const payload = Buffer.from(`${lines.join("\n")}\n`, "utf8");
   const fd = openSync(file, "a", 0o600);
   try {
-    writeSync(fd, payload);
+    let offset = 0;
+    while (offset < payload.length) {
+      const written = writeChunk(fd, payload, offset, payload.length - offset);
+      if (written <= 0) throw new Error("short write");
+      offset += written;
+    }
     fsyncSync(fd);
   } finally {
     closeSync(fd);
@@ -216,12 +254,23 @@ export type StandbyKeeperOptions = {
    * rename or remove what another reader holds open. Its own when absent.
    */
   access?: CopyAccess;
-  /** File-reading seam for whole-blob verification tests; defaults to Node's `readSync`/`readFileSync`. */
-  blobIo?: { readSync: typeof readSync; readFileSync: typeof readFileSync };
+  /** File-I/O seam for whole-blob verification and short-write journal tests; defaults to Node's sync I/O. */
+  blobIo?: {
+    readSync: typeof readSync;
+    readFileSync: typeof readFileSync;
+    writeSync?: (fd: number, buf: Buffer, offset: number, length: number) => number;
+  };
   /** Optional telemetry callback reporting bounded tombstone visits and journal lines written per unsealed batch. */
   onUnsealedBatch?: (stats: { tombstoneVisits: number; journalLinesWritten: number }) => void;
   /** Optional failure-injection seam for promotion and state-persistence recovery tests. */
-  failStep?: (step: "after-tombstone" | "before-write-state" | "before-write-no-copy") => void;
+  failStep?: (
+    step:
+      | "after-tombstone"
+      | "after-first-staged"
+      | "before-write-state"
+      | "before-write-rewind"
+      | "before-write-no-copy",
+  ) => void;
 };
 
 type ApplyOrder = {
@@ -443,10 +492,6 @@ export class StandbyKeeper {
     return join(this.dir, STANDBY_COPY, ...path.split("/"));
   }
 
-  private unsealedPath(path: string): string {
-    return join(this.dir, STANDBY_UNSEALED, ...path.split("/"));
-  }
-
   private removeFiles(files: readonly string[]): void {
     for (const file of files) removePathSync(this.at(file));
   }
@@ -462,18 +507,47 @@ export class StandbyKeeper {
     let lines = 0;
     const journal = this.at(UNSEALED_GONE);
     if (hasPath(journal)) {
-      const raw = readTextFile(journal);
-      for (const line of raw.split("\n")) {
-        if (!line) continue;
+      const raw = readRawFile(journal);
+      let pos = 0;
+      let validEnd = 0;
+      let needsCompact = false;
+      while (pos < raw.length) {
+        const nl = raw.indexOf(0x0a, pos);
+        if (nl === -1) {
+          // Unterminated torn tail from a crashed or short append: truncate before any later append.
+          break;
+        }
+        const lineEnd = nl > pos && raw[nl - 1] === 0x0d ? nl - 1 : nl;
+        const text = raw.subarray(pos, lineEnd).toString("utf8");
+        pos = nl + 1;
+        if (!text) {
+          validEnd = pos;
+          continue;
+        }
         try {
-          const parsed = JSON.parse(line);
+          const parsed = JSON.parse(text);
           if (typeof parsed === "string" && parsed.length > 0) {
             index.addRoot(parsed, true);
             lines += 1;
+            if (!needsCompact) validEnd = pos;
+          } else {
+            needsCompact = true;
           }
         } catch {
-          // Ignore a torn trailing line from an interrupted append.
+          needsCompact = true;
         }
+      }
+      if (needsCompact) {
+        const compacted = [...index.keys()].map((path) => JSON.stringify(path));
+        try {
+          writePrivate(journal, compacted.length ? `${compacted.join("\n")}\n` : "");
+          lines = compacted.length;
+        } catch {
+          if (validEnd < raw.length) truncateFileSync(journal, validEnd);
+        }
+      } else if (validEnd < raw.length) {
+        // Zero-allocation in-place truncate removes any torn trailing bytes so subsequent appends start on a clean line.
+        truncateFileSync(journal, validEnd);
       }
     }
     this.unsealedGone = index;
@@ -493,28 +567,50 @@ export class StandbyKeeper {
       return compacted.length;
     }
     const encoded = added.map((path) => JSON.stringify(path));
-    appendLines(journal, encoded);
+    appendLines(journal, encoded, this.blobIo.writeSync);
     this.unsealedJournalLines += encoded.length;
     return encoded.length;
+  }
+
+  private hasUnbackedCursor(state: State): boolean {
+    return state.appliedSeq !== undefined && !hasPath(this.at(STANDBY_UNSEALED));
   }
 
   /**
    * Restores `copy/` to its pre-promotion sealed state using zero-allocation
    * same-volume renames from `rollback/` after an interrupted or failed promotion.
+   * Only removes a destination `copy/rel` whose replacement rename out of `promote/`
+   * already ran (`promote/rel` absent), leaving untouched sealed files intact.
    */
   private restoreFromRollback(): void {
     const rollbackRoot = this.at(ROLLBACK);
     if (!hasPath(rollbackRoot)) return;
-    // Remove any replacement files that promotion may have moved into `copy/` before stopping.
-    for (const { rel } of listRelativeFiles(this.at(STANDBY_UNSEALED))) {
-      removePathSync(this.copyPath(rel));
+    const promoteRoot = this.at(PROMOTE);
+    const manifestFile = this.at(PROMOTE_MANIFEST);
+    let stagedPaths: string[];
+    if (hasPath(manifestFile)) {
+      try {
+        const parsed = readJsonFile(manifestFile);
+        stagedPaths = Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === "string" && item.length > 0)
+          : [];
+      } catch {
+        stagedPaths = listRelativeFiles(this.at(STANDBY_UNSEALED)).map((item) => item.rel);
+      }
+    } else {
+      stagedPaths = listRelativeFiles(this.at(STANDBY_UNSEALED)).map((item) => item.rel);
+    }
+    for (const rel of stagedPaths) {
+      if (!hasPath(join(promoteRoot, ...rel.split("/")))) {
+        removePathSync(this.copyPath(rel));
+      }
     }
     const restoreDir = (absDir: string, relPrefix: string) => {
       for (const entry of listDirEntries(absDir)) {
         const src = join(absDir, entry.name);
         const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
         const dest = this.copyPath(rel);
-        if (entry.isDirectory() && hasPath(dest)) {
+        if (entry.isDirectory() && isDirSync(dest)) {
           restoreDir(src, rel);
           continue;
         }
@@ -523,57 +619,76 @@ export class StandbyKeeper {
     };
     restoreDir(rollbackRoot, "");
     this.hashes.clear();
+    this.removeFiles([PROMOTE_MANIFEST]);
     this.setAside(ROLLBACK);
     this.setAside(PROMOTE);
   }
 
   /**
    * Aborts an unsealed overlay failure when `copy/` is still bit-for-bit at
-   * `prev.seq`: keeps the untouched sealed copy selectable instead of writing
-   * `NO_COPY`, and resets unsealed staging cleanly.
+   * `prev.seq`: rewinds `state.json` BEFORE discarding the acknowledged overlay.
+   * If the rewind cannot be persisted (ENOSPC), retains an unmutated overlay so
+   * `prev.appliedSeq` stays backed, or removes a dirty overlay so `hasUnbackedCursor`
+   * forces `hello()`/`apply()` into a full copy while keeping sealed `copy/` selectable.
    */
-  private abortUnsealed(prev: State): void {
-    this.clearUnsealedGone();
-    this.removeFiles([REDO_FILE, UNSEALED_GONE, LEGACY_UNSEALED_GONE]);
-    this.setAside(STANDBY_UNSEALED);
+  private abortUnsealed(prev: State, overlayMutated: boolean): void {
+    this.removeFiles([REDO_FILE, PROMOTE_MANIFEST]);
     this.setAside(PROMOTE);
     this.setAside(ROLLBACK);
+    let rewound = prev.appliedSeq === undefined;
     if (prev.appliedSeq !== undefined) {
       try {
-        this.writeState({ version: 1, stream: prev.stream, seq: prev.seq, at: prev.at });
+        this.writeState(
+          { version: 1, stream: prev.stream, seq: prev.seq, at: prev.at },
+          "before-write-rewind",
+        );
+        rewound = true;
       } catch {
-        // Even if state persistence also fails under ENOSPC, `state.json` still holds
-        // the exact sealed `(prev.stream, prev.seq, prev.at)` matching untouched `copy/`.
+        rewound = false;
       }
+    }
+    if (rewound || overlayMutated) {
+      this.clearUnsealedGone();
+      this.removeFiles([UNSEALED_GONE, LEGACY_UNSEALED_GONE]);
+      this.setAside(STANDBY_UNSEALED);
     }
   }
 
   /**
    * Promotes staged files and tombstones into `copy/` without losing the sealed
    * generation on low disk:
-   * 1. Pre-copies all staged replacement files into `promote/` while `copy/` is untouched.
-   * 2. Moves displaced/tombstoned entries out of `copy/` into `rollback/` via zero-block
-   *    same-volume renames and moves `promote/` files into `copy/`.
-   * 3. Writes sealed `state.json`; on any failure after step 1, rolls `copy/` back via
+   * 1. Pre-materializes all replacement files in `promote/` and writes `promote-manifest.json`
+   *    while `copy/` is untouched (`copyToPromote = false` when already staged directly in `promote/`).
+   * 2. Creates `rollback/`, moves displaced/tombstoned entries out of `copy/` into `rollback/`
+   *    via zero-block same-volume renames, and moves `promote/` files into `copy/`.
+   * 3. Writes sealed `state.json`; on any failure in Phase 2, rolls `copy/` back via
    *    same-volume renames so the sealed generation stays bit-for-bit selectable.
    */
   private promoteUnsealed(
     gone: PathIndex<true>,
     sealedState: State,
+    copyToPromote = true,
   ): { rolledBack: boolean; error?: unknown } {
-    this.setAside(PROMOTE);
-    this.setAside(ROLLBACK);
-    const staged = listRelativeFiles(this.at(STANDBY_UNSEALED));
     const promoteRoot = this.at(PROMOTE);
     const rollbackRoot = this.at(ROLLBACK);
-    // Phase 1: allocate all replacement file copies into `promote/` before mutating `copy/`.
-    for (const { rel, abs } of staged) {
-      const dest = join(promoteRoot, ...rel.split("/"));
-      replaceWhole(dest, (temp) => {
-        privateCopy(abs, temp);
-      });
+    this.setAside(ROLLBACK);
+    let staged: { rel: string; abs: string }[];
+    if (copyToPromote) {
+      this.setAside(PROMOTE);
+      staged = listRelativeFiles(this.at(STANDBY_UNSEALED));
+      // Phase 1: allocate all replacement file copies into `promote/` before mutating `copy/`.
+      for (const { rel, abs } of staged) {
+        const dest = join(promoteRoot, ...rel.split("/"));
+        replaceWhole(dest, (temp) => {
+          privateCopy(abs, temp);
+        });
+      }
+    } else {
+      staged = listRelativeFiles(promoteRoot);
     }
+    writePrivate(this.at(PROMOTE_MANIFEST), `${JSON.stringify(staged.map((s) => s.rel))}\n`);
     // Phase 2: zero-allocation same-volume moves with reverse rollback tracking.
+    ensurePrivateDir(rollbackRoot);
     const movedOut: { rel: string; backup: string }[] = [];
     const placedNew: string[] = [];
     try {
@@ -594,6 +709,7 @@ export class StandbyKeeper {
         }
         moveInto(join(promoteRoot, ...rel.split("/")), dest);
         placedNew.push(rel);
+        if (placedNew.length === 1) this.options.failStep?.("after-first-staged");
       }
       this.writeState(sealedState);
       this.hashes.clear();
@@ -609,11 +725,12 @@ export class StandbyKeeper {
           moveInto(item.backup, this.copyPath(item.rel), true);
         }
         this.hashes.clear();
+        this.removeFiles([PROMOTE_MANIFEST]);
         this.setAside(PROMOTE);
         this.setAside(ROLLBACK);
         return { rolledBack: true, error };
       } catch {
-        // Rollback failed: leave `redo.json`, `unsealed/`, and `rollback/` untouched for dropCopy/recovery.
+        // Rollback failed: leave `redo.json`, `unsealed/`, `promote-manifest.json`, and `rollback/` untouched for recovery.
         throw error;
       }
     }
@@ -627,9 +744,14 @@ export class StandbyKeeper {
     }
   }
 
-  private writeState(state: State): void {
-    if (state.stream === null) this.options.failStep?.("before-write-no-copy");
-    else this.options.failStep?.("before-write-state");
+  private writeState(
+    state: State,
+    step: "before-write-state" | "before-write-rewind" | "before-write-no-copy" = state.stream ===
+    null
+      ? "before-write-no-copy"
+      : "before-write-state",
+  ): void {
+    this.options.failStep?.(step);
     ensurePrivateDir(this.dir);
     writePrivate(this.at(STATE_FILE), `${JSON.stringify(state)}\n`);
   }
@@ -643,6 +765,17 @@ export class StandbyKeeper {
       this.options.log(`could not listen for the other copies: ${String(error)}`);
     }
     const addresses = this.options.addresses?.().slice(0, 9) ?? [];
+    if (this.hasUnbackedCursor(state)) {
+      // A previous cursor rewind failed after discarding its overlay: force a full copy
+      // while leaving the untouched sealed `copy/` selectable for failover.
+      return {
+        stream: null,
+        seq: 0,
+        at: null,
+        ...(this.options.listens ? { listens: [...listens] } : {}),
+        ...(addresses.length ? { addresses } : {}),
+      };
+    }
     return {
       stream: state.stream,
       seq: transportSeq(state),
@@ -663,23 +796,35 @@ export class StandbyKeeper {
       }
       const redoFile = this.at(REDO_FILE);
       const state = this.state();
-      if (state.appliedSeq !== undefined && hasPath(this.at(ROLLBACK))) {
-        // Crash occurred mid-promotion before sealed `state.json` committed: restore sealed `copy/` first.
-        this.restoreFromRollback();
+      if (this.hasUnbackedCursor(state)) {
+        // Rewind previously failed after discarding a dirty overlay: try rewinding again
+        // without replaying on an unbacked cursor; if still ENOSPC, hello/apply keep forcing fullCopy.
+        this.abortUnsealed(state, true);
+        return;
       }
       if (hasPath(redoFile)) {
         const redo = standbyOrders[STANDBY_APPLY_ORDER].request.parse([readJsonFile(redoFile)])[0];
-        // Only an apply from where the copy stands is finished; any other is stale.
+        // Only an apply from where the copy stands is finished; any other already committed.
         if (state.stream === redo.stream && transportSeq(state) === redo.from) {
-          const keptSealed = this.applyWhole(redo);
-          if (keptSealed === "rolled-back") this.abortUnsealed(state);
+          if (hasPath(this.at(ROLLBACK))) {
+            // Crash occurred mid-promotion before sealed `state.json` committed: restore sealed `copy/` first.
+            this.restoreFromRollback();
+          }
+          const usesOverlay = state.appliedSeq !== undefined || redo.sealed === false;
+          const result = this.applyWhole(redo);
+          if (result.outcome === "rolled-back") {
+            if (usesOverlay) this.abortUnsealed(state, result.overlayMutated);
+            else this.dropCopy(true);
+          }
         } else {
-          this.removeFiles([REDO_FILE]);
+          this.removeFiles([REDO_FILE, PROMOTE_MANIFEST]);
+          this.setAside(PROMOTE);
+          this.setAside(ROLLBACK);
         }
       }
       if (this.state().appliedSeq === undefined) {
         this.clearUnsealedGone();
-        this.removeFiles([UNSEALED_GONE, LEGACY_UNSEALED_GONE]);
+        this.removeFiles([UNSEALED_GONE, LEGACY_UNSEALED_GONE, PROMOTE_MANIFEST]);
         this.setAside(STANDBY_UNSEALED);
         this.setAside(PROMOTE);
         this.setAside(ROLLBACK);
@@ -689,24 +834,30 @@ export class StandbyKeeper {
       const current = this.state();
       if (current.appliedSeq !== undefined && !hasPath(this.at(ROLLBACK))) {
         // Unsealed staging failed on restart while sealed `copy/` stayed untouched: preserve sealed copy.
-        this.abortUnsealed(current);
+        this.abortUnsealed(current, true);
       } else {
-        this.dropCopy();
+        this.dropCopy(!hasPath(this.at(ROLLBACK)));
       }
     }
   }
 
-  private dropCopy(): void {
-    // Write NO_COPY first so a low-disk failure never removes recovery files while state still advertises the copy.
+  private dropCopy(copyIntact = false): void {
+    // Write NO_COPY first so a low-disk failure never removes recovery files while state still advertises a torn copy.
     try {
       this.writeState(NO_COPY);
     } catch (error) {
       // i18n-exempt: developer log line.
       this.options.log(`could not record dropped copy state: ${String(error)}`);
+      if (copyIntact && this.state().appliedSeq === undefined) {
+        // Sealed `copy/` was never mutated (or already rolled back): clean staging so state stays consistent.
+        this.removeFiles([REDO_FILE, PROMOTE_MANIFEST]);
+        this.setAside(PROMOTE);
+        this.setAside(ROLLBACK);
+      }
       return;
     }
     this.clearUnsealedGone();
-    this.removeFiles([REDO_FILE, FULL_FILE, UNSEALED_GONE, LEGACY_UNSEALED_GONE]);
+    this.removeFiles([REDO_FILE, FULL_FILE, UNSEALED_GONE, LEGACY_UNSEALED_GONE, PROMOTE_MANIFEST]);
     this.setAside(STANDBY_UNSEALED);
     this.setAside(PROMOTE);
     this.setAside(ROLLBACK);
@@ -950,7 +1101,7 @@ export class StandbyKeeper {
       renameSync(incoming, copy);
     }
     this.clearUnsealedGone();
-    this.removeFiles([REDO_FILE, UNSEALED_GONE, LEGACY_UNSEALED_GONE]);
+    this.removeFiles([REDO_FILE, UNSEALED_GONE, LEGACY_UNSEALED_GONE, PROMOTE_MANIFEST]);
     this.writeState(marked);
     this.setAside(STANDBY_UNSEALED);
     this.setAside(PROMOTE);
@@ -963,6 +1114,7 @@ export class StandbyKeeper {
 
   private apply(order: ApplyOrder): { ok: boolean; stream: string | null; seq: number } {
     const state = this.state();
+    if (this.hasUnbackedCursor(state)) return { ok: false, stream: null, seq: 0 };
     if (state.stream !== order.stream || transportSeq(state) !== order.from)
       return { ok: false, stream: state.stream, seq: transportSeq(state) };
     let seq = order.from;
@@ -983,9 +1135,10 @@ export class StandbyKeeper {
       return { ok: false, stream: state.stream, seq: transportSeq(state) };
     }
     try {
-      const outcome = this.applyWhole(order);
-      if (outcome === "rolled-back") {
-        this.abortUnsealed(state);
+      const result = this.applyWhole(order);
+      if (result.outcome === "rolled-back") {
+        if (usesOverlay) this.abortUnsealed(state, result.overlayMutated);
+        else this.dropCopy(true);
         return { ok: false, stream: null, seq: 0 };
       }
     } catch (error) {
@@ -995,7 +1148,7 @@ export class StandbyKeeper {
         this.options.log(
           `an unsealed apply failed while sealed copy stayed intact: ${error instanceof Error ? error.message : String(error)}`,
         );
-        this.abortUnsealed(state);
+        this.abortUnsealed(state, order.changes.length > 0);
         return { ok: false, stream: null, seq: 0 };
       }
       // A change that does not fit, or a write that failed partway: the
@@ -1003,7 +1156,7 @@ export class StandbyKeeper {
       this.options.log(
         `a change did not fit the copy, which waits for a full copy: ${error instanceof Error ? error.message : String(error)}`,
       );
-      this.dropCopy();
+      this.dropCopy(!hasPath(this.at(ROLLBACK)));
       return { ok: false, stream: null, seq: 0 };
     }
     const after = this.state();
@@ -1011,15 +1164,44 @@ export class StandbyKeeper {
   }
 
   /** Every change of one apply, then the place it reached; asked again after a restart, the same. */
-  private applyWhole(order: ApplyOrder): "ok" | "rolled-back" {
+  private applyWhole(order: ApplyOrder): {
+    outcome: "ok" | "rolled-back";
+    overlayMutated: boolean;
+  } {
     const prev = this.state();
     const wasUnsealed = prev.appliedSeq !== undefined;
     const becomesUnsealed = order.sealed === false;
     const used: string[] = [];
     if (!wasUnsealed && !becomesUnsealed) {
-      for (const change of order.changes) this.applyOne(change, used);
-      this.writeState({ version: 1, stream: order.stream, seq: order.through, at: order.at });
-      this.removeFiles([REDO_FILE]);
+      // Stage ordinary sealed applies into `promote/` before touching `copy/` so a failed
+      // apply plus failed NO_COPY write still leaves the previous complete sealed generation intact.
+      this.removeFiles([PROMOTE_MANIFEST]);
+      this.setAside(PROMOTE);
+      this.setAside(ROLLBACK);
+      const gone = new PathIndex<true>();
+      const staging = {
+        root: this.at(PROMOTE),
+        index: gone,
+        record: (path: string) => {
+          gone.addRoot(path, true);
+        },
+      };
+      for (const change of order.changes) this.applyOne(change, used, staging);
+      const promoted = this.promoteUnsealed(
+        gone,
+        { version: 1, stream: order.stream, seq: order.through, at: order.at },
+        false,
+      );
+      if (promoted.rolledBack) {
+        // i18n-exempt: developer log line.
+        this.options.log(
+          `sealed apply failed and rolled back to previous generation: ${promoted.error instanceof Error ? promoted.error.message : String(promoted.error)}`,
+        );
+        return { outcome: "rolled-back", overlayMutated: false };
+      }
+      this.setAside(ROLLBACK);
+      this.setAside(PROMOTE);
+      this.removeFiles([PROMOTE_MANIFEST, REDO_FILE]);
     } else {
       if (!wasUnsealed) {
         // Fresh transition (or crash replay of it): start from a clean unsealed overlay.
@@ -1031,7 +1213,8 @@ export class StandbyKeeper {
       if (!wasUnsealed) this.unsealedGone = gone;
       const batchTombstones: string[] = [];
       let tombstoneVisits = 0;
-      const trackGone = {
+      const staging = {
+        root: this.at(STANDBY_UNSEALED),
         index: gone,
         record: (path: string) => {
           const { added, visited } = gone.addRoot(path, true);
@@ -1039,10 +1222,14 @@ export class StandbyKeeper {
           if (added) batchTombstones.push(path);
         },
       };
-      for (const change of order.changes) this.applyOne(change, used, trackGone);
+      const overlayMutated = order.changes.length > 0;
+      for (const change of order.changes) this.applyOne(change, used, staging);
       const journalLinesWritten = this.persistUnsealedGone(batchTombstones, gone);
       this.options.onUnsealedBatch?.({ tombstoneVisits, journalLinesWritten });
       if (becomesUnsealed) {
+        // Ensure `unsealed/` exists on disk so `hasUnbackedCursor` knows `appliedSeq` is backed
+        // even for a tombstone-only or empty unsealed batch.
+        ensurePrivateDir(this.at(STANDBY_UNSEALED));
         this.writeState({
           version: 1,
           stream: order.stream,
@@ -1053,24 +1240,28 @@ export class StandbyKeeper {
         });
         this.removeFiles([REDO_FILE]);
       } else {
-        const promoted = this.promoteUnsealed(gone, {
-          version: 1,
-          stream: order.stream,
-          seq: order.through,
-          at: order.at,
-        });
+        const promoted = this.promoteUnsealed(
+          gone,
+          {
+            version: 1,
+            stream: order.stream,
+            seq: order.through,
+            at: order.at,
+          },
+          true,
+        );
         if (promoted.rolledBack) {
           // i18n-exempt: developer log line.
           this.options.log(
             `promotion failed and rolled back to sealed copy: ${promoted.error instanceof Error ? promoted.error.message : String(promoted.error)}`,
           );
-          return "rolled-back";
+          return { outcome: "rolled-back", overlayMutated };
         }
         this.clearUnsealedGone();
-        this.removeFiles([REDO_FILE, UNSEALED_GONE, LEGACY_UNSEALED_GONE]);
-        this.setAside(STANDBY_UNSEALED);
-        this.setAside(PROMOTE);
         this.setAside(ROLLBACK);
+        this.setAside(PROMOTE);
+        this.setAside(STANDBY_UNSEALED);
+        this.removeFiles([PROMOTE_MANIFEST, REDO_FILE, UNSEALED_GONE, LEGACY_UNSEALED_GONE]);
       }
     }
     for (const sha256 of used) {
@@ -1078,7 +1269,7 @@ export class StandbyKeeper {
       this.trusted.delete(sha256);
       this.named.delete(sha256);
     }
-    return "ok";
+    return { outcome: "ok", overlayMutated: false };
   }
 
   private blobOf(sha256: string, used: string[]): Buffer {
@@ -1116,9 +1307,9 @@ export class StandbyKeeper {
   private applyOne(
     change: StandbyChange,
     used: string[],
-    unsealedGone?: { index: PathIndex<true>; record: (path: string) => void },
+    staging: { root: string; index: PathIndex<true>; record: (path: string) => void },
   ): void {
-    const file = unsealedGone ? this.unsealedPath(change.path) : this.copyPath(change.path);
+    const file = join(staging.root, ...change.path.split("/"));
     switch (change.kind) {
       case "pages": {
         const pages: { pgno: number; data: Buffer }[] = change.pages
@@ -1130,7 +1321,7 @@ export class StandbyKeeper {
               change.blob ? this.blobOf(change.blob, used) : Buffer.alloc(0),
               change.pageSize,
             );
-        if (unsealedGone && !hasPath(file) && !unsealedGone.index.hasAncestorOrSelf(change.path)) {
+        if (!hasPath(file) && !staging.index.hasAncestorOrSelf(change.path)) {
           const sealed = this.copyPath(change.path);
           if (hasPath(sealed)) {
             replaceWhole(file, (temp) => {
@@ -1172,9 +1363,9 @@ export class StandbyKeeper {
       }
       case "append": {
         const data = Buffer.from(change.data, "base64");
-        if (unsealedGone && !hasPath(file)) {
+        if (!hasPath(file)) {
           const sealed = this.copyPath(change.path);
-          if (unsealedGone.index.hasAncestorOrSelf(change.path) || !hasPath(sealed)) {
+          if (staging.index.hasAncestorOrSelf(change.path) || !hasPath(sealed)) {
             throw missingAppendTarget(change.path);
           }
           replaceWhole(file, (temp) => {
@@ -1202,7 +1393,7 @@ export class StandbyKeeper {
       case "gone":
         // A folder the home removed goes with everything in it.
         removePathSync(file, true);
-        if (unsealedGone) unsealedGone.record(change.path);
+        staging.record(change.path);
         return;
     }
   }
