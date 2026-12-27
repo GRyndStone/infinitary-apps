@@ -176,6 +176,7 @@ function SecretsPage() {
   const managementTrigger = useRef<HTMLButtonElement | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<Area>>(new Set());
   const [editing, setEditing] = useState<Entry | "new" | null>(null);
+  const [entryError, setEntryError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const searchId = useId();
   const moveKeys = useCommandKeys("secrets.move");
@@ -275,6 +276,7 @@ function SecretsPage() {
   }, [noPassword, unopened, refresh]);
   const act: Act = async (input) => {
     setActError(null);
+    setEntryError(null);
     setPairedCopyMessage(null);
     setBusy(true);
     try {
@@ -328,11 +330,13 @@ function SecretsPage() {
     }
   };
   const beginEntry = (entry: Entry | "new", trigger: HTMLButtonElement) => {
+    setEntryError(null);
     setPairedCopyMessage(null);
     entryTrigger.current = trigger;
     setEditing(entry);
   };
   const finishEntry = () => {
+    setEntryError(null);
     returnEntryFocus.current = true;
     setEditing(null);
   };
@@ -507,9 +511,12 @@ function SecretsPage() {
         )
       ) : (
         <>
-          {message && !view.copyLocked && (canWrite || recoveryNeeded) && editing === null && (
-            <p role="status">{message}</p>
-          )}
+          {message &&
+            !view.copyLocked &&
+            (canWrite || recoveryNeeded) &&
+            !(editing !== null && entryError !== null && message === entryError) && (
+              <p role="status">{message}</p>
+            )}
           {view.question?.handedOff && view.signedRemovalsHere && (
             <SecretQuestion question={view.question} answering={busy} onAnswer={answer} />
           )}
@@ -676,6 +683,7 @@ function SecretsPage() {
                 entry={editing === "new" ? undefined : editing}
                 alwaysOffered={view.alwaysAllowed !== undefined}
                 alwaysRefusal={alwaysAddRefusal(view, there)}
+                onError={setEntryError}
                 onCancel={finishEntry}
                 onSaved={(next) => {
                   setView(next);
@@ -1342,6 +1350,7 @@ function SecureEntry({
   entry,
   alwaysOffered,
   alwaysRefusal,
+  onError,
   onCancel,
   onSaved,
 }: {
@@ -1350,6 +1359,7 @@ function SecureEntry({
   alwaysOffered: boolean;
   /** Why a new secret cannot start at Always allowed here (docs/secrets.md, "Always allowed"). */
   alwaysRefusal?: string;
+  onError: (message: string | null) => void;
   onCancel: () => void;
   onSaved: (view: SecretsView) => void;
 }) {
@@ -1392,6 +1402,7 @@ function SecureEntry({
     setValue("");
     setBusy(true);
     setError(null);
+    onError(null);
     try {
       const next = await window.infinitary.secrets.entry(input);
       const saved = next.entries.find((row) => row.ref === next.saved?.ref);
@@ -1403,7 +1414,11 @@ function SecureEntry({
         (next.message === SECRETS_WORDS.saved || input.alwaysAllowed || Boolean(entry))
       )
         onSaved(next);
-      else setError(next.message ?? SECRETS_WORDS.unavailable);
+      else {
+        const refused = next.message ?? SECRETS_WORDS.unavailable;
+        setError(refused);
+        onError(refused);
+      }
     } catch (caught) {
       setError(secretsReadError(caught, { there, kind: "action" }));
     } finally {
