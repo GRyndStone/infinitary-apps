@@ -66,6 +66,13 @@ export const OTHER_DB_DEBOUNCE_MS = 10_000;
 /** Longest a continuously written non-pages database waits between standby backups. */
 export const OTHER_DB_MAX_WAIT_MS = 60_000;
 
+/**
+ * Maximum total local staging bytes held simultaneously across deferred blobs
+ * in one incremental batch (beyond the first staged blob) so multiple large
+ * non-pages databases flush in safe prefixes instead of exhausting home scratch.
+ */
+export const BATCH_STAGING_MAX_BYTES = 16 * 1024 * 1024;
+
 export type BackedUpDb =
   | { kind: "ok"; copy: string; size: number; sha256: string }
   | { kind: "gone" }
@@ -219,16 +226,19 @@ function pathsOverlapStrict(a: string, b: string): boolean {
 /**
  * Selects a candidate batch after `ack` and resolves every entry locally before
  * any blob crosses to the keeper: coalesced touches never skip an earlier touch
- * whose final occurrence sits past a wire-byte cutoff, unaffected snapshots are
- * reused across narrowing passes, a previously refused non-overlapping path is
- * probed first to avoid repeating wasted backups of earlier healthy entries,
- * and any `SnapshotRefused` releases all local staging files before aborting.
+ * whose final occurrence sits past a wire-byte or staging-byte cutoff,
+ * unaffected snapshots are reused across narrowing passes, a previously refused
+ * non-overlapping path is probed first to avoid repeating wasted backups of
+ * earlier healthy entries, local staging is bounded by `maxStagingBytes` (and
+ * commits a safe prefix before a refusal whenever earlier entries already hold
+ * local scratch), and any aborting error releases all local staging files.
  */
 export async function resolveBatchPrefix(options: {
   entries: readonly BatchEntry[];
   ack: number;
   initialAt: number;
   pieceBytes: number;
+  maxStagingBytes?: number;
   preferFirstPath?: string | null;
   readPages: (entry: Extract<BatchEntry, { kind: "pages" }>) => Buffer;
   fileChange: (
@@ -245,6 +255,7 @@ export async function resolveBatchPrefix(options: {
   releaseAll: () => Promise<void>;
 }> {
   const { entries, ack, initialAt, pieceBytes, preferFirstPath } = options;
+  const maxStagingBytes = options.maxStagingBytes ?? BATCH_STAGING_MAX_BYTES;
   const batch: BatchEntry[] = [];
   for (let queuedBytes = 0, i = 0; i < entries.length; i += 1) {
     const entry = entries[i] as BatchEntry;
@@ -253,18 +264,32 @@ export async function resolveBatchPrefix(options: {
     batch.push(entry);
     queuedBytes += entry.bytes;
   }
-  const releases: (() => Promise<void>)[] = [];
-  const onRelease = (release: () => Promise<void>) => {
-    releases.push(release);
+  const entryReleases = new Map<number, (() => Promise<void>)[]>();
+  const trackReleaseFor = (seq: number) => (release: () => Promise<void>) => {
+    let list = entryReleases.get(seq);
+    if (!list) {
+      list = [];
+      entryReleases.set(seq, list);
+    }
+    list.push(release);
+  };
+  const releaseSeq = async (seq: number) => {
+    const list = entryReleases.get(seq);
+    if (!list) return;
+    entryReleases.delete(seq);
+    for (const release of list) await release();
   };
   const releaseAll = async () => {
-    for (const release of releases.splice(0)) await release();
+    for (const seq of [...entryReleases.keys()]) await releaseSeq(seq);
   };
+  const stagedSizeOf = (blob: PendingBlob | undefined): number =>
+    blob?.kind === "file" ? blob.size : 0;
   const resolved = new Map<number, ResolvedPrefixEntry>();
-  const invalidateOverlapping = (skipped: ReadonlySet<string>) => {
-    for (const [seq, cached] of resolved) {
+  const invalidateOverlapping = async (skipped: ReadonlySet<string>) => {
+    for (const [seq, cached] of [...resolved.entries()]) {
       if (cached.kind !== "pages" && pathOverlapsSet(cached.path, skipped)) {
         resolved.delete(seq);
+        await releaseSeq(seq);
       }
     }
   };
@@ -290,7 +315,7 @@ export async function resolveBatchPrefix(options: {
         if (!overlaps) {
           const target = batch[targetIndex] as Extract<BatchEntry, { kind: "touch" }>;
           const probeSent = new BatchSent();
-          const built = await options.fileChange(target, probeSent, onRelease);
+          const built = await options.fileChange(target, probeSent, trackReleaseFor(target.seq));
           const wireBytes =
             built.change && "data" in built.change && built.change.data
               ? built.change.data.length
@@ -320,12 +345,13 @@ export async function resolveBatchPrefix(options: {
       let last = ack;
       let lastAt = initialAt;
       let bytes = 0;
+      let stagedBytes = 0;
       let narrowed = false;
       for (let index = 0; index < limit; index += 1) {
         const entry = batch[index] as BatchEntry;
-        if (bytes >= pieceBytes) {
+        if (bytes >= pieceBytes || (stagedBytes > 0 && stagedBytes >= maxStagingBytes)) {
           if (skipped.size > 0) {
-            invalidateOverlapping(skipped);
+            await invalidateOverlapping(skipped);
             limit = index;
             narrowed = true;
           }
@@ -378,21 +404,41 @@ export async function resolveBatchPrefix(options: {
           lastAt = entry.at;
           continue;
         }
-        skipped.delete(entry.path);
         const cached = resolved.get(entry.seq);
         if (cached?.kind === "touch") {
+          skipped.delete(entry.path);
           sentNow.replayOps(cached.ops);
           last = entry.seq;
           lastAt = entry.at;
           if (cached.change) {
             changes.push(cached.change);
-            if (cached.blob) pendingBlobs.push(cached.blob);
+            if (cached.blob) {
+              pendingBlobs.push(cached.blob);
+              stagedBytes += stagedSizeOf(cached.blob);
+            }
             bytes += cached.wireBytes;
           }
           continue;
         }
         const opStart = sentNow.opsLength();
-        const built = await options.fileChange(entry, sentNow, onRelease);
+        let built: BuiltChange;
+        try {
+          built = await options.fileChange(entry, sentNow, trackReleaseFor(entry.seq));
+        } catch (error) {
+          if (error instanceof SnapshotRefused && stagedBytes > 0 && last > ack) {
+            // An earlier prefix already holds local staging bytes (which may be
+            // exhausting scratch): flush that safe prefix before retrying here,
+            // never applying past the refusal or a skipped coalesced touch.
+            if (skipped.size > 0) {
+              await invalidateOverlapping(skipped);
+              limit = index;
+              narrowed = true;
+            }
+            break;
+          }
+          throw error;
+        }
+        skipped.delete(entry.path);
         const wireBytes =
           built.change && "data" in built.change && built.change.data
             ? built.change.data.length
@@ -409,11 +455,20 @@ export async function resolveBatchPrefix(options: {
         lastAt = entry.at;
         if (built.change) {
           changes.push(built.change);
-          if (built.blob) pendingBlobs.push(built.blob);
+          if (built.blob) {
+            pendingBlobs.push(built.blob);
+            stagedBytes += stagedSizeOf(built.blob);
+          }
           bytes += wireBytes;
         }
       }
-      if (!narrowed) return { changes, pendingBlobs, sentNow, last, lastAt, releaseAll };
+      if (!narrowed) {
+        // Release any pre-resolved staging files sitting past the chosen prefix immediately.
+        for (const seq of [...entryReleases.keys()]) {
+          if (seq > last) await releaseSeq(seq);
+        }
+        return { changes, pendingBlobs, sentNow, last, lastAt, releaseAll };
+      }
     }
   } catch (error) {
     await releaseAll();

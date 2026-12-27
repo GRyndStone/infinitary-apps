@@ -28,6 +28,7 @@ import { encodeClaudeProjectDir } from "../claude/claudeTranscript";
 import { DeviceOutOfReachError } from "../connection/connection";
 import { listRecordInTurns } from "../homeMove/record";
 import {
+  BATCH_STAGING_MAX_BYTES,
   BatchSent,
   backupDatabaseTo,
   DatabaseDebounce,
@@ -37,6 +38,7 @@ import {
   resolveBatchPrefix,
   SentIndex,
   SharedDatabaseBackups,
+  SnapshotRefused,
 } from "./databaseChanges";
 import { readStandbyState, STANDBY_COPY, StandbyKeeper } from "./keeper";
 import { StandbyStream, type StandbyStreamHost } from "./stream";
@@ -143,6 +145,7 @@ function createStream(
       | "dbMaxWaitMs"
       | "watchApart"
       | "backupDatabase"
+      | "maxStagingBytes"
       | "speaksTakeOver"
       | "homeFacts"
       | "nameOf"
@@ -161,6 +164,9 @@ function createStream(
     dbDebounceMs: overrides.dbDebounceMs ?? OTHER_DB_DEBOUNCE_MS,
     dbMaxWaitMs: overrides.dbMaxWaitMs ?? OTHER_DB_MAX_WAIT_MS,
     ...(overrides.backupDatabase ? { backupDatabase: overrides.backupDatabase } : {}),
+    ...(overrides.maxStagingBytes !== undefined
+      ? { maxStagingBytes: overrides.maxStagingBytes }
+      : {}),
     ...(overrides.speaksTakeOver ? { speaksTakeOver: overrides.speaksTakeOver } : {}),
     ...(overrides.homeFacts ? { homeFacts: overrides.homeFacts } : {}),
     ...(overrides.nameOf ? { nameOf: overrides.nameOf } : {}),
@@ -1056,14 +1062,34 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
 
     const mark = follower.orders.length;
     refuseQ = true;
-    // Queue changing large healthy DB H BEFORE refused DB Q across 3 retries.
-    for (let cycle = 1; cycle <= 3; cycle += 1) {
+    // Cycle 1: Queue changing large healthy DB H strictly BEFORE refused DB Q.
+    // Because H is staged ahead of Q (before the refusal), safe-prefix commits H v1 cleanly
+    // (consuming and deleting its keeper blob -> 0 retained bytes) and leaves Q at the head.
+    hDb.prepare("UPDATE blobs SET data = ? WHERE id = 1").run(makeBigText("v1"));
+    utimesSync(hPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+    home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "q-after-h");
+    utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+    await stream.rescan();
+    stream.flush();
+    reach(follower.id, true);
+    // Wait until safe-prefix APPLY for H v1 finishes (deleting its blob) AND the next batch hits Q at index 0.
+    await vi.waitFor(
+      () => {
+        expect(qRefusals).toBeGreaterThanOrEqual(2);
+      },
+      { timeout: 3_000, interval: 15 },
+    );
+    expect(backupOrder.slice(0, 3)).toEqual(["H", "Q", "Q"]);
+    expect(retainedBlobStats()).toEqual({ files: [], bytes: 0 });
+    expect(readCopyTurns(follower)).toEqual([{ id: 1, body: "initial" }]);
+
+    // Cycles 2 and 3: H keeps changing while Q stays refused at the batch head.
+    // Zero local H backups, zero remote blob transfers, and zero retained keeper blobs occur.
+    const markAfterCycle1 = follower.orders.length;
+    const hBackupsAfterCycle1 = hBackupsDuringRefusal;
+    for (let cycle = 2; cycle <= 3; cycle += 1) {
       hDb.prepare("UPDATE blobs SET data = ? WHERE id = 1").run(makeBigText(`v${cycle}`));
       utimesSync(hPath, new Date(Date.now() + cycle * 5_000), new Date(Date.now() + cycle * 5_000));
-      if (cycle === 1) {
-        home.agyDb.prepare("INSERT INTO turns (id, body) VALUES (?, ?)").run(2, "q-after-h");
-        utimesSync(home.agyDbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
-      }
       await stream.rescan();
       stream.flush();
       const targetRefusals = qRefusals + 1;
@@ -1076,14 +1102,10 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       );
     }
 
-    // Confirm H genuinely appeared before Q on attempt 1 (H backed up first, then Q refused),
-    // zero remote blob pieces or bytes were written to keeper standby/blobs while Q refused,
-    // and preferFirstPath skipped local H backups on retries 2 and 3.
-    expect(backupOrder.slice(0, 2)).toEqual(["H", "Q"]);
-    expect(pieceOrdersSince(mark)).toEqual([]);
-    expect(pieceBytesSince(mark)).toBe(0);
+    expect(pieceOrdersSince(markAfterCycle1)).toEqual([]);
+    expect(pieceBytesSince(markAfterCycle1)).toBe(0);
     expect(retainedBlobStats()).toEqual({ files: [], bytes: 0 });
-    expect(hBackupsDuringRefusal).toBe(1);
+    expect(hBackupsDuringRefusal).toBe(hBackupsAfterCycle1);
 
     // Clear Q's refusal: only the final v3 H blob transfers once and keeper retains 0 bytes in blobs/.
     refuseQ = false;
@@ -1092,7 +1114,8 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     const copyH = join(follower.workDir, "standby", STANDBY_COPY, ...hRel.split("/"));
     const copyHSize = statSync(copyH).size;
     expect(copyHSize).toBeGreaterThan(PLACED_COPY_CHUNK_BYTES / 2);
-    expect(pieceBytesSince(mark)).toBe(copyHSize);
+    expect(pieceBytesSince(markAfterCycle1)).toBe(copyHSize);
+    expect(pieceBytesSince(mark)).toBeLessThanOrEqual(copyHSize * 2 + 65_536);
     expect(retainedBlobStats()).toEqual({ files: [], bytes: 0 });
     const verifyH = new Database(copyH, { readonly: true });
     try {
@@ -1105,6 +1128,168 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
       { id: 1, body: "initial" },
       { id: 2, body: "q-after-h" },
     ]);
+
+    // Also verify coalesced [Q@1, H_big@2, Q@3]: narrowing back to Q@1 never commits H_big past Q@1.
+    let releasedH = 0;
+    await expect(
+      resolveBatchPrefix({
+        entries: [
+          { kind: "touch", seq: 1, at: 1, path: "crewmates/t1/q.db", bytes: 18 },
+          { kind: "touch", seq: 2, at: 2, path: "crewmates/t1/h.db", bytes: 18 },
+          { kind: "touch", seq: 3, at: 3, path: "crewmates/t1/q.db", bytes: 18 },
+        ],
+        ack: 0,
+        initialAt: 0,
+        pieceBytes: PLACED_COPY_CHUNK_BYTES,
+        readPages: () => Buffer.alloc(0),
+        fileChange: async (entry, sentNow, onRelease) => {
+          if (entry.path === "crewmates/t1/q.db") {
+            throw new SnapshotRefused(entry.path, "ENOSPC");
+          }
+          onRelease(async () => {
+            releasedH += 1;
+          });
+          sentNow.markSet(entry.path, { size: 3_000_000, sha256: "h-big" });
+          return {
+            change: {
+              kind: "file",
+              seq: entry.seq,
+              at: entry.at,
+              path: entry.path,
+              sha256: "h-big",
+              size: 3_000_000,
+            },
+            blob: { kind: "file", sha256: "h-big", path: "/tmp/h-big", size: 3_000_000 },
+          };
+        },
+      }),
+    ).rejects.toThrow(SnapshotRefused);
+    expect(releasedH).toBe(1);
+  });
+
+  it("bounds local staging by bytes and commits a safe prefix so two large DBs converge under a shared scratch quota", async () => {
+    for (const mode of ["proactive-cap", "reactive-quota"] as const) {
+      const home = createHome();
+      const convDir = dirname(home.agyDbPath);
+      const makeLargeDb = (name: string, tag: string) => {
+        const dbPath = join(convDir, name);
+        const db = new Database(dbPath);
+        db.pragma("journal_mode = WAL");
+        db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT)");
+        const payload = `${tag}-`.repeat(
+          Math.ceil((PLACED_COPY_CHUNK_BYTES * 0.65) / (tag.length + 1)),
+        );
+        db.prepare("INSERT INTO items (id, body) VALUES (1, ?)").run(payload);
+        closers.push(() => {
+          try {
+            db.close();
+          } catch {}
+        });
+        return { dbPath, db };
+      };
+      const db1 = makeLargeDb("db1.db", "init1");
+      const db2 = makeLargeDb("db2.db", "init2");
+
+      // Shared scratch quota: fits either ~2.6 MiB backup alone (< 3.9 MiB), never both (~5.2 MiB) together.
+      const QUOTA_BYTES = Math.floor(PLACED_COPY_CHUNK_BYTES * 0.95);
+      let quotaEnabled = false;
+      let peakLocalScratch = 0;
+      let quotaRefusals = 0;
+      const follower = createComputer(`quota-${mode}`);
+      let stagingDirRef = "";
+      const liveScratchBytes = () => {
+        const dbDir = join(stagingDirRef, "db");
+        if (!existsSync(dbDir)) return 0;
+        let total = 0;
+        for (const name of readdirSync(dbDir)) {
+          try {
+            total += statSync(join(dbDir, name)).size;
+          } catch {}
+        }
+        return total;
+      };
+      const { stream, stagingDir, synced } = createStream(home, [follower], {
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+        maxStagingBytes:
+          mode === "proactive-cap"
+            ? Math.floor(PLACED_COPY_CHUNK_BYTES * 0.6)
+            : BATCH_STAGING_MAX_BYTES,
+        backupDatabase: async (abs, dest) => {
+          const result = await backupDatabaseTo(abs, dest);
+          if (quotaEnabled && result.kind === "ok") {
+            const live = liveScratchBytes();
+            if (live > QUOTA_BYTES) {
+              rmSync(result.copy, { force: true });
+              quotaRefusals += 1;
+              return {
+                kind: "refused",
+                transient: false,
+                error: "ENOSPC: shared scratch quota exceeded",
+              };
+            }
+            if (live > peakLocalScratch) peakLocalScratch = live;
+          }
+          return result;
+        },
+      });
+      stagingDirRef = stagingDir;
+      stream.start();
+      stream.name(follower.id, true);
+      await synced(follower.id);
+
+      const mark = follower.orders.length;
+      quotaEnabled = true;
+      const nextPayload1 = "u1-".repeat(Math.ceil((PLACED_COPY_CHUNK_BYTES * 0.65) / 3));
+      const nextPayload2 = "u2-".repeat(Math.ceil((PLACED_COPY_CHUNK_BYTES * 0.65) / 3));
+      db1.db.prepare("UPDATE items SET body = ? WHERE id = 1").run(nextPayload1);
+      db2.db.prepare("UPDATE items SET body = ? WHERE id = 1").run(nextPayload2);
+      utimesSync(db1.dbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+      utimesSync(db2.dbPath, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+      await stream.rescan();
+      stream.flush();
+      await stream.settled();
+
+      const copyDb1 = join(
+        follower.workDir,
+        "standby",
+        STANDBY_COPY,
+        "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/db1.db",
+      );
+      const copyDb2 = join(
+        follower.workDir,
+        "standby",
+        STANDBY_COPY,
+        "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/db2.db",
+      );
+      const readBody = (p: string) => {
+        const ro = new Database(p, { readonly: true });
+        try {
+          return (ro.prepare("SELECT body FROM items WHERE id = 1").get() as { body: string }).body;
+        } finally {
+          ro.close();
+        }
+      };
+      expect(readBody(copyDb1).startsWith("u1-")).toBe(true);
+      expect(readBody(copyDb2).startsWith("u2-")).toBe(true);
+      expect(peakLocalScratch).toBeGreaterThan(PLACED_COPY_CHUNK_BYTES / 2);
+      expect(peakLocalScratch).toBeLessThanOrEqual(QUOTA_BYTES);
+      expect(liveScratchBytes()).toBe(0);
+      if (mode === "proactive-cap") expect(quotaRefusals).toBe(0);
+      else expect(quotaRefusals).toBe(1);
+
+      const pieceBytes = follower.orders
+        .slice(mark)
+        .filter((o) => o.channel === STANDBY_PIECE_ORDER)
+        .reduce((sum, o) => {
+          const data = (o.args as [{ data?: string }])[0]?.data ?? "";
+          return sum + Buffer.from(data, "base64").length;
+        }, 0);
+      expect(pieceBytes).toBe(statSync(copyDb1).size + statSync(copyDb2).size);
+      const blobsDir = join(follower.workDir, "standby", "blobs");
+      expect(existsSync(blobsDir) ? readdirSync(blobsDir) : []).toEqual([]);
+      stream.dispose();
+    }
   });
 
   it("preserves settled() wait across log eviction into fullCopy for an already-following copy until resync or loss of reach, without blocking on a never-seeded copy", async () => {
@@ -1112,16 +1297,20 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     let refuseAgy = false;
     const syncedFollower = createComputer("one");
     const neverSeeded = createComputer("two");
-    const { stream, reach, synced } = createStream(home, [syncedFollower, neverSeeded], {
-      dbDebounceMs: 2_000,
-      dbMaxWaitMs: 60_000,
-      backupDatabase: async (abs, dest) => {
-        if (refuseAgy && abs === home.agyDbPath) {
-          return { kind: "refused", transient: false, error: "ENOSPC: evicted resync" };
-        }
-        return backupDatabaseTo(abs, dest);
+    const { stream, stagingDir, reach, synced } = createStream(
+      home,
+      [syncedFollower, neverSeeded],
+      {
+        dbDebounceMs: 2_000,
+        dbMaxWaitMs: 60_000,
+        backupDatabase: async (abs, dest) => {
+          if (refuseAgy && abs === home.agyDbPath) {
+            return { kind: "refused", transient: false, error: "ENOSPC: evicted resync" };
+          }
+          return backupDatabaseTo(abs, dest);
+        },
       },
-    });
+    );
     stream.start();
     // Follower "one" catches up; follower "two" stays unseeded (refused during initial fullCopy).
     stream.name(syncedFollower.id, true);
@@ -1218,6 +1407,48 @@ describe("StandbyStream non-pages database dedupe, streaming and sharing", () =>
     reach(syncedFollower.id, false);
     await waitB;
     expect(settledB).toBe(true);
+
+    // Subcase C: Home-side fullCopy() scratch mkdir failure (EACCES) after log eviction keeps
+    // settled() held across retries (never dropping resyncing), releasing only after catch-up.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      refuseAgy = false;
+      reach(syncedFollower.id, true);
+      await synced(syncedFollower.id);
+
+      refuseAgy = true;
+      await evictPastAck(4);
+      // Now clear agyDb refusal and break home fullCopy() scratch mkdirSync instead.
+      refuseAgy = false;
+      const fullScratch = join(stagingDir, "full");
+      mkdirSync(fullScratch, { recursive: true, mode: 0o700 });
+      chmodSync(fullScratch, 0o500);
+      try {
+        let settledC = false;
+        const waitC = stream.settled().then(() => {
+          settledC = true;
+        });
+        reach(syncedFollower.id, true);
+        await vi.waitFor(
+          () => {
+            expect(stream.view(syncedFollower.id)?.state).toBe("copying");
+          },
+          { timeout: 3_000, interval: 15 },
+        );
+        // Trigger a second retry while scratch mkdirSync still fails.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        reach(syncedFollower.id, true);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect(settledC).toBe(false);
+
+        chmodSync(fullScratch, 0o700);
+        reach(syncedFollower.id, true);
+        await waitC;
+        expect(settledC).toBe(true);
+        expect(readCopyTurns(syncedFollower).some((row) => row.id === 4)).toBe(true);
+      } finally {
+        chmodSync(fullScratch, 0o700);
+      }
+    }
   });
 
   it("PathIndex bounds bulk deletions in SentIndex in O(subtree) time", () => {

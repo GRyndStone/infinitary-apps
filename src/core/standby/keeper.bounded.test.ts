@@ -24,6 +24,7 @@ import { expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { writePrivate } from "../devices/identity";
 import { packBytes, sha256Of } from "../homeMove/packs";
+import { CopyAccess } from "./copyAccess";
 import {
   BLOB_VERIFY_CHUNK_BYTES,
   readStandbyState,
@@ -33,7 +34,7 @@ import {
 } from "./keeper";
 import { StandbyPeers } from "./peers";
 import { FULL_PART_BYTES, fullParts } from "./stream";
-import { askTakeOver, TakeOverHere } from "./takeOver";
+import { askTakeOver, readTakeOver, TakeOverHere } from "./takeOver";
 
 // Outside issue #1061 (INF-12550): a full copy the home gave up was built
 // again from nothing, each time holding the thread that answers the home.
@@ -861,5 +862,232 @@ it("loops writeSync on positive short writes for pages and append deltas and fai
     expect(res).toEqual({ ok: false, stream: null, seq: 0 });
     expect(readStandbyState(zeroDir)).toEqual({ stream: null, seq: 0, at: null });
     expect(calls).toBe(2);
+  }
+});
+
+it("TakeOverHere validates and lays out the local copy inside a shared CopyAccess boundary across own(), firstMateHere(), and concurrent apply", async () => {
+  const baseListing: Listing = {
+    "tasks/a": "keep-me",
+    "tasks/b": "two",
+    "devices/standbys.json": JSON.stringify({
+      version: 1,
+      standbys: [{ deviceId: "peer-a", copyAt: 5 }],
+      dropping: [],
+    }),
+    "devices/returning.json": JSON.stringify({ version: 1, deviceId: "old-home", name: "Home" }),
+    "devices/names.json": JSON.stringify({ version: 1, names: { "peer-a": "Peer A" } }),
+  };
+  const homeInfo = {
+    name: "Home",
+    from: { userData: "/tmp/home-user-data", homeDir: "/tmp/home" },
+    projects: [],
+    signIns: { providers: [], forges: [] },
+    homeNumber: 1,
+    stream: STREAM,
+    seq: 5,
+    at: 5,
+    copies: [],
+  };
+  const missingSha = sha256Of(Buffer.from("missing-b"));
+
+  // Orders A & B: queued failing APPLY removes tasks/a and fails on tasks/b (with NO_COPY write
+  // refused so redo.json remains) while TakeOverHere is suspended in own() or firstMateHere().
+  for (const pauseAt of ["own", "firstMateHere"] as const) {
+    const workDir = scratchDir(`infinitary-takeover-race-${pauseAt}-`);
+    const access = new CopyAccess();
+    const seed = new StandbyKeeper({ workDir, access, log: () => {} });
+    await untilWhole(seed, baseListing, 5);
+    await seed.answer(STANDBY_HOME_ORDER, [homeInfo]);
+
+    const keeper = new StandbyKeeper({
+      workDir,
+      access,
+      log: () => {},
+      writeState: (file, content) => {
+        if (JSON.parse(content).stream === null) throw new Error("ENOSPC: NO_COPY refused");
+        writePrivate(file, content);
+      },
+    });
+    let arrived = 0;
+    let applyRan = false;
+    const runFailingApply = async () => {
+      if (applyRan) return;
+      applyRan = true;
+      const res = await keeper.answer(STANDBY_APPLY_ORDER, [
+        {
+          stream: STREAM,
+          from: 5,
+          through: 7,
+          at: 7,
+          changes: [
+            { kind: "gone", seq: 6, at: 6, path: "tasks/a" },
+            { kind: "file", seq: 7, at: 7, path: "tasks/b", sha256: missingSha, size: 9 },
+          ],
+        },
+      ]);
+      expect(res).toEqual({ ok: false, stream: null, seq: 0 });
+    };
+    const takeOver = new TakeOverHere({
+      workDir,
+      access,
+      own: async () => {
+        if (pauseAt === "own") await runFailingApply();
+        return { deviceId: "peer-a", name: "Peer A" };
+      },
+      homeNumber: () => 1,
+      inReach: () => false,
+      firstMateHere: async () => {
+        if (pauseAt === "firstMateHere") await runFailingApply();
+        return false;
+      },
+      arrive: async () => {
+        arrived += 1;
+        return { addresses: [] };
+      },
+      filesOf: (move) => join(scratchDir(`infinitary-takeover-out-${pauseAt}-`), move),
+      started: () => {},
+      log: () => {},
+      lookMs: 10,
+    });
+    takeOver.start();
+    try {
+      const answer = await askTakeOver(
+        workDir,
+        pauseAt === "own"
+          ? "44444444-4444-4444-8444-444444444444"
+          : "55555555-5555-4555-8555-555555555555",
+        { look: () => takeOver.look(), lookMs: 10 },
+      );
+      expect(applyRan).toBe(true);
+      expect(existsSync(join(workDir, STANDBY_DIR, STANDBY_COPY, "tasks", "a"))).toBe(false);
+      expect(existsSync(join(workDir, STANDBY_DIR, "redo.json"))).toBe(true);
+      expect(answer.state).toBe("refused");
+      expect(arrived).toBe(0);
+    } finally {
+      takeOver.dispose();
+    }
+  }
+
+  // Order C: a valid complete APPLY advancing seq 5 -> 6 finishes during own(); TakeOverHere
+  // lays out the new seq 6 generation and stamps take-over.json with seq 6 (never stale seq 5).
+  const advDir = scratchDir("infinitary-takeover-race-adv-");
+  const advAccess = new CopyAccess();
+  const advKeeper = new StandbyKeeper({ workDir: advDir, access: advAccess, log: () => {} });
+  await untilWhole(advKeeper, baseListing, 5);
+  await advKeeper.answer(STANDBY_HOME_ORDER, [homeInfo]);
+  const v6Bytes = Buffer.from("v6-complete", "utf8");
+  const advOut = scratchDir("infinitary-takeover-out-adv-");
+  let advMove = "";
+  const advTakeOver = new TakeOverHere({
+    workDir: advDir,
+    access: advAccess,
+    own: async () => {
+      const res = await advKeeper.answer(STANDBY_APPLY_ORDER, [
+        {
+          stream: STREAM,
+          from: 5,
+          through: 6,
+          at: 6,
+          changes: [
+            {
+              kind: "file",
+              seq: 6,
+              at: 6,
+              path: "tasks/a",
+              sha256: sha256Of(v6Bytes),
+              size: v6Bytes.length,
+              data: v6Bytes.toString("base64"),
+            },
+          ],
+        },
+      ]);
+      expect(res).toEqual({ ok: true, stream: STREAM, seq: 6 });
+      return { deviceId: "peer-a", name: "Peer A" };
+    },
+    homeNumber: () => 1,
+    inReach: () => false,
+    firstMateHere: async () => false,
+    arrive: async ({ move }) => {
+      advMove = move;
+      return { addresses: ["127.0.0.1:1"] };
+    },
+    filesOf: (move) => join(advOut, move),
+    started: () => {},
+    log: () => {},
+    lookMs: 10,
+  });
+  advTakeOver.start();
+  try {
+    const advAnswer = await askTakeOver(advDir, "66666666-6666-4666-8666-666666666666", {
+      look: () => advTakeOver.look(),
+      lookMs: 10,
+    });
+    expect(advAnswer.state).toBe("started");
+    expect(readFileSync(join(advOut, advMove, "tasks", "a"), "utf8")).toBe("v6-complete");
+    expect(readTakeOver(join(advOut, advMove))?.seq).toBe(6);
+  } finally {
+    advTakeOver.dispose();
+  }
+
+  // Order D: a StandbyKeeper APPLY arriving while CopyAccess.read is held for local layout waits
+  // behind CopyAccess so laid-out files and stamped seq stay mutually consistent.
+  const concDir = scratchDir("infinitary-takeover-race-conc-");
+  const concAccess = new CopyAccess();
+  const concKeeper = new StandbyKeeper({ workDir: concDir, access: concAccess, log: () => {} });
+  await untilWhole(concKeeper, baseListing, 5);
+  await concKeeper.answer(STANDBY_HOME_ORDER, [homeInfo]);
+  let releaseGate = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve;
+  });
+  const holdRead = concAccess.read(async () => {
+    await gate;
+  });
+  // Queue a destructive APPLY while CopyAccess.read is held: keeper MUST wait until read releases.
+  const queuedApply = concKeeper.answer(STANDBY_APPLY_ORDER, [
+    {
+      stream: STREAM,
+      from: 5,
+      through: 6,
+      at: 6,
+      changes: [{ kind: "gone", seq: 6, at: 6, path: "tasks/a" }],
+    },
+  ]);
+  const concOut = scratchDir("infinitary-takeover-out-conc-");
+  let concMove = "";
+  const concTakeOver = new TakeOverHere({
+    workDir: concDir,
+    access: concAccess,
+    own: async () => ({ deviceId: "peer-a", name: "Peer A" }),
+    homeNumber: () => 1,
+    inReach: () => false,
+    firstMateHere: async () => false,
+    arrive: async ({ move }) => {
+      concMove = move;
+      return { addresses: ["127.0.0.1:1"] };
+    },
+    filesOf: (move) => join(concOut, move),
+    started: () => {},
+    log: () => {},
+    lookMs: 10,
+  });
+  concTakeOver.start();
+  try {
+    const takeoverPromise = askTakeOver(concDir, "77777777-7777-4777-8777-777777777777", {
+      look: () => concTakeOver.look(),
+      lookMs: 10,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    releaseGate();
+    await holdRead;
+    await queuedApply;
+    const concAnswer = await takeoverPromise;
+    expect(concAnswer.state).toBe("started");
+    const stampedSeq = readTakeOver(join(concOut, concMove))?.seq;
+    const hasA = existsSync(join(concOut, concMove, "tasks", "a"));
+    // Whichever serialized order won, stamped seq and laid-out tasks/a MUST match one complete generation.
+    expect(stampedSeq === 5 ? hasA : !hasA).toBe(true);
+  } finally {
+    concTakeOver.dispose();
   }
 });
