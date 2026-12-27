@@ -284,7 +284,7 @@ describe("the next start after a quit that cut the retention purge's sessions sh
     const tasks = new TaskService({ db });
     const settings = new SettingsStore(db);
     const holds = new PurgedFolderHolds(settings);
-    chmodSync(evidence, 0o500);
+    chmodSync(crewmatesDir, 0o500);
     try {
       const refusals = await removePurgedFolders(
         [{ taskId: "idle-refused", dir: join(crewmatesDir, "idle-refused") }],
@@ -296,7 +296,7 @@ describe("the next start after a quit that cut the retention purge's sessions sh
       expect(holds.held()).toEqual(["idle-refused"]);
       expect(existsSync(join(crewmatesDir, "idle-refused"))).toBe(true);
     } finally {
-      chmodSync(evidence, 0o700);
+      chmodSync(crewmatesDir, 0o700);
     }
     await removeLeftPurgedFolders(crewmatesDir, holds, (id) => tasks.get(id) !== undefined);
     expect(existsSync(join(crewmatesDir, "idle-refused"))).toBe(false);
