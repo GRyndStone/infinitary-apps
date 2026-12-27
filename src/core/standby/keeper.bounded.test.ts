@@ -593,7 +593,14 @@ it("keeps the last complete sealed generation selectable through unsealed stagin
     const workDir = scratchDir(`infinitary-keeper-fail-${mode}-`);
     const at = join(workDir, STANDBY_DIR);
     let failStep:
-      | ((step: "after-tombstone" | "before-write-state" | "before-write-no-copy") => void)
+      | ((
+          step:
+            | "after-tombstone"
+            | "after-first-staged"
+            | "before-write-state"
+            | "before-write-rewind"
+            | "before-write-no-copy",
+        ) => void)
       | undefined;
     const keeper = new StandbyKeeper({
       workDir,
