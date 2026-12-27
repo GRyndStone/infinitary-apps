@@ -1536,9 +1536,15 @@ export class SecretsSettings {
     return this.appServices.keepHidden(input);
   }
 
-  keepHiddenEntry(
-    input: HiddenEntryInput,
-  ): Promise<{ ref: string; version: number; revision: string } | undefined> {
+  keepHiddenEntry(input: HiddenEntryInput & { inspectRef?: string }): Promise<
+    | {
+        ref: string;
+        version: number;
+        revision: string;
+        inspected?: { ref: string; version: number; revision: string };
+      }
+    | undefined
+  > {
     return this.appServices.keepHiddenEntry(input);
   }
 

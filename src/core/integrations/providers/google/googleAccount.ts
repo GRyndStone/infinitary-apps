@@ -940,24 +940,36 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       !guard?.freshSecret &&
       earlier?.id === id &&
       !shared.secretKept(earlier.secret, self);
-    // Capture the replaced unshared entry's exact identity before staging so if live custody
-    // relocks after publication and before forgetHidden runs, only that retired version/revision
-    // is tracked for cleanup on unlock without undoing publication or touching a reused ref.
-    const earlierIdentity =
-      earlier && !inPlace && !shared.secretKept(earlier.secret, self)
+    // Capture the replaced unshared entry's exact identity before and during open-custody
+    // staging so lock -> open -> relock still captures { ref, version, revision } for
+    // retirement without undoing publication or touching a reused ref.
+    const wantEarlierIdentity = Boolean(
+      earlier && !inPlace && !shared.secretKept(earlier.secret, self),
+    );
+    let earlierIdentity =
+      wantEarlierIdentity && earlier
         ? await options.keys.hiddenEntryIdentity?.(earlier.secret)
         : undefined;
     // i18n-exempt: the Secrets entry's name, kept with the entry, as the sign-in's is
     const label = "Google client";
     const keepInput = {
       ...(inPlace && earlier ? { ref: earlier.secret } : {}),
+      ...(wantEarlierIdentity && !earlierIdentity && earlier ? { inspectRef: earlier.secret } : {}),
       label,
       value: secret,
     };
-    const staged: StagedSecretEntry | undefined =
+    const stagedResult =
       !keepCopy && options.keys.keepHiddenEntry
         ? await options.keys.keepHiddenEntry(keepInput)
         : undefined;
+    if (!earlierIdentity && stagedResult?.inspected) earlierIdentity = stagedResult.inspected;
+    const staged: StagedSecretEntry | undefined = stagedResult
+      ? {
+          ref: stagedResult.ref,
+          version: stagedResult.version,
+          revision: stagedResult.revision,
+        }
+      : undefined;
     const ref = keepCopy
       ? await keepCopy(label)
       : staged
@@ -970,6 +982,9 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       await shared.discardStagedSecret(staged ?? { ref });
       options.changed();
       throw new Error(m.integrationsMcpEditChanged());
+    }
+    if (wantEarlierIdentity && !earlierIdentity && earlier && earlier.secret !== ref) {
+      earlierIdentity = await options.keys.hiddenEntryIdentity?.(earlier.secret);
     }
     clients.write({ id, secret: ref });
     shared.bumpClientGeneration();
