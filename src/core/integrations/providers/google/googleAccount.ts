@@ -912,17 +912,27 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
    */
   const keepClient = async (
     { id, secret }: GoogleOwnClient,
-    keepCopy?: (label: string) => Promise<string>,
+    keepCopyOrGuard?:
+      | ((label: string) => Promise<string>)
+      | { freshSecret: true; canPublish: () => boolean },
   ) => {
+    const keepCopy = typeof keepCopyOrGuard === "function" ? keepCopyOrGuard : undefined;
+    const guard = typeof keepCopyOrGuard === "function" ? undefined : keepCopyOrGuard;
     if (!id.trim()) throw new Error("A Google client needs its client id.");
     if (!options.keys.shown()) throw new Error(NO_SECRETS);
     // Advance generation before writing so an in-flight renewal that saw the old entry missing
-    // cannot delete this client once its secret is written.
-    shared.bumpClientGeneration();
+    // cannot delete this client once its secret is written. Guarded recovery saves already
+    // claimed their reserved generation before staging.
+    if (!guard) shared.bumpClientGeneration();
     const earlier = clients.read();
     // The same client's new secret replaces the old in place, unless another account
-    // keeps that entry too; another client gets its own entry.
-    const inPlace = earlier?.id === id && !shared.secretKept(earlier.secret, self);
+    // keeps that entry too, `keepCopy` writes a tied copy, or a guarded recovery save
+    // stages a fresh entry so a superseded write never clobbers a concurrent repair's secret.
+    const inPlace =
+      !keepCopy &&
+      !guard?.freshSecret &&
+      earlier?.id === id &&
+      !shared.secretKept(earlier.secret, self);
     // i18n-exempt: the Secrets entry's name, kept with the entry, as the sign-in's is
     const label = "Google client";
     const ref = keepCopy
@@ -933,10 +943,13 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
           value: secret,
         });
     if (!ref) throw new Error(SECRETS_LOCKED);
+    if (guard && !guard.canPublish()) {
+      await options.keys.forgetHidden(ref);
+      options.changed();
+      throw new Error(m.integrationsMcpEditChanged());
+    }
     clients.write({ id, secret: ref });
     shared.bumpClientGeneration();
-    if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self))
-      await options.keys.forgetHidden(earlier.secret);
     clientUnreadable = false;
     clientRecovery = false;
     shared.clearRecovery(place.id);
@@ -945,6 +958,8 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
     // now, as its next renewal would, so the row offers Sign in again.
     const signedIn = store.read();
     if (signedIn && !renewingClient(signedIn)) setHealth("needs_reauth");
+    if (earlier && earlier.secret !== ref && !shared.secretKept(earlier.secret, self))
+      await options.keys.forgetHidden(earlier.secret);
     options.changed();
   };
 
