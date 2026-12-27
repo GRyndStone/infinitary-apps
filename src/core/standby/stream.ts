@@ -21,7 +21,6 @@ import {
   STANDBY_HELLO_ORDER,
   STANDBY_HOME_ORDER,
   STANDBY_LACKS_ORDER,
-  type StandbyChange,
   type StandbyHeard,
   type StandbyHello,
   type StandbyHome,
@@ -56,6 +55,7 @@ import {
   type BackedUpDb,
   type BatchEntry,
   type BatchSent,
+  type BuiltChange,
   backupDatabaseTo,
   buildDatabaseChange,
   buildPlainFileChange,
@@ -162,6 +162,10 @@ type Follower = {
   copyAt: number | null;
   /** What it holds of each plain file, indexed by parent dir for bounded invalidation on delete. */
   sent: SentIndex;
+  /** True while an already-following copy resyncs via `fullCopy` after `trim()` passed its ack. */
+  resyncing: boolean;
+  /** Last path that raised `SnapshotRefused` in `sendBatch`, probed first on retry to avoid wasted work. */
+  lastRefusedPath: string | null;
   /** How long to wait after the next failure: it doubles each time, and a copy in sync starts it over. */
   retryMs: number;
   /** Set when the computer comes into reach or goes out of it: the one thing that ends a wait after a failure early. */
@@ -363,6 +367,7 @@ export class StandbyStream {
       const follower = this.followers.get(deviceId);
       if (follower) follower.reachChanged = true;
       follower?.wake?.();
+      this.checkSettled();
       if (this.read().dropping.includes(deviceId)) void this.dropThere(deviceId);
     });
     const standbys = this.read();
@@ -559,8 +564,7 @@ export class StandbyStream {
       [...this.followers.values()].some(
         (follower) =>
           !follower.stopped &&
-          follower.ack !== null &&
-          follower.ack < target &&
+          ((follower.ack !== null && follower.ack < target) || follower.resyncing) &&
           follower.phase !== "away" &&
           follower.phase !== "needs-update" &&
           this.host.inReach(follower.deviceId),
@@ -819,6 +823,8 @@ export class StandbyStream {
     for (const db of this.host.pagesDatabases()) this.readLog(db, false);
     for (const follower of this.followers.values()) {
       follower.ack = null;
+      follower.resyncing = false;
+      follower.lastRefusedPath = null;
       follower.phase = "hello";
       follower.wake?.();
     }
@@ -1110,6 +1116,8 @@ export class StandbyStream {
       phase: "hello",
       copyAt,
       sent: new SentIndex(),
+      resyncing: false,
+      lastRefusedPath: null,
       retryMs: ASK_AGAIN_MS,
       reachChanged: false,
       stopped: false,
@@ -1186,11 +1194,13 @@ export class StandbyStream {
   private async run(follower: Follower): Promise<void> {
     while (!follower.stopped && !this.disposed) {
       if (!this.host.inReach(follower.deviceId)) {
+        follower.resyncing = false;
         this.setPhase(follower, "away");
         await this.sleep(follower, null);
         continue;
       }
       if (!this.host.speaksCopy(follower.deviceId)) {
+        follower.resyncing = false;
         this.setPhase(follower, "needs-update");
         await this.sleep(follower, ASK_AGAIN_MS);
         continue;
@@ -1201,13 +1211,16 @@ export class StandbyStream {
       } catch (error) {
         if (follower.stopped || this.disposed) return;
         if (error instanceof SnapshotRefused) {
-          // No apply order was sent, so the follower's ack and sent hashes stay
-          // intact and `settled()` keeps waiting until a retry succeeds.
+          // No apply order was sent, so the follower's ack, resyncing flag, and
+          // sent hashes stay intact and `settled()` keeps waiting until retry succeeds.
+          follower.lastRefusedPath = error.path === "." ? null : error.path;
           // i18n-exempt: internal standby log line.
           this.host.log(`keeping a copy on ${follower.deviceId}: ${String(error)}`);
           this.setPhase(follower, follower.ack === null ? "hello" : "sending");
         } else {
           follower.ack = null;
+          follower.resyncing = false;
+          follower.lastRefusedPath = null;
           this.told.delete(follower.deviceId);
           this.checkSettled();
           // An order whose answer was lost may or may not have been applied:
@@ -1241,6 +1254,7 @@ export class StandbyStream {
       if (hello.stream === this.stream && hello.seq >= oldest && hello.seq <= this.seq) {
         follower.ack = hello.seq;
         follower.ackAt = hello.at;
+        follower.resyncing = false;
       } else {
         follower.copyAt = hello.at ?? follower.copyAt;
         await this.fullCopy(follower);
@@ -1260,12 +1274,14 @@ export class StandbyStream {
         await this.sleep(follower, null);
         if (!this.host.inReach(follower.deviceId)) {
           follower.ack = null;
+          follower.resyncing = false;
           return;
         }
         continue;
       }
       const oldest = (this.entries[0]?.seq ?? this.seq + 1) - 1;
       if (ack < oldest) {
+        follower.resyncing = true;
         follower.ack = null;
         await this.fullCopy(follower);
         continue;
@@ -1278,18 +1294,36 @@ export class StandbyStream {
   }
 
   private async sendBatch(follower: Follower, ack: number): Promise<void> {
-    const { changes, sentNow, last, lastAt } = await resolveBatchPrefix({
+    const batch = await resolveBatchPrefix({
       entries: this.entries,
       ack,
       initialAt: follower.ackAt ?? this.now(),
       pieceBytes: PIECE,
+      preferFirstPath: follower.lastRefusedPath,
       readPages: (entry) => readFileSync(join(this.host.stagingDir, "log", `${entry.seq}`)),
-      sendBlob: (packed) => this.sendBlob(follower, packed),
-      fileChange: (entry, batchSent) => this.fileChange(follower, entry, batchSent),
+      fileChange: (entry, batchSent, onRelease) =>
+        this.fileChange(follower, entry, batchSent, onRelease),
     });
+    try {
+      const sentBlobs = new Set<string>();
+      for (const blob of batch.pendingBlobs) {
+        if (sentBlobs.has(blob.sha256)) continue;
+        sentBlobs.add(blob.sha256);
+        if (blob.kind === "buffer") await this.sendBlob(follower, blob.data);
+        else await this.sendFileBlob(follower, blob.path, blob.sha256, blob.size);
+      }
+    } finally {
+      await batch.releaseAll();
+    }
     const answer = standbyOrders[STANDBY_APPLY_ORDER].response.parse(
       await this.ask(follower, STANDBY_APPLY_ORDER, [
-        { stream: this.stream, from: ack, through: last, at: lastAt, changes },
+        {
+          stream: this.stream,
+          from: ack,
+          through: batch.last,
+          at: batch.lastAt,
+          changes: batch.changes,
+        },
       ]),
     );
     if (!answer.ok) {
@@ -1297,17 +1331,19 @@ export class StandbyStream {
       throw new Error("its copy is not where the home thought; it is asked where it is");
     }
     follower.ack = answer.seq;
-    follower.ackAt = lastAt;
+    follower.ackAt = batch.lastAt;
+    follower.lastRefusedPath = null;
     follower.retryMs = ASK_AGAIN_MS;
-    sentNow.applyTo(follower.sent);
+    batch.sentNow.applyTo(follower.sent);
   }
 
-  /** What a touched file is now, as a change: gone, added to, or whole. */
+  /** What a touched file is now, as a change: gone, added to, or whole, with blob upload deferred. */
   private async fileChange(
     follower: Follower,
     entry: Extract<Entry, { kind: "touch" }>,
     sentNow: BatchSent,
-  ): Promise<StandbyChange | null> {
+    onRelease: (release: () => Promise<void>) => void,
+  ): Promise<BuiltChange> {
     const base = { seq: entry.seq, at: entry.at, path: entry.path };
     const abs = this.abs(entry.path);
     const before = sentNow.known(follower.sent, entry.path);
@@ -1316,13 +1352,13 @@ export class StandbyStream {
       const facts = await lstat(abs);
       if (!facts.isFile()) {
         sentNow.markGone(entry.path);
-        return { kind: "gone", ...base };
+        return { change: { kind: "gone", ...base } };
       }
       size = facts.size;
     } catch (error) {
       if (isMissingFile(error)) {
         sentNow.markGone(entry.path);
-        return { kind: "gone", ...base };
+        return { change: { kind: "gone", ...base } };
       }
       throw new SnapshotRefused(entry.path, error instanceof Error ? error.message : String(error));
     }
@@ -1335,8 +1371,7 @@ export class StandbyStream {
         before,
         sentNow,
         pieceBytes: PIECE,
-        inlineChange: (data, sha256) => this.wholeChange(follower, base, data, sha256),
-        sendFileBlob: (copy, sha256, dbSize) => this.sendFileBlob(follower, copy, sha256, dbSize),
+        onRelease,
       });
       if (dbResult !== "plain") return dbResult;
     }
@@ -1345,10 +1380,12 @@ export class StandbyStream {
       if (grown) {
         sentNow.markSet(entry.path, grown.known);
         return {
-          kind: "append",
-          ...base,
-          offset: before.size,
-          data: grown.added.toString("base64"),
+          change: {
+            kind: "append",
+            ...base,
+            offset: before.size,
+            data: grown.added.toString("base64"),
+          },
         };
       }
     }
@@ -1361,22 +1398,8 @@ export class StandbyStream {
       endings: this.endings,
       stagingDir: this.host.stagingDir,
       pieceBytes: PIECE,
-      inlineChange: (data, sha256) => this.wholeChange(follower, base, data, sha256),
-      sendFileBlob: (copy, sha256, fileSize) => this.sendFileBlob(follower, copy, sha256, fileSize),
+      onRelease,
     });
-  }
-
-  /** A whole file's content as a change: inline when it is small, or sent before as a blob. */
-  private async wholeChange(
-    follower: Follower,
-    base: { seq: number; at: number; path: string },
-    data: Buffer,
-    sha256: string,
-  ): Promise<StandbyChange> {
-    if (data.length <= PIECE / 2)
-      return { kind: "file", ...base, sha256, size: data.length, data: data.toString("base64") };
-    await this.sendBlob(follower, data);
-    return { kind: "file", ...base, sha256, size: data.length };
   }
 
   /** A blob in pieces, by its hash; answers the hash. */
@@ -1581,10 +1604,13 @@ export class StandbyStream {
       going();
       if (stream !== this.stream) {
         follower.ack = null;
+        follower.resyncing = false;
         return;
       }
       follower.ack = seq;
       follower.ackAt = at;
+      follower.resyncing = false;
+      follower.lastRefusedPath = null;
       follower.sent = SentIndex.fromMap(sent);
       follower.copyAt = at;
       this.keepTime(follower.deviceId, at);
