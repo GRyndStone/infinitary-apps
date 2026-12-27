@@ -58,7 +58,14 @@ export type RecordLooks = {
   size(): number;
 };
 
-export type SeenFile = [path: string, facts: { size: number; mtimeMs: number } | null];
+export type SeenFile = [
+  path: string,
+  facts: {
+    size: number;
+    mtimeMs: number;
+    wal?: { size: number; mtimeMs: number } | null;
+  } | null,
+];
 
 /**
  * The thread's code, as plain JavaScript a worker thread evaluates
@@ -74,8 +81,12 @@ function recordLooks(fs, path, places) {
   // Each file as last known, stamped with the look that last found it, so a
   // look compares in place and one map holds the record, never two.
   const known = new Map();
+  // Non-pages database -wal sidecars as last known, keyed by parent path, so
+  // passive in-place WAL appends emit the parent database without listing or
+  // copying sidecar files.
+  const wals = new Map();
   let looks = 0;
-  function walkRecord(each) {
+  function walkRecord(each, onWal) {
     function add(abs, at) {
       let facts;
       try {
@@ -87,7 +98,10 @@ function recordLooks(fs, path, places) {
       if (!facts.isFile()) return;
       if (places.sidecars.some((suffix) => at.endsWith(suffix))) {
         const base = at.slice(0, at.lastIndexOf("-"));
-        if (fs.existsSync(path.join(path.dirname(abs), base.slice(base.lastIndexOf("/") + 1)))) return;
+        if (fs.existsSync(path.join(path.dirname(abs), base.slice(base.lastIndexOf("/") + 1)))) {
+          if (at.endsWith("-wal")) onWal?.(base, facts.size, facts.mtimeMs);
+          return;
+        }
       }
       each(at, facts.size, facts.mtimeMs);
     }
@@ -121,47 +135,102 @@ function recordLooks(fs, path, places) {
   function list(pages) {
     const leave = new Set(pages);
     known.clear();
+    wals.clear();
     looks = 0;
-    walkRecord((at, size, mtimeMs) => {
-      if (!leave.has(at)) known.set(at, { size, mtimeMs, look: 0 });
-    });
+    walkRecord(
+      (at, size, mtimeMs) => {
+        if (!leave.has(at)) known.set(at, { size, mtimeMs, look: 0 });
+      },
+      (base, size, mtimeMs) => {
+        if (!leave.has(base)) wals.set(base, { size, mtimeMs, look: 0 });
+      },
+    );
+    for (const base of wals.keys()) if (!known.has(base)) wals.delete(base);
     return known.size;
   }
   function look(pages) {
     const leave = new Set(pages);
     const now = ++looks;
     const changed = [];
-    walkRecord((at, size, mtimeMs) => {
-      if (leave.has(at)) return;
-      const before = known.get(at);
-      if (!before) {
-        known.set(at, { size, mtimeMs, look: now });
-        changed.push(at);
-        return;
-      }
-      if (before.size !== size || before.mtimeMs !== mtimeMs) {
-        before.size = size;
-        before.mtimeMs = mtimeMs;
-        changed.push(at);
-      }
-      before.look = now;
-    });
+    const emitted = new Set();
+    const walChanged = new Set();
+    const emit = (at) => {
+      if (emitted.has(at)) return;
+      emitted.add(at);
+      changed.push(at);
+    };
+    walkRecord(
+      (at, size, mtimeMs) => {
+        if (leave.has(at)) return;
+        const before = known.get(at);
+        if (!before) {
+          known.set(at, { size, mtimeMs, look: now });
+          emit(at);
+          return;
+        }
+        if (before.size !== size || before.mtimeMs !== mtimeMs) {
+          before.size = size;
+          before.mtimeMs = mtimeMs;
+          emit(at);
+        }
+        before.look = now;
+      },
+      (base, size, mtimeMs) => {
+        if (leave.has(base)) return;
+        const before = wals.get(base);
+        if (!before) {
+          wals.set(base, { size, mtimeMs, look: now });
+          if (size > 0) walChanged.add(base);
+          return;
+        }
+        if (before.size !== size || before.mtimeMs !== mtimeMs) {
+          before.size = size;
+          before.mtimeMs = mtimeMs;
+          walChanged.add(base);
+        }
+        before.look = now;
+      },
+    );
     for (const [at, facts] of known)
       if (facts.look !== now) {
         known.delete(at);
-        changed.push(at);
+        wals.delete(at);
+        emit(at);
       }
+    for (const [base, facts] of wals) {
+      if (!known.has(base)) {
+        wals.delete(base);
+        continue;
+      }
+      if (facts.look !== now) {
+        wals.delete(base);
+        if (facts.size > 0) walChanged.add(base);
+      }
+    }
+    for (const base of walChanged) if (known.has(base)) emit(base);
     return changed;
   }
   function seen(files) {
     for (const [at, facts] of files) {
-      if (facts === null) known.delete(at);
-      else {
+      if (facts === null) {
+        known.delete(at);
+        wals.delete(at);
+      } else {
         const before = known.get(at);
         if (before) {
           before.size = facts.size;
           before.mtimeMs = facts.mtimeMs;
         } else known.set(at, { size: facts.size, mtimeMs: facts.mtimeMs, look: looks });
+        if (facts.wal !== undefined) {
+          if (facts.wal === null) wals.delete(at);
+          else {
+            const beforeWal = wals.get(at);
+            if (beforeWal) {
+              beforeWal.size = facts.wal.size;
+              beforeWal.mtimeMs = facts.wal.mtimeMs;
+            } else wals.set(at, { size: facts.wal.size, mtimeMs: facts.wal.mtimeMs, look: looks });
+          }
+        }
       }
     }
   }

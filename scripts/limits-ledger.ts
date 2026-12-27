@@ -1063,6 +1063,9 @@ export const LIMITS: Record<string, Record<string, LimitEntry>> = {
     OTHER_DB_MAX_WAIT_MS: physical(
       "a continuously churning non-pages SQLite database flushes at least once per minute so standby followers stay current without backing up on every WAL touch",
     ),
+    MAX_EXTERNAL_WAL_WATCHERS: physical(
+      "bounds concurrent inode watchers on non-pages SQLite -wal sidecars so passive WAL appends feed debounce promptly without exhausting file descriptors; evicted databases remain covered by LookThread periodic -wal scans",
+    ),
     BATCH_STAGING_MAX_BYTES: physical(
       "bounds concurrent local standby staging bytes per incremental batch so multiple large non-pages databases flush in safe prefixes instead of exhausting home scratch",
     ),

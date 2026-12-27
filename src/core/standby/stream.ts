@@ -60,6 +60,7 @@ import {
   buildDatabaseChange,
   buildPlainFileChange,
   DatabaseDebounce,
+  ExternalWalWatchers,
   FULL_PART_BYTES,
   fullParts,
   isConfirmedAbsent,
@@ -68,6 +69,7 @@ import {
   looksLikeDatabase,
   OTHER_DB_DEBOUNCE_MS,
   OTHER_DB_MAX_WAIT_MS,
+  regularFileFacts,
   resolveBatchPrefix,
   SentIndex,
   SharedDatabaseBackups,
@@ -137,6 +139,8 @@ export type StandbyStreamHost = {
   backupDatabase?: (abs: string, dest: string) => Promise<BackedUpDb>;
   /** Local staging byte budget per incremental batch; defaults to `BATCH_STAGING_MAX_BYTES`. */
   maxStagingBytes?: number;
+  /** Maximum concurrent direct `-wal` watchers for non-pages SQLite databases; 0 disables them (leaving `LookThread` fallback). */
+  maxExternalWalWatchers?: number;
 };
 
 /**
@@ -248,6 +252,8 @@ export class StandbyStream {
    * the data folder's top would wait for the look over.
    */
   private readonly logWatchers = new Map<string, FSWatcher>();
+  /** Bounded direct `-wal` watchers for non-pages SQLite databases so passive WAL appends trigger debounce promptly. */
+  private readonly externalWals: ExternalWalWatchers;
   /** Debounces watch touches on non-pages databases (e.g. Antigravity conversation DBs) so WAL churn coalesces. */
   private readonly dbDebounce: DatabaseDebounce;
   /** Shares one streaming backup per flush entry across concurrent followers. */
@@ -301,6 +307,12 @@ export class StandbyStream {
         for (const path of paths) this.dirty.add(path);
         this.schedule();
       },
+    });
+    this.externalWals = new ExternalWalWatchers((path) => this.enqueueExternalDb(path), {
+      watchFile: (file, listener) => watch(file, { persistent: false }, listener),
+      ...(host.maxExternalWalWatchers !== undefined
+        ? { maxWatchers: host.maxExternalWalWatchers }
+        : {}),
     });
     this.dbBackups = new SharedDatabaseBackups(
       () => join(this.host.stagingDir, "db"),
@@ -733,6 +745,7 @@ export class StandbyStream {
     this.watchThread = null;
     this.apartPlaces = [];
     for (const path of [...this.logWatchers.keys()]) this.unwatchLog(path);
+    this.externalWals.clear();
     if (this.rescanTimer) clearTimeout(this.rescanTimer);
     this.rescanTimer = null;
     this.looks?.close();
@@ -968,6 +981,17 @@ export class StandbyStream {
     this.logWatchers.delete(path);
   }
 
+  private enqueueExternalDb(path: string, dbAbs?: string): void {
+    if (!this.active || this.disposed) return;
+    if (dbAbs) this.externalWals.ensure(path, dbAbs);
+    if ((this.host.dbDebounceMs ?? OTHER_DB_DEBOUNCE_MS) > 0) {
+      this.dbDebounce.touch(path);
+      return;
+    }
+    this.dirty.add(path);
+    this.schedule();
+  }
+
   /** A path the watch named: the next change once this turn ends, or debounced for non-pages databases. */
   private touched(abs: string): void {
     let path = this.recordPathOf(abs);
@@ -975,12 +999,9 @@ export class StandbyStream {
     const sidecar = DATABASE_SIDECARS.find((suffix) => path?.endsWith(suffix));
     if (sidecar) path = path.slice(0, -sidecar.length);
     if (sidecar === "-shm") return;
-    if (
-      (this.host.dbDebounceMs ?? OTHER_DB_DEBOUNCE_MS) > 0 &&
-      !this.pagesPaths().includes(path) &&
-      (sidecar !== undefined || looksLikeDatabase(this.abs(path)))
-    ) {
-      this.dbDebounce.touch(path);
+    const dbAbs = this.abs(path);
+    if (!this.pagesPaths().includes(path) && (sidecar !== undefined || looksLikeDatabase(dbAbs))) {
+      this.enqueueExternalDb(path, dbAbs);
       return;
     }
     this.dirty.add(path);
@@ -1030,8 +1051,23 @@ export class StandbyStream {
       const abs = this.abs(path);
       try {
         const facts = statSync(abs);
-        seen.push([path, facts.isFile() ? { size: facts.size, mtimeMs: facts.mtimeMs } : null]);
+        if (facts.isFile()) {
+          const isDb = looksLikeDatabase(abs);
+          if (isDb) this.externalWals.ensure(path, abs);
+          seen.push([
+            path,
+            {
+              size: facts.size,
+              mtimeMs: facts.mtimeMs,
+              ...(isDb ? { wal: regularFileFacts(`${abs}-wal`) } : {}),
+            },
+          ]);
+        } else {
+          this.externalWals.unwatchSubtree(path);
+          seen.push([path, null]);
+        }
       } catch {
+        this.externalWals.unwatchSubtree(path);
         seen.push([path, null]);
       }
     }
@@ -1116,7 +1152,12 @@ export class StandbyStream {
 
   /** Files a look found appeared, changed or gone: each is the next change. */
   private changed(paths: readonly string[]): void {
-    for (const path of paths) this.dirty.add(path);
+    const pages = new Set(this.pagesPaths());
+    for (const path of paths) {
+      const dbAbs = this.abs(path);
+      if (!pages.has(path) && looksLikeDatabase(dbAbs)) this.enqueueExternalDb(path, dbAbs);
+      else this.dirty.add(path);
+    }
     if (this.dirty.size) this.schedule();
   }
 
@@ -1574,6 +1615,7 @@ export class StandbyStream {
           if (backup.kind === "gone") continue;
           if (backup.kind === "refused") throw new SnapshotRefused(entry.path, backup.error);
           if (backup.kind === "ok") {
+            this.externalWals.ensure(entry.path, entry.abs);
             files.push({
               path: entry.path,
               abs,
