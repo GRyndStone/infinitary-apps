@@ -37,6 +37,7 @@ import { focusWithRing } from "../design/focus";
 import { useFirstMateName } from "../devices/useFirstMatePlace";
 import { googleUpdateThereWords, isView } from "../devices/viewWords";
 import { AccountRemoval, projectsUsing } from "./AccountRemoval";
+import { messageOf } from "./automationParts";
 import { CommitsAs } from "./CommitsAs";
 import { ComputerGroup } from "./ComputerGroup";
 import { landOnForge } from "./forgeLanding";
@@ -116,9 +117,16 @@ const NO_FORGES: ForgesView = { signIns: [], hosts: [], flow: null, ended: null 
 const NO_PLACES: IntegrationPlacesView = { places: [], tasks: [] };
 const NO_PRESSES: ReadonlyMap<string, IntegrationRule> = new Map();
 
+const googleClientIn = (snapshot: IntegrationsView, at: GoogleAt) =>
+  at.place === null
+    ? snapshot.addable.find((entry) => entry.kind === "google")?.client
+    : snapshot.integrations.find((row) => row.id === at.place)?.client;
+
 export function IntegrationsTab() {
   const thisMac = useShellStore((s) => s.thisMac);
   const [view, setView] = useState<IntegrationsView>(EMPTY);
+  const latestView = useRef<IntegrationsView>(EMPTY);
+  latestView.current = view;
   const [forges, setForges] = useState<ForgesView>(NO_FORGES);
   const [loaded, setLoaded] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -163,7 +171,26 @@ export function IntegrationsTab() {
   const [mcpWait, setMcpWait] = useState<McpFormWait | string | null>(null);
   const mcpWaitNow = useRef(mcpWait);
   mcpWaitNow.current = mcpWait;
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    message: string;
+    googleAt: GoogleAt | null;
+    googleRowCount: number | null;
+    googleRecovery: string | null;
+  } | null>(null);
+  const error = errorState?.message ?? null;
+  const setError = useCallback(
+    (
+      message: string | null,
+      failedAt: GoogleAt | null = null,
+      googleRowCount: number | null = null,
+      googleRecovery: string | null = null,
+    ) => {
+      setErrorState(
+        message === null ? null : { message, googleAt: failedAt, googleRowCount, googleRecovery },
+      );
+    },
+    [],
+  );
   /** The kind whose sign-in waits for the person's browser. */
   const [browser, setBrowser] = useState<IntegrationKind | null>(null);
   const browserRun = useRef(0);
@@ -172,6 +199,11 @@ export function IntegrationsTab() {
   const noticeFrom = useRef<HTMLElement | null>(null);
   /** Google's own-client setup is open (docs/integrations.md, "Google"). */
   const [setup, setSetup] = useState(false);
+  /** Home-owned recovery token and slot count captured when a recovery setup form opened. */
+  const [setupRecovery, setSetupRecovery] = useState<{ token: string; rowCount: number } | null>(
+    null,
+  );
+  const setupKeeping = useRef(false);
   const google = useGoogleAim(view);
   const { googleAt, aimedGoogle, aimGoogle, removing, setRemoving, returnRow } = google;
   const { setReturnRow, googleRows, googleAddClient, googleClient, googleRowAt } = google;
@@ -219,12 +251,16 @@ export function IntegrationsTab() {
     void Promise.all([window.infinitary.integrations.list(), window.infinitary.forges.list()]).then(
       ([next, nextForges]) => {
         if (!live) return;
+        latestView.current = next;
         setView(next);
         setForges(nextForges);
         setLoaded(true);
       },
     );
-    const offIntegrations = window.infinitary.integrations.onChange(setView);
+    const offIntegrations = window.infinitary.integrations.onChange((next) => {
+      latestView.current = next;
+      setView(next);
+    });
     const offForges = window.infinitary.forges.onChange(setForges);
     return () => {
       live = false;
@@ -272,28 +308,37 @@ export function IntegrationsTab() {
   }, [rowIds]);
 
   // A row's own account signs in again under its own key; Add GitHub signs in another.
-  const signIn = useCallback((target: string = INTEGRATIONS_SIGN_IN_HOST) => {
-    setError(null);
-    setStarting(true);
-    void window.infinitary.forges
-      .signIn(target)
-      .catch(() => undefined)
-      .finally(() => setStarting(false));
-  }, []);
+  const signIn = useCallback(
+    (target: string = INTEGRATIONS_SIGN_IN_HOST) => {
+      setError(null);
+      setStarting(true);
+      void window.infinitary.forges
+        .signIn(target)
+        .catch(() => undefined)
+        .finally(() => setStarting(false));
+    },
+    [setError],
+  );
 
   // A sign-in in the browser: a second one ends the first, whose answer is
   // then nobody's, and so does Cancel.
   const signInInBrowser = useCallback(
     (kind: IntegrationKind, consent?: IntegrationSignInConsent) => {
       const run = ++browserRun.current;
+      const googleTargetAt = kind === "google" ? aimedGoogle() : null;
+      const startGoogleRows =
+        kind === "google"
+          ? latestView.current.integrations.filter((row) => row.kind === "google").length
+          : null;
       setError(null);
       setBrowser(kind);
-      const target = kind === "google" ? aimedGoogle().target : undefined;
+      const target = googleTargetAt?.target;
       window.infinitary.integrations
         .signIn(kind, consent, target)
         .then(({ id, view: next }) => {
           if (browserRun.current !== run) return;
           setBrowser(null);
+          latestView.current = next;
           setView(next);
           setEditing(null);
           setOpen(id);
@@ -302,10 +347,19 @@ export function IntegrationsTab() {
         .catch((caught: unknown) => {
           if (browserRun.current !== run) return;
           setBrowser(null);
-          setError(caught instanceof Error ? caught.message : String(caught));
+          const recovery =
+            googleTargetAt === null
+              ? null
+              : (googleClientIn(latestView.current, googleTargetAt)?.recovery ?? null);
+          setError(
+            caught instanceof Error ? caught.message : String(caught),
+            googleTargetAt,
+            startGoogleRows,
+            recovery,
+          );
         });
     },
-    [aimedGoogle],
+    [aimedGoogle, setError],
   );
   // A kind with a notice shows it first (INF-949): its page opens only on
   // the notice's accept, and Cancel, or leaving the tab, asks nothing.
@@ -323,7 +377,7 @@ export function IntegrationsTab() {
           document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setNotice(kind);
     },
-    [signInInBrowser],
+    [signInInBrowser, setError],
   );
   const acceptNotice = (kind: IntegrationKind) => {
     setNotice(null);
@@ -346,34 +400,82 @@ export function IntegrationsTab() {
         : document.querySelector<HTMLElement>(`[data-forge-chip="${notice}"]`);
     back?.focus();
   };
-  const openSetup = useCallback(() => {
-    setError(null);
-    setNotice(null);
-    noticeFrom.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setSetup(true);
-  }, []);
+  const openSetup = useCallback(
+    (recovery: string | null = null) => {
+      setError(null);
+      setNotice(null);
+      noticeFrom.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const rowCount = latestView.current.integrations.filter(
+        (row) => row.kind === "google",
+      ).length;
+      setSetupRecovery(recovery ? { token: recovery, rowCount } : null);
+      setSetup(true);
+    },
+    [setError],
+  );
   const beginSignIn = useCallback(
     (kind: IntegrationKind, at?: GoogleAt) => {
       if (kind === "google" && at) aimGoogle(at);
       const place = aimedGoogle().place;
+      const row =
+        place === null ? undefined : view.integrations.find((entry) => entry.id === place);
       const client =
         place === null
           ? view.addable.find((entry) => entry.kind === "google")?.client
-          : view.integrations.find((row) => row.id === place)?.client;
-      if (kind === "google" && needsSetup(client)) openSetup();
+          : row?.client;
+      if (
+        kind === "google" &&
+        (needsSetup(client) || row?.unavailableCause === "client-unreadable")
+      )
+        openSetup(client?.recovery ?? null);
       else startBrowserSignIn(kind);
     },
     [view, aimedGoogle, aimGoogle, openSetup, startBrowserSignIn],
   );
   const cancelSetup = () => {
     setSetup(false);
-    noticeFrom.current?.focus();
+    setSetupRecovery(null);
+    const place = aimedGoogle().place;
+    const fallback = place
+      ? (document.querySelector<HTMLElement>(
+          `[data-integration-row="${CSS.escape(place)}"] .fm-forges-action button`,
+        ) ??
+        document.querySelector<HTMLElement>(`[data-integration-toggle="${CSS.escape(place)}"]`))
+      : document.querySelector<HTMLElement>('[data-forge-chip="google"]');
+    (noticeFrom.current?.isConnected ? noticeFrom.current : fallback)?.focus();
   };
   const setupKept = (next: IntegrationsView) => {
+    latestView.current = next;
     setView(next);
     setSetup(false);
+    setSetupRecovery(null);
     startBrowserSignIn("google", true);
+  };
+  // Close a stale recovery setup form when another window repairs or connects the slot.
+  useEffect(() => {
+    if (!setup || setupRecovery === null || setupKeeping.current) return;
+    const slotChanged = googleAt.place === null && googleRows.length !== setupRecovery.rowCount;
+    if (slotChanged || googleClient?.recovery !== setupRecovery.token) {
+      setSetup(false);
+      setSetupRecovery(null);
+    }
+  }, [setup, setupRecovery, googleAt.place, googleRows.length, googleClient?.recovery]);
+  const recoveryError = (latest: IntegrationsView | null, message: string): boolean => {
+    if (setupRecovery === null || !latest) return false;
+    latestView.current = latest;
+    const latestRows = latest.integrations.filter((row) => row.kind === "google").length;
+    const slotChanged = googleAt.place === null && latestRows !== setupRecovery.rowCount;
+    const latestClient = googleClientIn(latest, googleAt);
+    if (!slotChanged && latestClient?.recovery === setupRecovery.token) {
+      setView(latest);
+      return false;
+    }
+    setView(latest);
+    setSetup(false);
+    setSetupRecovery(null);
+    setError(message);
+    return true;
   };
   // The page again, for the sign-in waiting now: a kind with a notice waits
   // only once its notice was accepted, so the accept still stands.
@@ -384,25 +486,30 @@ export function IntegrationsTab() {
     setBrowser(null);
     void window.infinitary.integrations.cancelSignIn().then(setView);
   };
-  const openMcpForm = useCallback((preset: { server: IntegrationMcpAdd; go: boolean } | null) => {
-    setError(null);
-    // The form it replaces may still wait on its own sign-in, whose page
-    // names another server: the new form offers Connect rather than the old
-    // server's wait (INF-8837), and that attempt alone ends, never one
-    // another window or a retry started since. An older home names no
-    // attempt, so its sign-in goes on until the person ends it. A blank form
-    // names no server yet, so the wait goes on until the person picks one.
-    if (typeof mcpWaitNow.current === "object") setMcpWait(null);
-    const attempt = preset ? takeMcpFormAttempt() : undefined;
-    if (attempt)
-      void window.infinitary.integrations.cancelSignIn({ attempt }).then(setView, () => undefined);
-    mcpForm.current++;
-    setMcpPreset(preset);
-    setSlackSetup(null);
-    setXSetup(null);
-    setDiscordSetup(null);
-    setAdding(true);
-  }, []);
+  const openMcpForm = useCallback(
+    (preset: { server: IntegrationMcpAdd; go: boolean } | null) => {
+      setError(null);
+      // The form it replaces may still wait on its own sign-in, whose page
+      // names another server: the new form offers Connect rather than the old
+      // server's wait (INF-8837), and that attempt alone ends, never one
+      // another window or a retry started since. An older home names no
+      // attempt, so its sign-in goes on until the person ends it. A blank form
+      // names no server yet, so the wait goes on until the person picks one.
+      if (typeof mcpWaitNow.current === "object") setMcpWait(null);
+      const attempt = preset ? takeMcpFormAttempt() : undefined;
+      if (attempt)
+        void window.infinitary.integrations
+          .cancelSignIn({ attempt })
+          .then(setView, () => undefined);
+      mcpForm.current++;
+      setMcpPreset(preset);
+      setSlackSetup(null);
+      setXSetup(null);
+      setDiscordSetup(null);
+      setAdding(true);
+    },
+    [setError],
+  );
   // Slack's setup opens in the form's place, with the form's own wait.
   const openSlackSetup = useCallback(
     (asked: { name?: string }) => {
@@ -582,9 +689,7 @@ export function IntegrationsTab() {
     setError(null);
     run()
       .then(setView)
-      .catch((caught: unknown) =>
-        setError(caught instanceof Error ? caught.message : String(caught)),
-      );
+      .catch((caught: unknown) => setError(messageOf(caught)));
   };
   const configure = (id: string, patch: IntegrationSettingsPatch) =>
     change(() => window.infinitary.integrations.configure(id, patch));
@@ -708,6 +813,11 @@ export function IntegrationsTab() {
     <GoogleClientSetup
       refused={googleClient?.refused !== undefined}
       {...(googleAt.target ? { target: googleAt.target } : {})}
+      {...(setupRecovery ? { recovery: setupRecovery.token } : {})}
+      onKeepingChange={(active) => {
+        setupKeeping.current = active;
+      }}
+      onRecoveryError={recoveryError}
       onKept={setupKept}
       onCancel={cancelSetup}
     />
@@ -761,7 +871,7 @@ export function IntegrationsTab() {
                 ? () => beginSignIn(integration.kind, googleRowAt(integration.id))
                 : () => {
                     aimGoogle(googleRowAt(integration.id));
-                    openSetup();
+                    openSetup(integration.client?.recovery ?? null);
                   }
           }
           way={forge?.way}
@@ -806,6 +916,14 @@ export function IntegrationsTab() {
                           integration.kind,
                           integration.kind === "google" ? googleRowAt(integration.id) : undefined,
                         )
+          }
+          onSetUpAgain={
+            integration.kind === "google"
+              ? () => {
+                  aimGoogle(googleRowAt(integration.id));
+                  openSetup(integration.client?.recovery ?? null);
+                }
+              : undefined
           }
           onCheck={() => change(() => window.infinitary.integrations.check(integration.id))}
           onPause={(paused) => configure(integration.id, { paused })}
@@ -1055,6 +1173,37 @@ export function IntegrationsTab() {
     (notice !== null && inFoot(notice)) ||
     (browser !== null && inFoot(browser));
 
+  const failedGoogleAt = errorState?.googleAt ?? null;
+  const failedGoogleSlotChanged =
+    failedGoogleAt !== null &&
+    failedGoogleAt.place === null &&
+    errorState !== null &&
+    errorState.googleRowCount !== null &&
+    googleRows.length !== errorState.googleRowCount;
+  const failedGoogleClient =
+    failedGoogleAt === null || failedGoogleSlotChanged
+      ? undefined
+      : googleClientIn(view, failedGoogleAt);
+  useEffect(() => {
+    if (!errorState || !failedGoogleAt) return;
+    if (failedGoogleSlotChanged) {
+      setErrorState(null);
+      return;
+    }
+    const currentRecovery = failedGoogleClient?.recovery ?? null;
+    if (errorState.googleRecovery === null && currentRecovery !== null) {
+      setErrorState((current) =>
+        current ? { ...current, googleRecovery: currentRecovery } : null,
+      );
+      return;
+    }
+    if (errorState.googleRecovery !== null && currentRecovery !== errorState.googleRecovery) {
+      setErrorState(null);
+    }
+  }, [errorState, failedGoogleAt, failedGoogleSlotChanged, failedGoogleClient?.recovery]);
+  const showFailedGoogleSetup =
+    error !== null && failedGoogleAt !== null && !setup && needsSetup(failedGoogleClient);
+
   return (
     <section
       data-integrations=""
@@ -1070,7 +1219,29 @@ export function IntegrationsTab() {
           </div>
         )}
       </div>
-      <SettingError error={error} />
+      {showFailedGoogleSetup && failedGoogleAt ? (
+        <div
+          className="fm-connect-aside fm-forges-aside"
+          data-integration-failed-setup="google"
+          style={{ marginTop: 0 }}
+        >
+          <SettingError error={error} />
+          <div className="fm-forges-aside-actions">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                aimGoogle(failedGoogleAt);
+                openSetup(failedGoogleClient?.recovery ?? null);
+              }}
+            >
+              {m.integrationsGoogleSetUpAgain()}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <SettingError error={error} />
+      )}
       {/* Each computer's own sign-ins where projects live, the first mate's computer first (docs/forge.md, "A computer's own sign-in"). */}
       <section
         className="fm-forges-box"
@@ -1179,7 +1350,7 @@ export function IntegrationsTab() {
                         disabled={browser === kind.kind}
                         onClick={() => {
                           aimGoogle(googleAdd());
-                          openSetup();
+                          openSetup(googleAddClient?.recovery ?? null);
                         }}
                       >
                         {plusIcon}

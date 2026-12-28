@@ -33,6 +33,7 @@ import {
   GOOGLE_ACCOUNTS_UNREAD,
   HOME_ADDED_ADDRESSES,
   INTEGRATION_RUNS_AT,
+  INTEGRATION_UNAVAILABLE_CAUSE,
   INTEGRATION_USE_ON,
   INTEGRATION_USE_ON_FIELDS,
   LOAD_SCHEDULER,
@@ -197,6 +198,8 @@ export function unreadLook(hello: ViewHello): string[] {
     ...(listsChange(hello.changes, MCP_OWN_APP_TOKEN_HOST) ? [] : ["signInTokenHost"]),
     // X's credits line, which an older view's strict integrations view cannot read.
     ...(listsChange(hello.changes, X_INTEGRATION) ? [] : ["outOfCredits"]),
+    // Typed per-connection unavailable cause, which an older view's strict integrations view cannot read.
+    ...(listsChange(hello.changes, INTEGRATION_UNAVAILABLE_CAUSE) ? [] : ["unavailableCause"]),
     // Discord's rows and chip, a kind an older view's strict integrations view cannot read.
     ...(listsChange(hello.changes, DISCORD_INTEGRATION) ? [] : [DISCORD_UNREAD]),
     // An Android phone's system word, which an older view's strict device list cannot read.

@@ -83,6 +83,12 @@
   color: var(--warn);
 }
 
+.fm-forges-state[data-integration-problem][data-tone="warn"] {
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  color: var(--fg-1);
+}
+
 .fm-forges-action,
 .fm-forges-menu {
   display: inline-flex;

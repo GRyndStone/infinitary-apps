@@ -143,6 +143,8 @@ const FIRST_GOOGLE = "google";
 export const MCP_OWN_APP_TOKEN_HOST = contractChange("mcp-own-app-token-host");
 /** X's row: its credits line and a second row's kept app (`x-integration.md`). */
 export const X_INTEGRATION = contractChange("x-integration");
+/** Typed per-connection cause when an integration row is unavailable (`integration-unavailable-cause.md`). */
+export const INTEGRATION_UNAVAILABLE_CAUSE = contractChange("integration-unavailable-cause");
 /** Discord's kind, its rows and its setup's request (`discord-integration.md`). */
 export const DISCORD_INTEGRATION = contractChange("discord-integration");
 /** What `unreadLook` names for a view without `discord-integration`. */
@@ -549,15 +551,31 @@ export function lookFor(channel: string, value: unknown, unread: readonly string
         "runsRevision",
         "runsAt",
         "outOfCredits",
+        "unavailableCause",
         ...INTEGRATION_USE_ON_FIELDS,
       ].filter((field) => unread.includes(field));
+      const stripClientRecovery = <T extends { client?: object }>(entry: T): T =>
+        entry.client && ("unreadable" in entry.client || "recovery" in entry.client)
+          ? { ...entry, client: without(entry.client, ["unreadable", "recovery"]) as object }
+          : entry;
+      const stripUnavailable = unread.includes("unavailableCause");
       const rows =
         rowFields.length > 0
           ? {
               ...(unread.includes("runsRevision")
                 ? (without(listed, ["refreshPending"]) as object)
                 : listed),
-              integrations: listed.integrations.map((row) => without(row, rowFields)),
+              integrations: listed.integrations.map((row) => {
+                const stripped = without(row, rowFields) as { client?: object };
+                return stripUnavailable ? stripClientRecovery(stripped) : stripped;
+              }),
+              ...(stripUnavailable && listed.addable
+                ? {
+                    addable: listed.addable.map((entry) =>
+                      stripClientRecovery(entry as { client?: object }),
+                    ),
+                  }
+                : {}),
             }
           : listed;
       const signInFields = [
@@ -687,6 +705,7 @@ function integrationRowsRead(channel: string, unread: readonly string[]): boolea
       unread.includes("runsRevision") ||
       unread.includes("runsAt") ||
       unread.includes("outOfCredits") ||
+      unread.includes("unavailableCause") ||
       INTEGRATION_USE_ON_FIELDS.some((field) => unread.includes(field)) ||
       unread.includes("signInAttempt") ||
       unread.includes("signInTokenHost"))

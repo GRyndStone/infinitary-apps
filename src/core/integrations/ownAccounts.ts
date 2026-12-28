@@ -1,6 +1,7 @@
 import * as m from "@shared/i18n/messages.generated";
 import {
   INTEGRATION_KIND_NAMES,
+  type IntegrationClientTarget,
   type IntegrationKind,
   type IntegrationSignInTarget,
   type IntegrationsView,
@@ -46,7 +47,7 @@ export async function keepClientFile(
   bindings: readonly IntegrationBinding[],
   kind: IntegrationKind,
   file: string,
-  target?: IntegrationSignInTarget,
+  target?: IntegrationClientTarget,
 ): Promise<void> {
   const binding = bindings.find((entry) => entry.kind === kind);
   if (!binding?.keepClientFile)

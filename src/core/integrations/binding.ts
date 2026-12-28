@@ -1,6 +1,7 @@
 import type { ForgeSignInState } from "@shared/forges";
 import type {
   IntegrationAppChoice,
+  IntegrationClientTarget,
   IntegrationClientView,
   IntegrationDiscordView,
   IntegrationDoorView,
@@ -230,6 +231,8 @@ export type IntegrationConnection = {
    */
   service?: { key: string; name?: string };
   health: ForgeSignInState;
+  /** Why an unavailable connection failed, from a closed list (`IntegrationView.unavailableCause`). */
+  unavailableCause?: IntegrationView["unavailableCause"];
   /** Its name until the person renames it; the kind's name without one. */
   name?: string;
   /** What it runs, for Settings alone (`IntegrationView.runs`). */
@@ -402,7 +405,7 @@ export type IntegrationOneConnection = {
 };
 
 /** Which account a sign-in or a client file is for, on a kind that takes several (Google's). */
-export type { IntegrationSignInTarget };
+export type { IntegrationClientTarget, IntegrationSignInTarget };
 
 /** One key a program gets: its variable, and what keeps a copy for it, answering the copy's reference. */
 export type IntegrationKeyGiven = {
@@ -559,7 +562,7 @@ export type IntegrationBinding = {
    * dropped or pasted it, for the account `target` names; throws words when
    * it is not such a file.
    */
-  keepClientFile?: (text: string, target?: IntegrationSignInTarget) => Promise<void>;
+  keepClientFile?: (text: string, target?: IntegrationClientTarget) => Promise<void>;
   /** Ask the place who the person is now, and keep its answer as the health. */
   check: (id: string) => Promise<void>;
   /** Discover the replacement before handing its synchronous publish to the service. */

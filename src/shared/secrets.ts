@@ -297,6 +297,8 @@ export const secretsViewSchema = z.strictObject({
   /** The home knows which computers still control it; only the window knows its own signer. */
   setupConfirmation: z.enum(["local", "signed"]).optional(),
   setUpHere: z.boolean().optional(),
+  /** Confirmed-headless home whose open store allows a paired window's first save. */
+  remoteInitHere: z.literal(true).optional(),
   signedRecoveryHere: z.boolean().optional(),
   pairedCopyHere: z.boolean().optional(),
   removalMac: z.string().optional(),

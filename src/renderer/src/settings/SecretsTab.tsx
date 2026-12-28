@@ -62,6 +62,7 @@ import { PolicyLockedLine, useManagedPolicy } from "./policyLock";
 import { alwaysAddRefusal, CrewUseChoice } from "./SecretCrewUse";
 import { SecretQuestion } from "./SecretQuestion";
 import { startSecretsMove } from "./secretsMove";
+import { secretsReadError } from "./secretsReadError";
 import { secretsTabOf } from "./secretsTabOf";
 import { LABEL_GAP, ROW_GAP, SECTION_GAP, SectionLabel, SettingError } from "./settingRows";
 import { WebsiteSignInsSection } from "./WebsiteSignInsSection";
@@ -175,6 +176,7 @@ function SecretsPage() {
   const managementTrigger = useRef<HTMLButtonElement | null>(null);
   const [opened, setOpened] = useState<ReadonlySet<Area>>(new Set());
   const [editing, setEditing] = useState<Entry | "new" | null>(null);
+  const [entryError, setEntryError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const searchId = useId();
   const moveKeys = useCommandKeys("secrets.move");
@@ -228,18 +230,26 @@ function SecretsPage() {
   }, [managing]);
   const live = useRef(true);
   // Every read clears the unavailable line a failed read left, so a page that recovers says so.
-  const refresh = useCallback(async (round = new ReadRound()) => {
-    try {
-      const next = await round.ask("inf:secrets:view", [], () => window.infinitary.secrets.view());
-      if (!live.current) return;
-      setView(next);
-      setReadError(null);
-      // Move from another tool reads the store's, so it starts as soon as this page offers it.
-      useShellStore.setState({ secretsCrewOff: secretsCrewOff(next) });
-    } catch {
-      if (live.current) setReadError(SECRETS_WORDS.unavailable);
-    }
-  }, []);
+  const refresh = useCallback(
+    async (round = new ReadRound()) => {
+      try {
+        const next = await round.ask("inf:secrets:view", [], () =>
+          window.infinitary.secrets.view(),
+        );
+        if (!live.current) return;
+        setView(next);
+        setReadError(null);
+        // Move from another tool reads the store's, so it starts as soon as this page offers it.
+        useShellStore.setState({ secretsCrewOff: secretsCrewOff(next) });
+      } catch (caught) {
+        if (live.current) {
+          setActError(null);
+          setReadError(secretsReadError(caught, { there, kind: "read" }));
+        }
+      }
+    },
+    [there],
+  );
   useEffect(() => {
     live.current = true;
     void refresh();
@@ -280,8 +290,8 @@ function SecretsPage() {
         shell.setView("home");
         shell.focusCard(next.offeredCard);
       }
-    } catch {
-      setActError(SECRETS_WORDS.unavailable);
+    } catch (caught) {
+      setActError(secretsReadError(caught, { there, kind: "action" }));
     } finally {
       setBusy(false);
     }
@@ -319,11 +329,13 @@ function SecretsPage() {
     }
   };
   const beginEntry = (entry: Entry | "new", trigger: HTMLButtonElement) => {
+    setEntryError(null);
     setPairedCopyMessage(null);
     entryTrigger.current = trigger;
     setEditing(entry);
   };
   const finishEntry = () => {
+    setEntryError(null);
     returnEntryFocus.current = true;
     setEditing(null);
   };
@@ -400,8 +412,10 @@ function SecretsPage() {
     .sort((a, b) => a.label.localeCompare(b.label) || a.ref.localeCompare(b.ref));
   // A store with no keyring, or no store, keeps nothing yet: Add waits for its setup.
   const setup = view?.setup;
-  // Setting storage up is the first mate's computer's own, so a window there adds nothing before it.
-  const setUpThere = there !== null && view?.availability === "uninitialized";
+  // Setting storage up is the first mate's computer's own, unless the home
+  // declares `remoteInitHere` (confirmed headless, open store, can allow).
+  const setUpThere =
+    there !== null && view?.availability === "uninitialized" && !view.remoteInitHere;
   const canWrite =
     (view?.availability === "available" ||
       (view?.availability === "uninitialized" && !setUpThere)) &&
@@ -491,12 +505,17 @@ function SecretsPage() {
           <p role="status">{SECRETS_WORDS.disabled}</p>
         </div>
       ) : !view ? (
-        <p role="status">{m.settingsSecretsReading()}</p>
+        readError ? null : (
+          <p role="status">{m.settingsSecretsReading()}</p>
+        )
       ) : (
         <>
-          {message && !view.copyLocked && (canWrite || recoveryNeeded) && (
-            <p role="status">{message}</p>
-          )}
+          {message &&
+            !view.copyLocked &&
+            (canWrite || recoveryNeeded) &&
+            !(editing !== null && entryError !== null && message === entryError) && (
+              <p role="status">{message}</p>
+            )}
           {view.question?.handedOff && view.signedRemovalsHere && (
             <SecretQuestion question={view.question} answering={busy} onAnswer={answer} />
           )}
@@ -663,8 +682,13 @@ function SecretsPage() {
                 entry={editing === "new" ? undefined : editing}
                 alwaysOffered={view.alwaysAllowed !== undefined}
                 alwaysRefusal={alwaysAddRefusal(view, there)}
+                onError={(refused) => {
+                  setPairedCopyMessage(null);
+                  setEntryError(refused);
+                }}
                 onCancel={finishEntry}
                 onSaved={(next) => {
+                  setPairedCopyMessage(null);
                   setView(next);
                   finishEntry();
                 }}
@@ -772,6 +796,13 @@ function SecretsPage() {
         </>
       )}
       <SettingError error={actError ?? readError} surface="secrets" />
+      {!notEnabled && readError && (
+        <div className="fm-secrets-actions">
+          <Button variant="secondary" onClick={() => void refresh()}>
+            {m.settingsSecretsRefresh()}
+          </Button>
+        </div>
+      )}
       {/* Last, in every storage state: the sign-ins keep their own storage
           (docs/task-browser.md, "Signed-in sites"). */}
       <div hidden={managing && !notEnabled}>
@@ -1322,6 +1353,7 @@ function SecureEntry({
   entry,
   alwaysOffered,
   alwaysRefusal,
+  onError,
   onCancel,
   onSaved,
 }: {
@@ -1330,10 +1362,12 @@ function SecureEntry({
   alwaysOffered: boolean;
   /** Why a new secret cannot start at Always allowed here (docs/secrets.md, "Always allowed"). */
   alwaysRefusal?: string;
+  onError: (message: string) => void;
   onCancel: () => void;
   onSaved: (view: SecretsView) => void;
 }) {
   const prefix = useId();
+  const there = useThere();
   const [label, setLabel] = useState(entry?.label ?? "");
   const [value, setValue] = useState("");
   const [environment, setEnvironment] = useState(entry?.environment ?? "");
@@ -1378,13 +1412,17 @@ function SecureEntry({
         saved?.version === input.expectedVersion + 1 &&
         next.saved?.version === saved.version &&
         (!input.ref || saved.ref === input.ref) &&
-        // Setting Always allowed after the write says how that went instead of Saved.
-        (next.message === SECRETS_WORDS.saved || input.alwaysAllowed)
+        // Replacing a secret with connection copies, or setting Always allowed, reports that outcome instead of SECRETS_WORDS.saved.
+        (next.message === SECRETS_WORDS.saved || input.alwaysAllowed || Boolean(entry))
       )
         onSaved(next);
-      else setError(next.message ?? SECRETS_WORDS.unavailable);
-    } catch {
-      setError(SECRETS_WORDS.unavailable);
+      else {
+        const refused = next.message ?? SECRETS_WORDS.unavailable;
+        setError(refused);
+        onError(refused);
+      }
+    } catch (caught) {
+      setError(secretsReadError(caught, { there, kind: "action" }));
     } finally {
       input.value = "";
       setBusy(false);

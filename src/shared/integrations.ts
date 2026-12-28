@@ -269,6 +269,19 @@ export const integrationClientViewSchema = z
     /** The place refused that client itself (Google's `invalid_client` or `deleted_client`). */
     refused: z.enum(["invalid_client", "deleted_client"]).optional(),
     /**
+     * Live open custody confirmed the kept client's hidden Secrets entry is
+     * unreadable (`integration-unavailable-cause`), so Settings offers setup
+     * replacement without discarding `google-client.json` metadata. Omitted
+     * for views and phones without `integration-unavailable-cause`.
+     */
+    unreadable: z.literal(true).optional(),
+    /**
+     * Opaque home-owned token binding a client-recovery save to this exact
+     * pending or connected slot and credential generation (`integration-unavailable-cause`).
+     * Omitted for views and phones without `integration-unavailable-cause`.
+     */
+    recovery: z.string().min(1).max(64).optional(),
+    /**
      * Sent only by a home from before the app's own Google client was
      * retired, and read by no view. A desktop view reads this schema
      * strictly, so it stays here for such a home until the contract's next
@@ -435,6 +448,22 @@ export const integrationDiscordRequestSchema = z.discriminatedUnion("ask", [
 ]);
 export type IntegrationDiscordRequest = z.infer<typeof integrationDiscordRequestSchema>;
 
+/**
+ * Closed per-connection cause when an integration's health is `unavailable`
+ * (`integration-unavailable-cause`): locked Secrets, unreadable Secrets
+ * custody, confirmed unreadable client or sign-in vault entry on an open
+ * vault, or the remote service being unreachable. Never carries secret
+ * references or raw error text.
+ */
+export const integrationUnavailableCauseSchema = z.enum([
+  "secrets-locked",
+  "secrets-unreadable",
+  "client-unreadable",
+  "sign-in-unreadable",
+  "unreachable",
+]);
+export type IntegrationUnavailableCause = z.infer<typeof integrationUnavailableCauseSchema>;
+
 export const integrationViewSchema = z
   .object({
     id: integrationIdSchema,
@@ -449,6 +478,8 @@ export const integrationViewSchema = z
     account: z.string().max(100).nullable(),
     /** The sign-in's health, through the five rules (`docs/quota.md`). */
     health: forgeSignInStateSchema,
+    /** Why an unavailable connection failed (`integration-unavailable-cause`); absent unless `health` is `unavailable`. */
+    unavailableCause: integrationUnavailableCauseSchema.optional(),
     /** Paused: nobody reaches it until it is resumed. */
     paused: z.boolean(),
     /**
@@ -1198,6 +1229,18 @@ export const integrationSignInTargetSchema = z.union([
   z.strictObject({ add: z.literal(true) }),
 ]);
 export type IntegrationSignInTarget = z.infer<typeof integrationSignInTargetSchema>;
+
+/**
+ * Which account a client file is for (`inf:integrations:client`): a signed-in
+ * row, a new account, or an opaque `recovery` token minted by the home to bind
+ * a client-recovery save to the exact pending or connected slot and credential
+ * generation (`integration-unavailable-cause`).
+ */
+export const integrationClientTargetSchema = z.union([
+  integrationSignInTargetSchema,
+  z.strictObject({ recovery: z.string().min(1).max(64) }),
+]);
+export type IntegrationClientTarget = z.infer<typeof integrationClientTargetSchema>;
 
 /** What the notice's accept sends with the sign-in. */
 export const NOTICE_ACCEPTED: IntegrationSignInConsent = { noticeAccepted: true };

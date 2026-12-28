@@ -50,6 +50,18 @@ function showCard(card: string): void {
   shell.focusCard(card);
 }
 
+/**
+ * Whether a Secrets view is ready to draw the approver switch in Settings -> Devices:
+ * open storage, or an uninitialized home with an unlocked keyring where this controlling
+ * computer can initialize storage as it sets up the first approver.
+ */
+export function openForApprovals(next: SecretsView | null): SecretsView | null {
+  if (!next) return null;
+  if (next.availability === "available") return next;
+  if (next.availability === "uninitialized" && !next.setup && next.setUpHere === true) return next;
+  return null;
+}
+
 /** The Secrets view while storage is open, read again whenever Secrets change; null otherwise. */
 function useOpenSecrets(): [SecretsView | null, (action: SecretAction) => void, boolean] {
   const [view, setView] = useState<SecretsView | null>(null);
@@ -58,7 +70,7 @@ function useOpenSecrets(): [SecretsView | null, (action: SecretAction) => void, 
     const offer = await round.ask("inf:secrets:shown", [], () => secrets.shown()).catch(() => null);
     if (!offer?.shown) return setView(null);
     const next = await round.ask("inf:secrets:view", [], () => secrets.view()).catch(() => null);
-    setView(next?.availability === "available" ? next : null);
+    setView(openForApprovals(next));
   }, []);
   useEffect(() => windowReads.follow(read), [read]);
   useEffect(() => {
@@ -71,7 +83,7 @@ function useOpenSecrets(): [SecretsView | null, (action: SecretAction) => void, 
     void window.infinitary.secrets
       .action(action)
       .then(
-        (next) => setView(next.availability === "available" ? next : null),
+        (next) => setView(openForApprovals(next)),
         () => undefined,
       )
       .finally(() => setBusy(false));

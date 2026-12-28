@@ -803,7 +803,46 @@ A failed or replaced sign-in keeps the client; removing the row forgets it with 
 The broker declares the app's own sign-in, so every renewal, and the one that makes a key to revoke with at sign-out, runs without asking: signing in to Google in the app is the consent (INF-4096; the captain: "when the user sign-in to google in infinitary, that sign-in is already the consent").
 Who it is signed in as, what Google granted, when the access runs out, its health and its key's reference are `userData/integrations/google.json`, 0600 (`GoogleSignInStore`).
 An earlier version kept both keys in `userData/integrations/secrets/google/secrets.json`; at start, and again at the next use while Secrets is locked, the lasting key moves into Secrets and the file is removed (`MovedGoogleKeys`): the reference is written first, so an interrupted move repeats onto the same entry.
-The access renews when it has less than one request's time left, and once more when Gmail refuses it; health is `needs_reauth` only when Google refuses the lasting key or the person's own client, or the sign-in was made with a client the person no longer keeps, and `unavailable` when Google cannot be reached or fails, or when Secrets is locked.
+The access renews when it has less than one request's time left,
+and once more when Gmail refuses it;
+health is `needs_reauth` when Google refuses the lasting key or the person's own client,
+when the sign-in was made with a client the person no longer keeps,
+or when Secrets is open and a referenced hidden entry (`google-client` or `google-sign-in`) is confirmed missing (`ENOENT` through `SecretVault.inspectEntries`,
+which checks both metadata MAC and AES-256-GCM sealed decryption across all required entries),
+and `unavailable` when Google cannot be reached or fails,
+when any required vault file is corrupt (invalid JSON, bad MAC or damaged sealed ciphertext),
+or when Secrets is locked or uninitialized.
+When Secrets is open and `google-client`'s hidden entry is missing during renewal or token exchange,
+Google re-verifies live custody,
+every required secret's generation,
+vault entries,
+and client/account state (`confirmAbsence`) before committing any cleanup or recovery transition (so a delayed failure after a custody lock,
+corruption,
+account change,
+or credential restore discards both stale writes and stale recovery instructions),
+clears the orphaned `google-client.json`,
+transitions the sign-in to `needs_reauth` and asks to set up the client again;
+when only `google-sign-in` is missing under the same live check,
+`google-client.json` stays intact and the row transitions to `needs_reauth`.
+When renewal or a probe leaves Google `unavailable`,
+the connection records a closed per-connection `unavailableCause` (`secrets-locked`,
+`secrets-unreadable`,
+`client-unreadable`,
+`sign-in-unreadable`,
+or `unreachable`,
+omitted for views and phones without `integration-unavailable-cause`),
+matches both row status and action error copy to that cause,
+and clears it on recovery or re-auth.
+Confirmed vault-entry corruption on an open vault maps to `client-unreadable` (offering Set up again without deleting `google-client.json`,
+and marking `client.unreadable: true` in memory so an unsigned-in add chip or failed sign-in attempt also exposes Set up again for its intended Google target) or `sign-in-unreadable` (offering Sign in again without deleting `google.json` or `google-client.json`),
+while locked,
+uninitialized,
+or unavailable custody stays `secrets-locked` or `secrets-unreadable` and offers Check now without offering credential replacement.
+Client-recovery states also carry an opaque home-owned `client.recovery` token bound to that exact pending or connected slot and credential generation (`inf:integrations:client` accepts `{ recovery }`),
+so stale saves from another window after the slot or client changes are declined before mutating any credential and Settings refreshes its recovery state.
+`Check now` propagates fatal probe failures (locked Secrets,
+missing hidden credentials or unreachable Google) to Settings after pushing updated row health,
+while still resolving cleanly for in-row MCP refusals (`client.mcp`) and refused clients (`client.refused`).
 When a service answers 429, that service waits before its next request, and the others go on, since Google counts each service's daily requests apart (`waits.ts`): as long as Retry-After says; with none, until the next midnight Pacific time when the body names a daily limit (Gmail's `dailyLimitExceeded`, or a Google Cloud quota error whose limit is per day), since Google resets daily limits then; otherwise one minute, doubling on each refusal in a row up to an hour, until the service answers again.
 A request during the wait fails with the wait's words before it leaves, so a rule's look fails with them and tries again at its next look; the sign-in's health stays as it was.
 Removing the row asks Google to revoke the sign-in, as far as Google can be reached, and forgets it here and in Secrets either way; with no access key in memory, one renewal makes one to revoke with.
@@ -1015,6 +1054,17 @@ Each group's foot holds the chips for the hosts it can still add, "+ GitHub" whi
 Where GitHub CLI is on a computer, one line under that code, and under the GitHub Enterprise key form, offers "Use GitHub CLI" for an organization that blocks apps like Infinitary.
 
 Connections holds every other connection, from every computer: each row shows its health dot, its name, who it is signed in as or where it runs, and how many actions are on.
+A Google row whose health is `unavailable` draws an amber warning dot with high-contrast status copy from its typed per-connection `unavailableCause` (`secrets-locked`,
+`secrets-unreadable`,
+`client-unreadable`,
+`sign-in-unreadable`,
+`unreachable`,
+or neutral unavailable when absent) and an inline action matching the cause (Set up again for `client-unreadable` or a missing client,
+Sign in again for `sign-in-unreadable`,
+or Check now for custody outages and unreachable Google) instead of a green Signed in badge.
+A Google row in `needs_reauth` without a kept client shows Set up again for its status,
+accessible dot label,
+and primary action and omits Sign in again from its row menu until a client is kept.
 An MCP program's row says it runs on the first mate's computer and an address server's names its host, both from the typed `runsAt` the core sends with the row, never from reading its command; the whole command is one press deeper, in a mono line under its actions in the open row and in Edit command.
 A row's chevron opens its actions under their group lines ("Group rules"), each with what it does, its rule and a switch, then what it can tell, and its menu checks it now, pauses or resumes it, sets its Use on ("Use on"), offers Edit command for local MCP servers, or signs out and removes it.
 Its foot's chips connect a kind not yet connected: the "MCP server" chip is always there, and its form takes a name and what the server runs, and Connect opens the new row on the server's tools, or says in the form why it could not; for a server that asks for a sign-in, Connect opens its page first ("MCP servers that sign in"), and the Notion, Linear, Atlassian and Slack picks beside the chip connect with one press.

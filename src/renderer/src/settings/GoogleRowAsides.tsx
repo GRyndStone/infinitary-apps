@@ -17,11 +17,22 @@ export const GOOGLE_ADD: GoogleAt = { place: null };
 export const FIRST_GOOGLE = "google";
 
 /**
- * Google signs in only as the person's own client: with none kept, or one
- * Google refused, its sign-in is the setup, which goes on to the notice.
+ * Google signs in only as the person's own client: with none kept, one Google
+ * refused, or one whose kept Secrets entry open custody confirmed unreadable,
+ * its sign-in is the setup, which goes on to the notice.
  */
 export const needsSetup = (client: IntegrationClientView | undefined) =>
-  client !== undefined && ((!client.kept && !client.runClient) || client.refused !== undefined);
+  client !== undefined &&
+  ((!client.kept && !client.runClient) ||
+    client.refused !== undefined ||
+    client.unreadable === true);
+
+/** Whether an existing Google row needs client setup before signing in again. */
+export const googleRowNeedsSetup = (
+  integration: Pick<IntegrationView, "kind" | "client" | "unavailableCause">,
+) =>
+  integration.kind === "google" &&
+  (needsSetup(integration.client) || integration.unavailableCause === "client-unreadable");
 
 /** The confirm a Google row's remove waits for while another Google row stands. */
 export function GoogleRemoveConfirm({

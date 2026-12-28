@@ -8,6 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forgeSignInStateSchema } from "@shared/forges";
 import { z } from "zod";
@@ -31,6 +32,33 @@ import { z } from "zod";
 
 const GOOGLE_FILE = "google.json";
 const CLIENT_FILE = "google-client.json";
+const STAGED_CLEANUP_FILE = "google-staged-cleanup.json";
+
+/** Identity of one rejected staged or retired Google secret pending cleanup after unlock. */
+export type StagedSecretEntry = {
+  ref: string;
+  version?: number;
+  revision?: string;
+  corruptDigest?: string;
+};
+
+const stagedSecretEntrySchema = z.strictObject({
+  ref: z.string().min(1).max(64),
+  version: z.number().int().positive().optional(),
+  revision: z.string().min(1).max(128).optional(),
+  corruptDigest: z.string().min(1).max(128).optional(),
+});
+
+const stagedCleanupSchema = z.array(stagedSecretEntrySchema);
+
+function sameStagedSecret(a: StagedSecretEntry, b: StagedSecretEntry): boolean {
+  return (
+    a.ref === b.ref &&
+    a.version === b.version &&
+    a.revision === b.revision &&
+    a.corruptDigest === b.corruptDigest
+  );
+}
 
 const recordSchema = z
   .object({
@@ -153,6 +181,120 @@ export class GoogleClientStore {
 
   remove(): void {
     rmSync(join(this.root, CLIENT_FILE), { force: true });
+  }
+}
+
+function mergeStagedSecrets(
+  disk: readonly StagedSecretEntry[],
+  unsaved: readonly StagedSecretEntry[],
+): StagedSecretEntry[] {
+  const merged = [...disk];
+  for (const entry of unsaved) {
+    if (!merged.some((existing) => sameStagedSecret(existing, entry))) merged.push(entry);
+  }
+  return merged;
+}
+
+/**
+ * Known rejected staged Google client secret references that could not be
+ * forgotten while Secrets custody was locked, kept only until custody unlocks
+ * and `forgetHidden(ref)` deletes each tracked entry. Entries whose ledger
+ * write failed are retained in memory until removed or persisted.
+ */
+export class GoogleStagedCleanupStore {
+  private pending: Promise<void> = Promise.resolve();
+  private readonly unsaved: StagedSecretEntry[] = [];
+
+  constructor(readonly root: string) {}
+
+  async read(): Promise<StagedSecretEntry[]> {
+    await this.pending;
+    return mergeStagedSecrets(await this.readNow(), this.unsaved);
+  }
+
+  add(entry: StagedSecretEntry): Promise<void> {
+    const run = this.pending.then(async () => {
+      const current = await this.readNow();
+      const merged = mergeStagedSecrets(current, this.unsaved);
+      if (merged.some((existing) => sameStagedSecret(existing, entry))) {
+        if (this.unsaved.length > 0) {
+          await this.writeNow(merged);
+          this.unsaved.length = 0;
+        }
+        return;
+      }
+      try {
+        await this.writeNow([...merged, entry]);
+        this.unsaved.length = 0;
+      } catch (error) {
+        if (!this.unsaved.some((existing) => sameStagedSecret(existing, entry))) {
+          this.unsaved.push(entry);
+        }
+        throw error;
+      }
+    });
+    this.pending = run.catch(() => undefined);
+    return run;
+  }
+
+  remove(entry: StagedSecretEntry): Promise<void> {
+    const run = this.pending.then(async () => {
+      const unsavedIndex = this.unsaved.findIndex((existing) => sameStagedSecret(existing, entry));
+      if (unsavedIndex !== -1) this.unsaved.splice(unsavedIndex, 1);
+      const current = await this.readNow();
+      const hadOnDisk = current.some((existing) => sameStagedSecret(existing, entry));
+      const next = mergeStagedSecrets(current, this.unsaved).filter(
+        (existing) => !sameStagedSecret(existing, entry),
+      );
+      if (!hadOnDisk && this.unsaved.length === 0) return;
+      if (next.length === 0) {
+        await rm(join(this.root, STAGED_CLEANUP_FILE), { force: true });
+        return;
+      }
+      await this.writeNow(next);
+      this.unsaved.length = 0;
+    });
+    this.pending = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Retries persisting in-memory fallback entries once the ledger path is writable. */
+  persist(): Promise<void> {
+    const run = this.pending.then(async () => {
+      if (this.unsaved.length === 0) return;
+      const merged = mergeStagedSecrets(await this.readNow(), this.unsaved);
+      await this.writeNow(merged);
+      this.unsaved.length = 0;
+    });
+    this.pending = run.catch(() => undefined);
+    return run;
+  }
+
+  private async readNow(): Promise<StagedSecretEntry[]> {
+    let raw: string;
+    try {
+      raw = await readFile(join(this.root, STAGED_CLEANUP_FILE), "utf8");
+    } catch {
+      return [];
+    }
+    try {
+      return stagedCleanupSchema.parse(JSON.parse(raw));
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeNow(entries: readonly StagedSecretEntry[]): Promise<void> {
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    const file = join(this.root, STAGED_CLEANUP_FILE);
+    const temp = `${file}.${process.pid}.tmp`;
+    await writeFile(temp, `${JSON.stringify(entries)}\n`, { mode: 0o600 });
+    try {
+      await rename(temp, file);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 }
 

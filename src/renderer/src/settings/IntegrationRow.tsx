@@ -5,6 +5,7 @@ import {
   INTEGRATION_KIND_NAMES,
   INTEGRATIONS_MCP_WORDS,
   INTEGRATIONS_SIGN_IN_HOST,
+  type IntegrationUnavailableCause,
   type IntegrationView,
 } from "@shared/integrations";
 import { useRef } from "react";
@@ -12,6 +13,7 @@ import { menuItemForUseOn, type UseOnProject, UseOnTag } from "../accounts/UseOn
 import { Badge, Button, RowMenu, StatusDot, type StatusDotTone } from "../design";
 import { forgeRowView } from "./ForgeSection";
 import { type GoogleClientState, googleNextWords } from "./GoogleClientSetup";
+import { googleRowNeedsSetup } from "./GoogleRowAsides";
 
 /** How a row's line says where it is: a code host's sign-in, or where a connection runs. */
 export type IntegrationRowPlace = {
@@ -77,32 +79,77 @@ export function integrationRowTitle(
   return `${name} · ${integration.account}`;
 }
 
+function googleUnavailableWords(name: string, cause?: IntegrationUnavailableCause): string {
+  if (cause === "secrets-locked") return m.integrationsMcpKeyLocked();
+  if (cause === "secrets-unreadable") return m.integrationsMcpKeyUnreadable();
+  if (cause === "client-unreadable") return m.integrationsGoogleSetUpAgain();
+  if (cause === "sign-in-unreadable") return FORGE_SECTION_WORDS.reauth;
+  if (cause === "unreachable") return m.settingsForgeUnreachable({ host: name });
+  return m.settingsUsageNotAvailable();
+}
+
 /** A row's dot and its words: a sign-in's for a kind that signs in, a connection's for an MCP server. */
-function integrationRowView(
+export function integrationRowView(
   integration: IntegrationView,
   way?: "cli",
 ): {
   tone: StatusDotTone;
   label: string;
   reauth: boolean;
+  unavailable: boolean;
   badge: string;
-  problem: string | null;
+  problem: { tone: "danger" | "warn"; text: string } | null;
 } {
   // Held by the administrator's policy: it does not start, whatever its health says.
   if (integration.held || integration.blocked) {
     const held = integration.blocked ? m.integrationsMcpBlocked() : m.integrationsMcpHeld();
-    return { tone: "danger", label: held, reauth: false, badge: held, problem: held };
+    return {
+      tone: "danger",
+      label: held,
+      reauth: false,
+      unavailable: false,
+      badge: held,
+      problem: { tone: "danger", text: held },
+    };
+  }
+  if (integration.kind === "google" && integration.health === "unavailable") {
+    const text = googleUnavailableWords(integration.name, integration.unavailableCause);
+    return {
+      tone: "warn",
+      label: text,
+      reauth: false,
+      unavailable: true,
+      badge: m.settingsIntegrationsSignedIn(),
+      problem: { tone: "warn", text },
+    };
+  }
+  if (
+    integration.kind === "google" &&
+    integration.health === "needs_reauth" &&
+    googleRowNeedsSetup(integration)
+  ) {
+    const setup = m.integrationsGoogleSetUpAgain();
+    return {
+      tone: "danger",
+      label: setup,
+      reauth: true,
+      unavailable: false,
+      badge: m.settingsIntegrationsSignedIn(),
+      problem: { tone: "danger", text: setup },
+    };
   }
   if (integration.kind !== "mcp") {
     const row = forgeRowView({ name: integration.name, state: integration.health });
+    const problemText = row.reauth
+      ? way === "cli"
+        ? FORGE_CLI_WORDS.reauth
+        : FORGE_SECTION_WORDS.reauth
+      : null;
     return {
       ...row,
+      unavailable: false,
       badge: m.settingsIntegrationsSignedIn(),
-      problem: row.reauth
-        ? way === "cli"
-          ? FORGE_CLI_WORDS.reauth
-          : FORGE_SECTION_WORDS.reauth
-        : null,
+      problem: problemText ? { tone: "danger", text: problemText } : null,
     };
   }
   // A server whose sign-in ended, or that asked for its first, signs in from its row.
@@ -114,18 +161,21 @@ function integrationRowView(
       tone: "danger",
       label: signedOut,
       reauth: true,
+      unavailable: false,
       badge: INTEGRATIONS_MCP_WORDS.connected,
-      problem: signedOut,
+      problem: { tone: "danger", text: signedOut },
     };
   }
-  const problem = integration.health === "unavailable" ? m.settingsIntegrationsUnreachable() : null;
+  const problemText =
+    integration.health === "unavailable" ? m.settingsIntegrationsUnreachable() : null;
   return {
     tone:
       integration.health === "ok" ? "ok" : integration.health === "unavailable" ? "danger" : "ring",
-    label: problem ?? INTEGRATIONS_MCP_WORDS.connected,
+    label: problemText ?? INTEGRATIONS_MCP_WORDS.connected,
     reauth: false,
+    unavailable: false,
     badge: INTEGRATIONS_MCP_WORDS.connected,
-    problem,
+    problem: problemText ? { tone: "danger", text: problemText } : null,
   };
 }
 
@@ -139,6 +189,7 @@ export function IntegrationRow({
   busy,
   onToggle,
   onSignIn,
+  onSetUpAgain,
   onCheck,
   onPause,
   onRemove,
@@ -160,6 +211,7 @@ export function IntegrationRow({
   busy: boolean;
   onToggle: () => void;
   onSignIn: () => void;
+  onSetUpAgain?: (() => void) | undefined;
   onCheck: () => void;
   onPause: (paused: boolean) => void;
   onRemove: () => void;
@@ -172,6 +224,7 @@ export function IntegrationRow({
   useOn?: { projects: readonly UseOnProject[]; onOpen: () => void } | undefined;
 }) {
   const row = integrationRowView(integration, way);
+  const needsGoogleSetup = googleRowNeedsSetup(integration) && Boolean(onSetUpAgain);
   const signInWords = integration.firstSignIn
     ? m.settingsIntegrationsSignIn()
     : m.settingsIntegrationsSignInAgain();
@@ -229,8 +282,12 @@ export function IntegrationRow({
             {client.words}
           </span>
         ) : row.problem ? (
-          <span className="fm-forges-state" data-tone="danger">
-            {row.problem}
+          <span
+            className="fm-forges-state"
+            data-tone={row.problem.tone}
+            data-integration-problem=""
+          >
+            {row.problem.text}
           </span>
         ) : integration.paused ? (
           <Badge tone="outline">{m.settingsIntegrationsPaused()}</Badge>
@@ -265,11 +322,36 @@ export function IntegrationRow({
           <Button
             variant="primary"
             size="sm"
-            pending={busy}
+            pending={!needsGoogleSetup && busy}
             pendingLabel={m.settingsIntegrationsStarting()}
-            onClick={onSignIn}
+            onClick={needsGoogleSetup ? onSetUpAgain : onSignIn}
           >
-            {signInWords}
+            {needsGoogleSetup ? m.integrationsGoogleSetUpAgain() : signInWords}
+          </Button>
+        )}
+        {integration.kind === "google" && !client && !row.reauth && row.unavailable && (
+          <Button
+            variant={
+              needsGoogleSetup || integration.unavailableCause === "sign-in-unreadable"
+                ? "primary"
+                : "secondary"
+            }
+            size="sm"
+            pending={integration.unavailableCause === "sign-in-unreadable" && busy}
+            pendingLabel={m.settingsIntegrationsStarting()}
+            onClick={
+              needsGoogleSetup
+                ? onSetUpAgain
+                : integration.unavailableCause === "sign-in-unreadable"
+                  ? onSignIn
+                  : onCheck
+            }
+          >
+            {needsGoogleSetup
+              ? m.integrationsGoogleSetUpAgain()
+              : integration.unavailableCause === "sign-in-unreadable"
+                ? signInWords
+                : m.settingsIntegrationsCheckNow()}
           </Button>
         )}
       </span>
@@ -296,8 +378,18 @@ export function IntegrationRow({
                 ]
               : []),
             { separator: true },
-            ...(integration.kind === "mcp" && integration.signIn
+            ...((integration.kind === "mcp" && integration.signIn) ||
+            (integration.kind === "google" && !googleRowNeedsSetup(integration))
               ? [{ id: "sign-in", label: signInWords, onSelect: onSignIn }]
+              : []),
+            ...(integration.kind === "google" && onSetUpAgain
+              ? [
+                  {
+                    id: "set-up-again",
+                    label: m.integrationsGoogleSetUpAgain(),
+                    onSelect: onSetUpAgain,
+                  },
+                ]
               : []),
             { id: "check", label: m.settingsIntegrationsCheckNow(), onSelect: onCheck },
             ...(onEditCommand

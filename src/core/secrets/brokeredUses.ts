@@ -60,6 +60,8 @@ export class BrokeredUses {
       stopped: () => boolean;
       /** The named secrets' own counts of writes and removals (`secretWrites`). */
       writes: (refs: readonly string[]) => string;
+      /** Opaque generation for a single ref across writes, removals, and custody recoveries. */
+      secretGeneration: (ref: string) => string | undefined;
       /** How many recoveries or start-overs began; one that fails keeps this owner, and still ends the uses before it. */
       recoveries: () => number;
       readEpoch: () => number;
@@ -113,19 +115,6 @@ export class BrokeredUses {
     if (!prepared) return undefined;
     const facts = structuredClone(prepared.facts);
     const refs = [...new Set(Object.values(facts.secrets))].sort();
-    // Read before the records, so a write to one of them from here on ends this use; another secret's write leaves it.
-    const written = this.host.writes(refs);
-    const entries: VaultEntry[] = [];
-    for (const ref of refs) {
-      const entry = await ready.vault.entry(ref);
-      // A registered app service may use hidden credentials; registration alone is not approval.
-      // A hand-over copies only a secret the crew's catalog lists.
-      if (!entry || (adapter.handsOver && !entry.discoverable)) {
-        await prepared.dispose?.();
-        return { gone: true };
-      }
-      entries.push(entry);
-    }
     if (
       facts.broker !== adapter.id ||
       refs.length === 0 ||
@@ -133,6 +122,44 @@ export class BrokeredUses {
     ) {
       await prepared.dispose?.();
       return undefined;
+    }
+    // Read before the records, so a write to one of them from here on ends this use; another secret's write leaves it.
+    const written = this.host.writes(refs);
+    const gensBefore = new Map<string, string | undefined>(
+      refs.map((ref) => [ref, this.host.secretGeneration(ref)]),
+    );
+    const entries: VaultEntry[] = [];
+    let anyMissing = false;
+    for (const ref of refs) {
+      const entry = await ready.vault.entry(ref);
+      // A registered app service may use hidden credentials; registration alone is not approval.
+      if (!entry) {
+        anyMissing = true;
+        continue;
+      }
+      // A hand-over copies only a secret the crew's catalog lists.
+      if (adapter.handsOver && !entry.discoverable) {
+        await prepared.dispose?.();
+        return { gone: true };
+      }
+      entries.push(entry);
+    }
+    if (anyMissing) {
+      // One typed readability/absence decision across every required ref (metadata MAC +
+      // AES-256-GCM sealed payload): any corrupt/unreadable record stays opaque `unavailable`.
+      const inspected = await ready.vault.inspectEntries(refs);
+      await prepared.dispose?.();
+      if (inspected.kind !== "missing") return undefined;
+      // Refuse stale absence if custody locked/changed or any required ref was written/recovered while inspecting.
+      if (!(await this.host.current())) return undefined;
+      const checkedGenerations: Record<string, string> = {};
+      for (const ref of refs) {
+        const before = gensBefore.get(ref);
+        const after = this.host.secretGeneration(ref);
+        if (!before || before !== after) return undefined;
+        checkedGenerations[ref] = before;
+      }
+      return { gone: true, missing: inspected.missing, missingGenerations: checkedGenerations };
     }
     const authority = ready.authority.authority;
     const operation = sha256(canonical({ kind: "broker", facts }));

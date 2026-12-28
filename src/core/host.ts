@@ -732,6 +732,15 @@ type RecoveryWriter = (
  * command started, on its own connection (docs/secrets.md, "Recovery boundary").
  * `undefined` is the person closing a picker.
  */
+/**
+ * Whether a Linux desktop session has a display that can show the secret
+ * store's prompt: `yes` when confirmed present, `no` when systemd answered
+ * with no display, and `unknown` when the probe could not answer (fails
+ * closed for remote initialization while prompts still treat only `yes` as
+ * having a screen).
+ */
+export type ScreenReading = "yes" | "no" | "unknown";
+
 export type HostSecretsRecovery = {
   chooseSave: () => Promise<RecoveryWriter | RecoveryNoPicker | undefined>;
   chooseRestore: () => Promise<
@@ -847,6 +856,12 @@ export type HostCapabilities = {
      * a display. Absent where there always is one.
      */
     screen?: () => Promise<boolean>;
+    /**
+     * Tri-state Linux display reading (`yes`, `no`, `unknown`): only a
+     * confirmed `no` authorizes remote custody initialization on a headless
+     * home; `unknown` keeps headed homes local-only.
+     */
+    screenState?: () => Promise<ScreenReading>;
     /**
      * Why this computer's own desktop is out of the system confirmation's
      * reach, read from logind without a prompt (`SecretsDesktop`): only

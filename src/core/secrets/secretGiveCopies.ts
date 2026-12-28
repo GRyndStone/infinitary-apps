@@ -21,9 +21,11 @@ async function replaceCopies(
   saved: VaultEntry,
   value: Buffer,
   writes: SecretWrites,
+  skipCopy?: (entry: VaultEntry) => boolean | Promise<boolean>,
 ): Promise<string[]> {
   const written: string[] = [];
   for (const copy of copiesOf(await vault.list(), saved.ref)) {
+    if (await skipCopy?.(copy)) continue;
     try {
       await writes.write(copy.ref, () =>
         vault.put(copy.ref, copy.label, value, {
@@ -60,6 +62,57 @@ export async function sourceCurrent(
   return !source || (await vault.entry(source.ref))?.version === source.version;
 }
 
+/** Outcome of syncing a freshly published Give copy to its source secret. */
+export type CopySyncResult = "synced" | "current" | "unavailable";
+
+/**
+ * Advances a freshly published Give copy to its source secret's current version
+ * when `Replace` ran on the source while that copy was unpublished and excluded
+ * from `putWithCopies`. Uses `vault.inspectFile()` so transient OS I/O read
+ * errors on either the copy or source return `"unavailable"` (preserving the
+ * pending sync) instead of dropping it as `"current"`.
+ */
+export async function syncCopyFromSource(
+  vault: SecretVault,
+  copy: { ref: string; version: number; revision: string },
+  sourceRef: string,
+  fromSourceVersion: number,
+  writes: SecretWrites,
+  onWrite: () => Promise<void>,
+): Promise<CopySyncResult> {
+  const inspectedCopy = await vault.inspectFile(copy.ref);
+  if (inspectedCopy.kind === "io-error") return "unavailable";
+  if (inspectedCopy.kind !== "entry") return "current";
+  const currentCopy = inspectedCopy.entry;
+  if (
+    currentCopy.discoverable ||
+    currentCopy.version !== copy.version ||
+    currentCopy.revision !== copy.revision ||
+    currentCopy.source?.ref !== sourceRef ||
+    currentCopy.source.version !== fromSourceVersion
+  )
+    return "current";
+  const inspectedSource = await vault.inspectFile(sourceRef);
+  if (inspectedSource.kind === "io-error") return "unavailable";
+  if (inspectedSource.kind !== "entry") return "current";
+  const currentSource = inspectedSource.entry;
+  if (!currentSource.discoverable || currentSource.version <= fromSourceVersion) return "current";
+  const opened = await vault.open(sourceRef);
+  if (!opened) return "unavailable";
+  try {
+    if (!opened.entry.discoverable || opened.entry.version <= fromSourceVersion) return "current";
+    await writes.write(copy.ref, async () => {
+      await onWrite();
+      await vault.put(copy.ref, currentCopy.label, opened.value, {
+        source: { ref: sourceRef, version: opened.entry.version },
+      });
+    });
+    return "synced";
+  } finally {
+    opened.value.fill(0);
+  }
+}
+
 /** Save a secret and write it into its connection copies; `copied` hears which, when there are any. */
 export async function putWithCopies(
   vault: SecretVault,
@@ -72,12 +125,13 @@ export async function putWithCopies(
   },
   writes: SecretWrites,
   copied?: (refs: readonly string[]) => void,
+  skipCopy?: (entry: VaultEntry) => boolean | Promise<boolean>,
 ): Promise<VaultEntry | undefined> {
   const { ref, label, value, options, previous } = put;
   // A secret kept anew under a forgotten one's reference is another secret.
   if (!previous && !(await detachCopies(vault, ref))) return undefined;
   const saved = await vault.put(ref, label, value, options);
-  const copies = previous ? await replaceCopies(vault, saved, value, writes) : [];
+  const copies = previous ? await replaceCopies(vault, saved, value, writes, skipCopy) : [];
   if (copies.length > 0) copied?.(copies);
   return saved;
 }

@@ -101,6 +101,35 @@ export function validRef(ref: unknown): ref is string {
 }
 
 /**
+ * The state of one vault file when inspected on open custody: intact entry
+ * (both metadata MAC and AES-256-GCM sealed payload verified), absent on disk
+ * (`ENOENT` only), or unreadable/corrupt (`failed read is not absence`).
+ */
+export type VaultEntryState =
+  | { kind: "entry"; entry: VaultEntry }
+  | { kind: "missing" }
+  | { kind: "unreadable" };
+
+/**
+ * One typed readability/absence decision across every required ref:
+ * - `readable`: every ref exists and passes both metadata MAC and AES-256-GCM decryption.
+ * - `missing`: at least one ref is absent (`ENOENT`), and every other ref is intact and decryptable.
+ * - `unreadable`: at least one ref is corrupt, tampered, truncated, or failed non-ENOENT I/O;
+ *   lists every unreadable ref and any absent refs so callers never mistake damage for absence.
+ */
+export type VaultEntriesInspection =
+  | { kind: "readable" }
+  | { kind: "missing"; missing: readonly string[] }
+  | { kind: "unreadable"; unreadable: readonly string[]; missing: readonly string[] };
+
+/** Single-file inspection keeping OS I/O errors distinct from malformed JSON or metadata MAC. */
+export type VaultFileInspection =
+  | { kind: "entry"; entry: VaultEntry }
+  | { kind: "missing" }
+  | { kind: "corrupt"; digest: string }
+  | { kind: "io-error" };
+
+/**
  * Sealed values on disk (docs/secrets.md, "The vault"). Each value is
  * AES-256-GCM under the root's value key, bound to its own metadata, and each
  * record's metadata carries its own check so a relabelled or re-versioned file
@@ -156,6 +185,73 @@ export class SecretVault {
     return stored ? metadata(stored) : undefined;
   }
 
+  /**
+   * Inspects one vault value file without equating generic non-`ENOENT` OS read
+   * errors (`EACCES`, `EIO`) with file corruption: returns `corrupt` with the
+   * raw bytes' SHA-256 digest only when the file was read cleanly and failed
+   * JSON, schema, path, or metadata-MAC authentication.
+   */
+  async inspectFile(ref: string): Promise<VaultFileInspection> {
+    if (!validRef(ref)) return { kind: "io-error" };
+    const path = this.path(ref);
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(path);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? { kind: "missing" }
+        : { kind: "io-error" };
+    }
+    const stored = this.parseStored(bytes.toString("utf8"), path);
+    if (!stored) return { kind: "corrupt", digest: sha256(bytes) };
+    return { kind: "entry", entry: metadata(stored) };
+  }
+
+  /**
+   * Distinguishes a missing vault entry (`ENOENT`) from a corrupt or unreadable
+   * file by verifying both metadata MAC and AES-256-GCM sealed value decryption
+   * (zeroing decrypted bytes immediately), so callers never mistake a damaged
+   * sealed payload for absence.
+   */
+  async entryState(ref: string): Promise<VaultEntryState> {
+    if (!validRef(ref)) return { kind: "unreadable" };
+    const path = this.path(ref);
+    let raw: string;
+    try {
+      raw = await readFile(path, "utf8");
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? { kind: "missing" }
+        : { kind: "unreadable" };
+    }
+    const stored = this.parseStored(raw, path);
+    if (!stored) return { kind: "unreadable" };
+    const value = this.unseal(stored);
+    if (!value) return { kind: "unreadable" };
+    try {
+      return { kind: "entry", entry: metadata(stored) };
+    } finally {
+      value.fill(0);
+    }
+  }
+
+  /**
+   * Evaluates every required ref before a caller may act on missing entries:
+   * if ANY ref is corrupt or unreadable (including a damaged sealed value
+   * beside another ref that is `ENOENT`), returns `{ kind: "unreadable", unreadable, missing }`.
+   */
+  async inspectEntries(refs: readonly string[]): Promise<VaultEntriesInspection> {
+    const missing: string[] = [];
+    const unreadable: string[] = [];
+    for (const ref of refs) {
+      const state = await this.entryState(ref);
+      if (state.kind === "unreadable") unreadable.push(ref);
+      else if (state.kind === "missing") missing.push(ref);
+    }
+    if (unreadable.length > 0) return { kind: "unreadable", unreadable, missing };
+    return missing.length > 0 ? { kind: "missing", missing } : { kind: "readable" };
+  }
+
   /** Add or replace a value: trusted secure entry only, never an agent operation. */
   async put(
     ref: string,
@@ -202,6 +298,11 @@ export class SecretVault {
     if (!validRef(ref)) return undefined;
     const stored = await this.read(this.path(ref));
     if (!stored) return undefined;
+    const value = this.unseal(stored);
+    return value ? { entry: metadata(stored), value } : undefined;
+  }
+
+  private unseal(stored: Stored): Buffer | undefined {
     const raw = Buffer.from(stored.sealed, "base64");
     if (raw.length < 29) return undefined;
     try {
@@ -212,8 +313,7 @@ export class SecretVault {
       );
       decipher.setAAD(Buffer.from(canonical(stored.entry)));
       decipher.setAuthTag(raw.subarray(12, 28));
-      const value = Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]);
-      return { entry: metadata(stored), value };
+      return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]);
     } catch {
       return undefined;
     }
@@ -230,9 +330,19 @@ export class SecretVault {
   }
 
   private async read(path: string): Promise<Stored | undefined> {
+    let raw: string;
+    try {
+      raw = await readFile(path, "utf8");
+    } catch {
+      return undefined;
+    }
+    return this.parseStored(raw, path);
+  }
+
+  private parseStored(raw: string, path: string): Stored | undefined {
     let parsed: Stored;
     try {
-      parsed = JSON.parse(await readFile(path, "utf8")) as Stored;
+      parsed = JSON.parse(raw) as Stored;
     } catch {
       return undefined;
     }

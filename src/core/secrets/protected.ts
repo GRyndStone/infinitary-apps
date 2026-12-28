@@ -19,7 +19,7 @@ import {
 } from "./authority";
 import type { SourceOutput } from "./bringOutput";
 import { BrokeredUses, type BrokerUseDescription } from "./brokeredUses";
-import type { BrokeredUse, SecretBroker } from "./brokers";
+import type { SecretBroker } from "./brokers";
 import type { MoveSeal, StandbyFiles } from "./carriedApprovers";
 import { type CustodyRefusal, canonical, RootKeys, type SecretCustody, sha256 } from "./custody";
 import { type HistoryItem, type JournalEntry, UseJournal } from "./journal";
@@ -51,7 +51,6 @@ import {
   type Injection,
   inputDigest,
   type Prepared,
-  type PreparedUse,
   type SecretReference,
   type SecretsBackend,
   type UseAsker,
@@ -65,7 +64,12 @@ import {
 } from "./requests";
 import { SavedTaskUses } from "./savedTaskUses";
 import { SecretCopies } from "./secretCopies";
-import { putWithCopies, sourceCurrent } from "./secretGiveCopies";
+import {
+  type CopySyncResult,
+  putWithCopies,
+  sourceCurrent,
+  syncCopyFromSource,
+} from "./secretGiveCopies";
 import { SecretWrites } from "./secretWrites";
 import { checkSignedUses } from "./signedUses";
 import { type TaskUse, type TaskUseSecret, TaskUses } from "./taskUses";
@@ -83,6 +87,17 @@ export type { BrokerUseDescription, PreparedSecret, RecoveryBackup, RecoverySave
 
 /** Whether this owner can serve uses, or why not. Every state but `available` refuses every use. */
 export type SecretsAvailability = "available" | CustodyRefusal | "tampered";
+
+/**
+ * Live per-entry inspection for a host service after a non-missing Secrets failure.
+ * Distinguishes confirmed entry damage on an open vault from locked or unavailable
+ * custody without ever exposing secret references outside the host boundary.
+ */
+export type SecretEntriesInspection =
+  | { kind: "locked" }
+  | { kind: "custody-unavailable" }
+  | { kind: "damaged"; unreadable: readonly string[]; missing: readonly string[] }
+  | { kind: "ok" };
 
 export type ProtectedSecretsOptions = {
   /** The owner's private folder, outside every project: `<userData>/secrets`. */
@@ -226,6 +241,8 @@ export class ProtectedSecrets implements SecretsBackend {
   private readonly sealing: RecoverySealing;
   private readonly checks: UseChecks;
   private readonly confirmations: UseConfirmations;
+  private skipReplaceCopy: ((entry: VaultEntry) => boolean | Promise<boolean>) | undefined;
+  private beforeReplaceCopies: (() => Promise<boolean>) | undefined;
 
   private constructor(
     private readonly options: ProtectedSecretsOptions,
@@ -245,6 +262,7 @@ export class ProtectedSecrets implements SecretsBackend {
       now: this.now,
       stopped: () => this.recovering || this.retired,
       writes: (refs) => this.secretWrites.of(refs),
+      secretGeneration: (ref) => this.secretGeneration(ref),
       recoveries: () => this.recoveries,
       readEpoch: () => this.readEpoch,
       readAccess: this.readAccess,
@@ -280,6 +298,15 @@ export class ProtectedSecrets implements SecretsBackend {
 
   registerBroker(broker: SecretBroker): void {
     this.brokered.registerBroker(broker);
+  }
+
+  /** Excludes unpublished or pending-cleanup Give copies from `putWithCopies` advancement. */
+  setSkipReplaceCopy(
+    skip: (entry: VaultEntry) => boolean | Promise<boolean>,
+    beforeReplace?: () => Promise<boolean>,
+  ): void {
+    this.skipReplaceCopy = skip;
+    this.beforeReplaceCopies = beforeReplace;
   }
 
   /**
@@ -1320,6 +1347,7 @@ export class ProtectedSecrets implements SecretsBackend {
     options: SecretMetadataInput & {
       expectedVersion?: number;
       expectedRevision?: string | null;
+      onReplaceLedgerUnreadable?: () => void;
     } = {},
   ): Promise<VaultEntry | undefined> {
     return this.change(async () => {
@@ -1334,6 +1362,14 @@ export class ProtectedSecrets implements SecretsBackend {
       )
         return undefined;
       if (!(await sourceCurrent(vault, options.source))) return undefined;
+      if (previous?.discoverable && this.beforeReplaceCopies) {
+        const ready = await this.beforeReplaceCopies();
+        if (!(await this.custodyCurrent())) return undefined;
+        if (!ready) {
+          options.onReplaceLedgerUnreadable?.();
+          return undefined;
+        }
+      }
       // The epoch voids an approval being saved; secretWrites ends uses of this secret, even at a reused version.
       this.materialEpoch += 1;
       this.endReadAccess();
@@ -1342,8 +1378,39 @@ export class ProtectedSecrets implements SecretsBackend {
       return this.secretWrites.write(ref, async () => {
         await this.saveTaskUses();
         const put = { ref, label, value, options, previous };
-        return putWithCopies(vault, put, this.secretWrites, this.options.copiesReplaced);
+        return putWithCopies(
+          vault,
+          put,
+          this.secretWrites,
+          this.options.copiesReplaced,
+          this.skipReplaceCopy,
+        );
       });
+    });
+  }
+
+  /** Syncs a newly published Give copy if its source secret was replaced while it was unpublished. */
+  async syncCopyFromSource(
+    copy: { ref: string; version: number; revision: string },
+    sourceRef: string,
+    fromSourceVersion: number,
+  ): Promise<CopySyncResult> {
+    return this.change(async () => {
+      const vault = this.ready?.vault;
+      if (!(await this.custodyCurrent()) || !vault) return "unavailable";
+      return syncCopyFromSource(
+        vault,
+        copy,
+        sourceRef,
+        fromSourceVersion,
+        this.secretWrites,
+        () => {
+          this.materialEpoch += 1;
+          this.endReadAccess();
+          this.taskUses.end({ ref: copy.ref });
+          return this.saveTaskUses().then(() => undefined);
+        },
+      );
     });
   }
 
@@ -1360,6 +1427,30 @@ export class ProtectedSecrets implements SecretsBackend {
         (expectedRevision !== undefined && current?.revision !== expectedRevision)
       )
         return false;
+      this.materialEpoch += 1;
+      this.endReadAccess();
+      this.taskUses.end({ ref });
+      return this.secretWrites.write(ref, async () => {
+        await this.saveTaskUses();
+        await this.ready?.vault.remove(ref);
+        return true;
+      });
+    });
+  }
+
+  /**
+   * Removes a confirmed corrupt (malformed JSON or invalid metadata MAC) vault file
+   * strictly when live custody is open and the on-disk raw bytes still match
+   * `expectedCorruptDigest`. Never removes a valid entry, an I/O read failure, or
+   * a different corrupt file; answers `true` once that exact corrupt file is gone.
+   */
+  async forgetCorruptSecret(ref: string, expectedCorruptDigest: string): Promise<boolean> {
+    return this.change(async () => {
+      if (!(await this.custodyCurrent()) || !this.ready) return false;
+      const inspected = await this.ready.vault.inspectFile(ref);
+      if (inspected.kind === "io-error") return false;
+      if (inspected.kind === "missing" || inspected.kind === "entry") return true;
+      if (inspected.digest !== expectedCorruptDigest) return true;
       this.materialEpoch += 1;
       this.endReadAccess();
       this.taskUses.end({ ref });
@@ -1579,6 +1670,112 @@ export class ProtectedSecrets implements SecretsBackend {
       // after a new request has been allowed to create the current file again.
       return this.ready.journal.clear(await secretHistoryFiles(this.options.dir));
     });
+  }
+
+  /** Opaque generation for `ref` across writes, removals, and custody recoveries. */
+  secretGeneration(ref: string): string | undefined {
+    if (!this.ready || this.retired || this.recovering) return undefined;
+    return `${this.ready.authority.authority.home}:${this.recoveries}:${this.secretWrites.of([ref])}`;
+  }
+
+  /**
+   * Re-verifies a prior missing-secret decision against live custody, every
+   * required ref's generation, and the current vault entries on disk.
+   * Returns `"confirmed"` only when custody is still open, every required ref
+   * kept its observed generation, and the exact same refs remain absent
+   * (`ENOENT`) while all other required refs still pass metadata MAC + sealed
+   * AES-256-GCM verification.
+   */
+  async confirmAbsence(
+    expectedGenerations: Readonly<Record<string, string>>,
+    expectedMissing: readonly string[],
+  ): Promise<"confirmed" | "locked" | "unreadable" | "changed"> {
+    if (this.recovering || this.retired || !this.ready) return "unreadable";
+    const liveBefore = await this.status().catch(() => "unavailable" as const);
+    if (liveBefore === "locked") return "locked";
+    if (liveBefore !== "available") return "unreadable";
+    const refs = Object.keys(expectedGenerations).sort();
+    const wanted = [...new Set(expectedMissing)].sort();
+    if (refs.length === 0 || wanted.length === 0) return "changed";
+    for (const ref of refs) {
+      if (this.secretGeneration(ref) !== expectedGenerations[ref]) return "changed";
+    }
+    const inspected = await this.ready.vault.inspectEntries(refs);
+    const liveAfter = await this.status().catch(() => "unavailable" as const);
+    if (liveAfter === "locked") return "locked";
+    if (liveAfter !== "available") return "unreadable";
+    for (const ref of refs) {
+      if (this.secretGeneration(ref) !== expectedGenerations[ref]) return "changed";
+    }
+    if (inspected.kind === "unreadable") return "unreadable";
+    if (inspected.kind !== "missing") return "changed";
+    if (
+      inspected.missing.length !== wanted.length ||
+      inspected.missing.some((ref, index) => ref !== wanted[index])
+    )
+      return "changed";
+    return "confirmed";
+  }
+
+  /**
+   * Inspects specific vault entries while re-verifying live custody before and
+   * after reading disk, so locked/uninitialized/unavailable custody is never
+   * misclassified as confirmed per-entry corruption.
+   */
+  async inspectEntries(refs: readonly string[]): Promise<SecretEntriesInspection> {
+    if (this.recovering || this.retired || !this.ready) return { kind: "custody-unavailable" };
+    const liveBefore = await this.status().catch(() => "unavailable" as const);
+    if (liveBefore === "locked") return { kind: "locked" };
+    if (liveBefore !== "available") return { kind: "custody-unavailable" };
+    const unique = [...new Set(refs)].sort();
+    if (unique.length === 0) return { kind: "ok" };
+    const inspected = await this.ready.vault.inspectEntries(unique);
+    const liveAfter = await this.status().catch(() => "unavailable" as const);
+    if (liveAfter === "locked") return { kind: "locked" };
+    if (liveAfter !== "available") return { kind: "custody-unavailable" };
+    if (inspected.kind === "unreadable") {
+      return { kind: "damaged", unreadable: inspected.unreadable, missing: inspected.missing };
+    }
+    return { kind: "ok" };
+  }
+
+  /**
+   * Typed state of a single hidden entry under live open custody, distinguishing
+   * locked/unavailable custody or discoverable user entries (`unavailable`),
+   * open-vault OS read errors (`io-error`), confirmed `ENOENT` absence (`absent`),
+   * and malformed JSON/metadata-MAC corruption (`corrupt` with SHA-256 digest).
+   */
+  async hiddenEntryIdentity(
+    ref: string,
+  ): Promise<
+    | { kind: "entry"; identity: { ref: string; version: number; revision: string } }
+    | { kind: "absent" }
+    | { kind: "corrupt"; corruptDigest: string }
+    | { kind: "io-error" }
+    | { kind: "unavailable" }
+  > {
+    if (this.recovering || this.retired || !this.ready) return { kind: "unavailable" };
+    const liveBefore = await this.status().catch(() => "unavailable" as const);
+    if (liveBefore !== "available") return { kind: "unavailable" };
+    const inspected = await this.ready.vault.inspectFile(ref);
+    const liveAfter = await this.status().catch(() => "unavailable" as const);
+    if (liveAfter !== "available") return { kind: "unavailable" };
+    if (inspected.kind === "entry") {
+      if (inspected.entry.discoverable) return { kind: "unavailable" };
+      return {
+        kind: "entry",
+        identity: {
+          ref: inspected.entry.ref,
+          version: inspected.entry.version,
+          revision: inspected.entry.revision,
+        },
+      };
+    }
+    if (inspected.kind === "missing") return { kind: "absent" };
+    if (inspected.kind === "corrupt") {
+      return { kind: "corrupt", corruptDigest: inspected.digest };
+    }
+    return { kind: "io-error" };
   }
 
   /** Custody is read again at every consumption: a locked or replaced root stops the use. */

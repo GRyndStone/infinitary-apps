@@ -19,6 +19,7 @@ import type { GoogleClient, GoogleEndpoints } from "./client";
 import { isGoogleClientId, readGoogleClientFile } from "./clientFile";
 import {
   CLIENT_REFUSALS,
+  classifyGoogleSecretsFailure,
   errorOf,
   GOOGLE_BROKER,
   type GoogleAccount,
@@ -27,9 +28,7 @@ import {
   type GoogleShared,
   googleAccount,
   KEY_LABEL,
-  NO_SECRETS,
   type RenewingClient,
-  SECRETS_LOCKED,
 } from "./googleAccount";
 import {
   GOOGLE_REQUEST_TIMEOUT_MS,
@@ -41,11 +40,13 @@ import {
   type GoogleAccountFolder,
   type GoogleClientRecord,
   GoogleSignInStore,
+  GoogleStagedCleanupStore,
   googleAccountFolders,
   googleAccountId,
   googleSlotFolder,
   newGoogleSlot,
   removeGoogleSlot,
+  type StagedSecretEntry,
 } from "./store";
 
 export { GOOGLE_SIGN_IN_PROBE_WAIT_MS, type GoogleOwnClient } from "./googleAccount";
@@ -176,6 +177,88 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
   let fresh: GoogleAccountFolder | undefined;
   /** A sign-in Google issued as another account than its row's, waiting for the person's answer. */
   let held: { from: string; other: GoogleOtherSignIn; stop: () => void } | undefined;
+  /**
+   * Monotonic generation bumped whenever client credentials are saved, adopted,
+   * removed, or cleared so a delayed renewal or exchange cannot delete a client
+   * repaired while that call was in flight.
+   */
+  let clientGeneration = 0;
+  /**
+   * Active client-recovery tokens bound to an exact pending/connected slot,
+   * client generation, and client record so a stale window cannot overwrite a
+   * replacement client or a newly connected account.
+   */
+  type GoogleClientRecovery = {
+    token: string;
+    accountId: string;
+    pending: boolean;
+    clientGen: number;
+    clientId?: string;
+    secretRef?: string;
+    unreadable: boolean;
+  };
+  const recoveries = new Map<string, GoogleClientRecovery>();
+  const recoveriesByAccount = new Map<string, GoogleClientRecovery>();
+  /**
+   * Accounts whose guarded recovery save is currently awaiting Secrets staging,
+   * mapped to a non-redeemable busy recovery token so another window opening
+   * Settings while staging is in flight still opens a bound recovery form
+   * (never an unbound ordinary client write) that declines cleanly.
+   */
+  const savingSlots = new Map<string, string>();
+  const stagedCleanup = new GoogleStagedCleanupStore(options.root);
+  /** Undefined until disk is checked once; false skips I/O when no rejected staged ref is pending. */
+  let hasStagedCleanup: boolean | undefined;
+  let stagedCleanupVersion = 0;
+  let drainingStaged: Promise<void> | undefined;
+  const deleteRecovery = (token: string) => {
+    const entry = recoveries.get(token);
+    if (!entry) return;
+    recoveries.delete(token);
+    if (recoveriesByAccount.get(entry.accountId)?.token === token)
+      recoveriesByAccount.delete(entry.accountId);
+  };
+  const clearRecovery = (accountId: string) => {
+    const entry = recoveriesByAccount.get(accountId);
+    if (!entry) return;
+    recoveriesByAccount.delete(accountId);
+    recoveries.delete(entry.token);
+  };
+  const clearAllRecoveries = () => {
+    recoveries.clear();
+    recoveriesByAccount.clear();
+  };
+  const recoveryMatches = (entry: GoogleClientRecovery, account: GoogleAccount): boolean => {
+    if (entry.clientGen !== clientGeneration) return false;
+    if (entry.pending !== !account.store.present()) return false;
+    const own = account.clients.read();
+    if (entry.clientId !== own?.id || entry.secretRef !== own?.secret) return false;
+    if (entry.unreadable !== account.isClientUnreadable()) return false;
+    return account.needsClientRecovery();
+  };
+  const recoveryFor = (account: GoogleAccount): string | undefined => {
+    if (!account.needsClientRecovery()) {
+      clearRecovery(account.id);
+      return undefined;
+    }
+    const busy = savingSlots.get(account.id);
+    if (busy) return busy;
+    const existing = recoveriesByAccount.get(account.id);
+    if (existing && recoveryMatches(existing, account)) return existing.token;
+    if (existing) deleteRecovery(existing.token);
+    const own = account.clients.read();
+    const created: GoogleClientRecovery = {
+      token: randomUUID(),
+      accountId: account.id,
+      pending: !account.store.present(),
+      clientGen: clientGeneration,
+      ...(own ? { clientId: own.id, secretRef: own.secret } : {}),
+      unreadable: account.isClientUnreadable(),
+    };
+    recoveries.set(created.token, created);
+    recoveriesByAccount.set(account.id, created);
+    return created.token;
+  };
 
   const timeout = () => AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS);
 
@@ -233,6 +316,83 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         entry !== except && entry.record()?.account.toLowerCase() === account.toLowerCase(),
     );
 
+  const expectedFor = (entry: StagedSecretEntry) =>
+    entry.version !== undefined || entry.revision !== undefined || entry.corruptDigest !== undefined
+      ? {
+          ...(entry.version !== undefined ? { version: entry.version } : {}),
+          ...(entry.revision !== undefined ? { revision: entry.revision } : {}),
+          ...(entry.corruptDigest !== undefined ? { corruptDigest: entry.corruptDigest } : {}),
+        }
+      : undefined;
+  const secretOwned = (ref: string): boolean =>
+    all().some(
+      (account) => account.clients.read()?.secret === ref || account.record()?.key === ref,
+    );
+  const secretHeld = (ref: string): boolean =>
+    held?.other.own?.secret === ref || held?.other.key === ref;
+  // Refs currently undergoing `forgetHidden` + cleanup removal (ref-counted across
+  // concurrent immediate discard and availability drain) so `answerOtherAccount`
+  // never adopts a secret whose deletion is already in flight or just completed.
+  const deletingRefs = new Map<string, number>();
+  const markDeleting = (ref: string) => {
+    deletingRefs.set(ref, (deletingRefs.get(ref) ?? 0) + 1);
+  };
+  const unmarkDeleting = (ref: string) => {
+    const next = (deletingRefs.get(ref) ?? 0) - 1;
+    if (next <= 0) deletingRefs.delete(ref);
+    else deletingRefs.set(ref, next);
+  };
+
+  /**
+   * Deletes only the specifically tracked rejected staged client secret(s) once
+   * live custody is open, conditioned on each staged entry's exact version/revision
+   * so ref reuse never deletes a newer credential and unrelated entries are never swept.
+   * Always rechecks live account ownership, held Add offers, and in-flight deletions.
+   */
+  const drainStagedSecrets = (): Promise<void> => {
+    if (hasStagedCleanup === false) return Promise.resolve();
+    const run = async () => {
+      for (;;) {
+        const version = stagedCleanupVersion;
+        const pending = await stagedCleanup.read();
+        if (pending.length === 0) {
+          if (stagedCleanupVersion === version) {
+            hasStagedCleanup = false;
+            return;
+          }
+          continue;
+        }
+        hasStagedCleanup = true;
+        for (const entry of pending) {
+          if (secretOwned(entry.ref)) {
+            await stagedCleanup.remove(entry).catch(() => undefined);
+            continue;
+          }
+          if (secretHeld(entry.ref)) continue;
+          const expected = expectedFor(entry);
+          markDeleting(entry.ref);
+          try {
+            const forgotten = await options.keys
+              .forgetHidden(entry.ref, expected)
+              .catch(() => false);
+            if (forgotten) await stagedCleanup.remove(entry).catch(() => undefined);
+          } finally {
+            unmarkDeleting(entry.ref);
+          }
+        }
+        await stagedCleanup.persist().catch(() => undefined);
+        const remaining = await stagedCleanup.read();
+        hasStagedCleanup = remaining.length > 0 || stagedCleanupVersion !== version;
+        if (stagedCleanupVersion === version) return;
+      }
+    };
+    drainingStaged ??= run().finally(() => {
+      drainingStaged = undefined;
+    });
+    return drainingStaged;
+  };
+  const offAvailable = options.keys.onAvailable?.(() => drainStagedSecrets());
+
   const shared: GoogleShared = {
     options,
     fetchImpl,
@@ -253,6 +413,72 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       }),
     secretKept: (ref, except) =>
       all().some((entry) => entry !== except && entry.clients.read()?.secret === ref),
+    secretHeld,
+    clientGeneration: () => clientGeneration,
+    bumpClientGeneration: () => {
+      clientGeneration += 1;
+      clearAllRecoveries();
+    },
+    clearMissingClient: (own, expectedClientGen) => {
+      if (clientGeneration !== expectedClientGen) return false;
+      let cleared = false;
+      for (const account of all()) {
+        const current = account.clients.read();
+        if (current?.id === own.id && current.secret === own.secret) {
+          account.clients.remove();
+          cleared = true;
+          const signed = account.record();
+          if (!signed || signed.client === own.id) account.markClientMissing();
+        }
+      }
+      if (cleared) {
+        clientGeneration += 1;
+        clearAllRecoveries();
+        options.changed();
+      }
+      return true;
+    },
+    markClientUnreadable: (own, expectedClientGen) => {
+      if (clientGeneration !== expectedClientGen) return false;
+      let marked = false;
+      for (const account of all()) {
+        if (account.markClientUnreadable(own)) marked = true;
+      }
+      if (marked) options.changed();
+      return marked;
+    },
+    recoveryFor,
+    clearRecovery,
+    discardStagedSecret: async (staged) => {
+      if (secretOwned(staged.ref)) return;
+      stagedCleanupVersion += 1;
+      hasStagedCleanup = true;
+      // Ledger persistence failure keeps `staged` in `stagedCleanup`'s in-memory fallback
+      // so live retirement still runs when open and safe retry state stays intact across lock.
+      await stagedCleanup.add(staged).catch(() => undefined);
+      if (secretOwned(staged.ref)) {
+        const version = stagedCleanupVersion;
+        await stagedCleanup.remove(staged).catch(() => undefined);
+        const remaining = await stagedCleanup.read();
+        if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
+        return;
+      }
+      if (secretHeld(staged.ref)) return;
+      markDeleting(staged.ref);
+      try {
+        const forgotten = await options.keys
+          .forgetHidden(staged.ref, expectedFor(staged))
+          .catch(() => false);
+        if (forgotten) {
+          const version = stagedCleanupVersion;
+          await stagedCleanup.remove(staged).catch(() => undefined);
+          const remaining = await stagedCleanup.read();
+          if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
+        }
+      } finally {
+        unmarkDeleting(staged.ref);
+      }
+    },
   };
 
   /**
@@ -343,16 +569,63 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
       register();
       const id = randomUUID();
+      const expectedClientGen = shared.clientGeneration();
       exchanges.set(id, { own, form });
       try {
-        const used = await options.keys.use({
-          id: randomUUID(),
-          reason: m.integrationsGoogleExchangeReason(),
-          broker: GOOGLE_BROKER,
-          input: { exchange: id },
-        });
-        if (used.state === "unavailable")
-          throw new Error(options.keys.shown() ? SECRETS_LOCKED : NO_SECRETS);
+        const used = await options.keys.use(
+          {
+            id: randomUUID(),
+            reason: m.integrationsGoogleExchangeReason(),
+            broker: GOOGLE_BROKER,
+            input: { exchange: id },
+          },
+          { reportMissing: true },
+        );
+        if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
+        if (used.state === "unavailable" || used.state === "invalidated") {
+          if (used.state === "unavailable" && used.missing?.includes(own.secret)) {
+            const confirmed =
+              used.missingGenerations && options.keys.confirmAbsence
+                ? await options.keys.confirmAbsence(used.missingGenerations, used.missing)
+                : "confirmed";
+            // Enforce the cancellation check at the mutation boundary after the last await so a
+            // cancelled sign-in never deletes the saved client or marks an earlier sign-in stale.
+            if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
+            if (confirmed === "locked" || confirmed === "unreadable") {
+              const failure = await classifyGoogleSecretsFailure(options.keys, confirmed, {
+                client: own.secret,
+              });
+              if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
+              if (failure.cause === "client-unreadable") {
+                shared.markClientUnreadable(own, expectedClientGen);
+              }
+              throw new Error(failure.message);
+            }
+            const stillCurrent =
+              confirmed === "confirmed" &&
+              shared.clientGeneration() === expectedClientGen &&
+              all().some((account) => {
+                const current = account.clients.read();
+                return current?.id === own.id && current?.secret === own.secret;
+              });
+            if (!stillCurrent) {
+              // Stale absence result: client or secret already changed before cleanup.
+              throw new Error(m.integrationsMcpKeyUnreadable());
+            }
+            shared.clearMissingClient(own, expectedClientGen);
+            throw new Error(m.integrationsGoogleSetUpFirst());
+          }
+          const failure = await classifyGoogleSecretsFailure(
+            options.keys,
+            used.state === "unavailable" ? used.why : undefined,
+            { client: own.secret },
+          );
+          if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
+          if (failure.cause === "client-unreadable") {
+            shared.markClientUnreadable(own, expectedClientGen);
+          }
+          throw new Error(failure.message);
+        }
         const response = used.state === "completed" ? used.result : undefined;
         if (!(response instanceof Response))
           throw new Error("Could not reach Google to finish signing in.");
@@ -365,6 +638,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
             .clone()
             .json()
             .catch(() => ({}))) as Record<string, unknown>;
+          if (signal.aborted) throw new Error("Could not reach Google to finish signing in.");
           const error = CLIENT_REFUSALS.find((reason) => errorOf(body).reasons.includes(reason));
           // Google refused the client itself: every account that keeps this same client reads so.
           if (error)
@@ -417,6 +691,15 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       const account = () =>
         id === undefined ? next() : signedIn().find((entry) => entry.id === id);
       const secret = () => account()?.clients.read()?.secret ?? null;
+      const at = () => ({
+        account: account()?.id ?? null,
+        signedInAs: account()?.record()?.account ?? null,
+        secret: secret(),
+        client: clientId,
+      });
+      const approved = at();
+      const approvedClient = account()?.clients.read();
+      const approvedVersion = account()?.clientVersion() ?? 0;
       return {
         name: INTEGRATION_KIND_NAMES.google,
         field: m.integrationsSlackSetupClientSecret(),
@@ -424,17 +707,37 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         adds: false,
         replaces: secret() !== null,
         details: [{ name: m.integrationsSlackSetupClientId(), value: clientId }],
-        at: () => ({
-          account: account()?.id ?? null,
-          signedInAs: account()?.record()?.account ?? null,
-          secret: secret(),
-          client: clientId,
-        }),
+        at,
         give: async (key) => {
           const to = account();
-          if (!to || !(await takesClient(clientId, key.value.toString("utf8"))))
+          const targetMatches = () => {
+            const now = at();
+            const current = to?.clients.read();
+            return (
+              to !== undefined &&
+              account() === to &&
+              now.account === approved.account &&
+              now.signedInAs === approved.signedInAs &&
+              now.secret === approved.secret &&
+              now.client === approved.client &&
+              current?.id === approvedClient?.id &&
+              current?.secret === approvedClient?.secret &&
+              to.clientVersion() === approvedVersion &&
+              (id === undefined || all().includes(to))
+            );
+          };
+          if (!to || !targetMatches() || !(await takesClient(clientId, key.value.toString("utf8"))))
             throw new Error(m.integrationsGoogleClientFileNotJson());
-          await to.keepClient({ id: clientId, secret: key.value }, (label) => key.keep(label));
+          if (!targetMatches()) throw new Error(m.integrationsMcpEditChanged());
+          shared.bumpClientGeneration();
+          const writeGen = shared.clientGeneration();
+          await to.keepClient(
+            { id: clientId, secret: key.value },
+            {
+              keepCopy: (label) => key.keep(label),
+              canPublish: () => clientGeneration === writeGen && targetMatches(),
+            },
+          );
         },
       };
     },
@@ -450,7 +753,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         const { refused: _cleared, ...client } = own;
         account.clients.write(client);
         options.changed();
-        void account.check();
+        void account.check().catch(() => undefined);
       }
     },
   };
@@ -463,7 +766,16 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     was.stop();
     const { other } = was;
     if (!shared.grantKept(other.account, other.own?.id)) await revoke(other.issued.accessToken);
-    await options.keys.forgetHidden(other.key);
+    // Route held refresh-credential disposal through `discardStagedSecret` with its exact
+    // `{ ref, version, revision }` identity so custody relock during stale-Add refusal or
+    // dismissal never orphans the refresh credential after unlock.
+    await shared.discardStagedSecret(other.keyIdentity ?? { ref: other.key });
+    if (hasStagedCleanup !== false) {
+      stagedCleanupVersion += 1;
+      if (!drainingStaged && !(other.own?.secret && deletingRefs.has(other.own.secret))) {
+        await drainStagedSecrets();
+      }
+    }
     options.changed();
   };
 
@@ -476,6 +788,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     moveKeys: async () => {
       const first = all()[0];
       await first?.moveKeys();
+      await drainStagedSecrets();
     },
     kind: "google",
     keyField,
@@ -493,11 +806,54 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     client: (id?: string): IntegrationClientView =>
       id === undefined ? next().clientView() : byId(id).clientView(),
     keepClientFile: async (text, target) => {
+      void drainStagedSecrets();
       const { id, secret } = readGoogleClientFile(text);
+      if (target && "recovery" in target) {
+        const bound = recoveries.get(target.recovery);
+        const account = bound ? all().find((entry) => entry.id === bound.accountId) : undefined;
+        if (!bound || !account || savingSlots.has(account.id) || !recoveryMatches(bound, account)) {
+          if (bound) deleteRecovery(bound.token);
+          options.changed();
+          throw new Error(m.integrationsMcpEditChanged());
+        }
+        // Reserve the slot with a distinct non-redeemable busy token and claim a write generation
+        // before awaiting Secrets so another window listing this account still receives a bound
+        // recovery token (never falling back to an unbound ordinary write) and declines cleanly.
+        deleteRecovery(bound.token);
+        savingSlots.set(account.id, randomUUID());
+        shared.bumpClientGeneration();
+        const writeGen = shared.clientGeneration();
+        try {
+          await account.keepClient(
+            { id, secret: Buffer.from(secret, "utf8") },
+            {
+              freshSecret: true,
+              canPublish: () => {
+                if (clientGeneration !== writeGen) return false;
+                if (all().find((entry) => entry.id === bound.accountId) !== account) return false;
+                if (bound.pending !== !account.store.present()) return false;
+                const current = account.clients.read();
+                if (bound.clientId !== current?.id || bound.secretRef !== current?.secret)
+                  return false;
+                if (bound.unreadable !== account.isClientUnreadable()) return false;
+                return account.needsClientRecovery();
+              },
+            },
+          );
+        } catch (error) {
+          savingSlots.delete(account.id);
+          if (account.needsClientRecovery()) options.changed();
+          throw error;
+        } finally {
+          savingSlots.delete(account.id);
+        }
+        return;
+      }
       await targetOf(target).keepClient({ id, secret: Buffer.from(secret, "utf8") });
     },
     keepClient: (client, target) => targetOf(target).keepClient(client),
     signIn: async (signal, settle, over, target) => {
+      void drainStagedSecrets();
       await letHeldGo();
       const account = targetOf(target);
       const result = await account.signIn(signal, settle, over, (said, earlier) => {
@@ -526,6 +882,44 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
         if (add) throw new Error(m.integrationsGoogleAccountTaken({ account: was.other.account }));
         return undefined;
       }
+      const ownRef = was.other.own?.secret;
+      if (ownRef) {
+        if (deletingRefs.has(ownRef)) {
+          await letHeldGo();
+          throw new Error(m.integrationsGoogleOtherAccountGone());
+        }
+        if (!secretOwned(ownRef)) {
+          const pending = await stagedCleanup.read();
+          if (held !== was) throw new Error(m.integrationsGoogleOtherAccountGone());
+          if (holderOf(was.other.account)) {
+            await letHeldGo();
+            throw new Error(m.integrationsGoogleAccountTaken({ account: was.other.account }));
+          }
+          const queued = pending.filter((entry) => entry.ref === ownRef);
+          const hasCorruptQueued = queued.some((entry) => entry.corruptDigest !== undefined);
+          const adoptable = queued.filter((entry) => entry.corruptDigest === undefined);
+          if (
+            deletingRefs.has(ownRef) ||
+            hasCorruptQueued ||
+            (!secretOwned(ownRef) && adoptable.length === 0)
+          ) {
+            await letHeldGo();
+            throw new Error(m.integrationsGoogleOtherAccountGone());
+          }
+          held = undefined;
+          was.stop();
+          const account = accountAt(freshPlace());
+          account.adopt(was.other);
+          const version = stagedCleanupVersion;
+          for (const entry of adoptable) {
+            await stagedCleanup.remove(entry);
+          }
+          const remaining = await stagedCleanup.read();
+          if (stagedCleanupVersion === version) hasStagedCleanup = remaining.length > 0;
+          options.changed();
+          return account.id;
+        }
+      }
       held = undefined;
       was.stop();
       const account = accountAt(freshPlace());
@@ -534,9 +928,11 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
       return account.id;
     },
     check: async (id) => {
+      void drainStagedSecrets();
       await byId(id).check();
     },
     remove: async (id) => {
+      void drainStagedSecrets();
       const account = byId(id);
       if (held?.from === id) await letHeldGo();
       await account.remove();
@@ -556,6 +952,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
     call: (id, action, input, caller, confirmed) => byId(id).call(action, input, caller, confirmed),
     look: (id, event, cursor, filter) => byId(id).look(event, cursor, filter),
     close: async () => {
+      offAvailable?.();
       await letHeldGo().catch(() => undefined);
       await Promise.all([...accounts.values()].map((account) => account.close()));
     },

@@ -210,8 +210,17 @@ export type PreparedUse = {
  * out where Secrets is kept (docs/secrets.md, "On a computer that cannot confirm you").
  */
 export type UseRefused = { refused: "confirmation" };
-/** A brokered use refused because a secret it names is no longer kept (`SecretRequests.gone`). */
-export type UseGone = { gone: true };
+/**
+ * A brokered use refused because a secret it names is no longer kept
+ * (`SecretRequests.gone`). `missing` names the exact vault references confirmed
+ * absent (`ENOENT`) while custody was open, kept private on `Kept` for
+ * host-registered app-service brokers only.
+ */
+export type UseGone = {
+  gone: true;
+  missing?: readonly string[];
+  missingGenerations?: Readonly<Record<string, string>>;
+};
 /** What a backend's prepare answers: the checked use, a typed refusal, or a refusal naming nothing. */
 export type Prepared = PreparedUse | UseRefused | undefined;
 export interface SecretsBackend {
@@ -275,6 +284,14 @@ type Kept = {
   receipt: UseReceipt;
   /** Refused because a secret it names is no longer kept. */
   gone?: true;
+  /**
+   * Private to host-registered app-service brokers only: vault references
+   * confirmed absent (`ENOENT`) while custody was open, and each missing ref's
+   * custody/write generation at that observation. Never placed on `receipt` so
+   * neither crosses `SecretsView`, IPC, or AXI.
+   */
+  missing?: readonly string[];
+  missingGenerations?: Readonly<Record<string, string>>;
   /** When a waiting use ends unanswered; null while it waits for the captain however long. */
   expires: number | null;
   disposing?: boolean;
@@ -516,8 +533,12 @@ export class SecretRequests {
     this.requests.set(kept.receipt.request, kept);
     try {
       const prepared = await prepare(kept.receipt.request, this.window(kept));
-      if (prepared && "gone" in prepared) kept.gone = true;
-      else if (prepared && "refused" in prepared) kept.receipt.reason = prepared.refused;
+      if (prepared && "gone" in prepared) {
+        kept.gone = true;
+        if (prepared.missing) kept.missing = [...prepared.missing];
+        if (prepared.missingGenerations)
+          kept.missingGenerations = { ...prepared.missingGenerations };
+      } else if (prepared && "refused" in prepared) kept.receipt.reason = prepared.refused;
       else kept.prepared = prepared;
       if (kept.prepared) {
         kept.receipt.state = kept.prepared.rule === "never" ? "denied" : "waiting";
@@ -563,6 +584,21 @@ export class SecretRequests {
   /** Why a use was allowed with no card, when its secrets' Always allowed setting allowed it. */
   allowedBy(request: string): "setting" | undefined {
     return this.requests.get(request)?.prepared?.allowedBy;
+  }
+
+  /**
+   * Internal to host-registered app-service brokers (`SecretAppServices.use`):
+   * vault references confirmed absent (`ENOENT`) while custody was open.
+   */
+  missingSecrets(request: string): readonly string[] | undefined {
+    const missing = this.requests.get(request)?.missing;
+    return missing ? [...missing] : undefined;
+  }
+
+  /** Internal to host-registered app-service brokers: custody/write generations captured with `missingSecrets`. */
+  missingGenerations(request: string): Readonly<Record<string, string>> | undefined {
+    const gens = this.requests.get(request)?.missingGenerations;
+    return gens ? { ...gens } : undefined;
   }
 
   /** A terminal observation only after disposal/journaling, for callers attaching after submission. */

@@ -6,6 +6,7 @@ import {
   INTEGRATION_NOTICES,
   type IntegrationAppChoice,
   type IntegrationApprovalChoice,
+  type IntegrationClientTarget,
   type IntegrationEffect,
   type IntegrationKind,
   type IntegrationPlacesView,
@@ -1301,7 +1302,7 @@ Do not repeat this call; read ${name} to check what happened first.`
   async keepClient(
     kind: IntegrationKind,
     file: string,
-    target?: IntegrationSignInTarget,
+    target?: IntegrationClientTarget,
   ): Promise<IntegrationsView> {
     await keepClientFile(this.options.bindings, kind, file, target);
     return this.changed();
@@ -1563,6 +1564,9 @@ Do not repeat this call; read ${name} to check what happened first.`
       ...(row.settings.renamed ? { renamed: row.settings.renamed } : {}),
       account: row.connection.account,
       health: row.connection.health,
+      ...(row.connection.health === "unavailable" && row.connection.unavailableCause
+        ? { unavailableCause: row.connection.unavailableCause }
+        : {}),
       paused: row.settings.paused === true,
       ...(row.connection.runs !== undefined ? { runs: row.connection.runs } : {}),
       ...(row.connection.runsAt ? { runsAt: row.connection.runsAt } : {}),

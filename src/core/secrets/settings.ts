@@ -41,7 +41,8 @@ import type {
   PlacedSecretUseInput,
 } from "@shared/workSecrets";
 import { askingView, askingViewLists } from "../askedFromAView";
-import type { HostSecretsRecovery } from "../host";
+import type { HostSecretsRecovery, ScreenReading } from "../host";
+import type { HiddenEntryIdentityResult } from "../integrations/secrets";
 import { checkedFacts, secretAllowsWhere } from "./approvalCard";
 import { approvalCode, type ChallengeNonce, type RemoteDecision } from "./approvals";
 import { type HiddenEntryInput, SecretAppServices } from "./appServices";
@@ -49,7 +50,7 @@ import type { SecretAskAnswer, SecretAskEnded, SecretAskInput } from "./asks";
 import { SecretAsks } from "./askToKeep";
 import { namedSecrets } from "./authority";
 import { SecretAuthorityChanges } from "./authorityChanges";
-import type { BrokeredUse, SecretBroker } from "./brokers";
+import { type BrokeredUse, type SecretBroker, validBrokeredUse } from "./brokers";
 import { copyView, type SecretClipboard } from "./clipboard";
 import type { KeyringPassword } from "./custody";
 import { SecretUsesElsewhere } from "./elsewhere";
@@ -125,6 +126,8 @@ export type SecretsSettingsOptions = {
   keyringPassword?: KeyringPassword;
   /** Whether the store's prompt has a screen to show on now (`HostCapabilities["secrets"].screen`). */
   screen?: () => Promise<boolean>;
+  /** Tri-state Linux display reading: only `no` confirms a headless home for remote initialization. */
+  screenState?: () => Promise<ScreenReading>;
   /** Why this computer's own desktop cannot confirm the person (`HostCapabilities["secrets"].desktop`). */
   desktop?: () => Promise<SecretsDesktop | undefined>;
   recovery?: HostSecretsRecovery;
@@ -201,6 +204,10 @@ export type SecretsSettingsOptions = {
   controller?: (device: string) => boolean;
   /** A paired device's name, which a card naming where to confirm shows. */
   computerName?: (device: string) => string | undefined;
+  /** File reader for Give cleanup/sync ledgers beside `asksFile`; defaults to `readFile`. */
+  readGiveLedger?: (path: string) => Promise<string>;
+  /** Atomic rename for Give cleanup/sync ledgers beside `asksFile`; defaults to `rename`. */
+  renameGiveLedger?: (from: string, to: string) => Promise<void>;
   now?: ProtectedSecretsOptions["now"];
 };
 type Owner = { protected: ProtectedSecrets; requests: SecretRequests };
@@ -300,8 +307,9 @@ export class SecretsSettings {
       },
       ready: () => this.ready(),
       offerUse: (owner, request) => this.useOffers.offerUse(owner, request),
-      keepHidden: (input) => this.appServices.keepHidden(input),
-      forgetHidden: (ref) => this.appServices.forgetHidden(ref),
+      keepHiddenEntry: (input) => this.keepHiddenEntry(input),
+      forgetHidden: (ref, expected) => this.forgetHidden(ref, expected),
+      onAvailable: (listener) => this.onAvailable(listener),
       requesters: this.requesters,
     });
     this.appServices.registerBroker(this.gives.broker());
@@ -431,12 +439,17 @@ export class SecretsSettings {
       return { protected: protectedOwner, requests };
     });
     this.opening = opening;
+    let becameAvailable = false;
     try {
       const opened = await opening;
       const still = this.owner;
       if (still && still.protected.availability === opened.protected.availability) return still;
       for (const broker of this.appServices.brokers.values())
         opened.protected.registerBroker(broker);
+      opened.protected.setSkipReplaceCopy(
+        (entry) => this.gives.skipReplaceCopy(entry),
+        () => this.gives.ensureCleanupLoaded(),
+      );
       this.owner = opened;
       // Only Linux supplies the password probe, even when its store answers no.
       if (this.lockedStart === undefined) {
@@ -459,9 +472,13 @@ export class SecretsSettings {
         );
       this.gives.cutOff(opened.protected.cutOff());
       await this.appServices.sweepUnnamed(opened);
+      becameAvailable = opened.protected.availability === "available";
       return this.owner;
     } finally {
       if (this.opening === opening) this.opening = undefined;
+      // Never await consumer cleanup inside ready(): a cleanup listener that calls
+      // forgetHidden() -> ready() would deadlock against this.opening.
+      if (becameAvailable) queueMicrotask(() => void this.notifyAvailable());
     }
   }
 
@@ -571,9 +588,10 @@ export class SecretsSettings {
       message: this.message,
     };
     if (!owner) return empty;
+    const availability = await owner.protected.status();
+    if (availability === "available") await this.notifyAvailable();
     const authority = owner.protected.authority();
     const metadata = await owner.protected.metadata();
-    const availability = await owner.protected.status();
     // What the store lacks before Secrets can keep anything (`ProtectedSecrets.setup`).
     const setup = await owner.protected.setup(availability);
     const allows = await secretAllowsWhere(owner.protected);
@@ -591,6 +609,7 @@ export class SecretsSettings {
     const historyByRequest = new Map(history.map((item) => [item.request, item]));
     const seal = sealReading(this.options);
     const copyLocked = await lockedCopy(this.options, seal);
+    const remoteInitHere = await this.canInitFromWindow(owner, setup, allows);
     const snapshot: SecretsView = {
       ...empty,
       availability,
@@ -654,7 +673,15 @@ export class SecretsSettings {
         }),
       ),
       phones: this.enrollments.setups(),
-      ...this.enrollments.setupView(authority?.devices, allows === "here"),
+      ...this.enrollments.setupView(
+        authority?.devices,
+        allows === "here",
+        availability === "uninitialized" &&
+          !setup &&
+          allows !== "here" &&
+          (await this.isHeadless()),
+      ),
+      ...(remoteInitHere ? { remoteInitHere: true as const } : {}),
       ...copyView(
         this.options.clipboard,
         allows === "here",
@@ -725,6 +752,31 @@ export class SecretsSettings {
     return answer;
   }
 
+  private async isHeadless(): Promise<boolean> {
+    if (!this.options.screenState) return false;
+    return (await this.options.screenState().catch(() => "unknown")) === "no";
+  }
+
+  /**
+   * Single policy owner for whether a paired window may initialize an
+   * uninitialized Secrets store on first save: only a confirmed-headless Linux
+   * home whose store is open (no missing keyring/store) and where a crew
+   * secret can be allowed. Both `view()` (`remoteInitHere`) and `put()` read it.
+   */
+  private async canInitFromWindow(
+    owner: Owner | undefined,
+    setup?: SecretsView["setup"],
+    allows?: SecretsView["allows"],
+  ): Promise<boolean> {
+    if (!owner || !fromAnotherWindow()) return false;
+    if (owner.protected.availability !== "uninitialized") return false;
+    if (!(await this.isHeadless())) return false;
+    const missingSetup = setup === undefined ? await owner.protected.setup() : setup;
+    if (missingSetup) return false;
+    const where = allows === undefined ? await secretAllowsWhere(owner.protected) : allows;
+    return where !== "nowhere";
+  }
+
   private forgetCopy(): void {
     if (this.copied) clearTimeout(this.copied.timer);
     this.copied = null;
@@ -761,13 +813,22 @@ export class SecretsSettings {
     const value = Buffer.from(input.value);
     let saved: SecretsView["saved"];
     try {
-      // Setting storage up asks this computer's own system, so only its own window starts it.
+      // Setting storage up asks this computer's own system, so only its own window starts it,
+      // except on a confirmed-headless home whose open store allows a paired first save.
       const elsewhere = fromAnotherWindow();
-      const owner = await this.ready(!elsewhere);
       const replacing = input.expectedVersion !== 0 || input.expectedRevision !== null;
-      if (elsewhere && owner?.protected.availability === "uninitialized")
-        this.message = this.onlyThere();
-      else if (!owner) this.message = SECRETS_WORDS.disabled;
+      const current = elsewhere ? await this.ready() : undefined;
+      const remoteInit = !replacing && (await this.canInitFromWindow(current));
+      const initialize = !elsewhere || remoteInit;
+      const owner = await this.ready(initialize);
+      if (elsewhere && !remoteInit && owner?.protected.availability === "uninitialized") {
+        const headlessCrewOff =
+          !replacing &&
+          (await this.isHeadless()) &&
+          !(await owner.protected.setup()) &&
+          (await secretAllowsWhere(owner.protected)) === "nowhere";
+        this.message = headlessCrewOff ? SECRETS_CREW_OFF_WORDS.refused : this.onlyThere();
+      } else if (!owner) this.message = SECRETS_WORDS.disabled;
       // A new secret the crew could never use is not kept (docs/secrets.md,
       // "On a computer that cannot confirm you"); replacing one still is.
       else if (!replacing && (await secretAllowsWhere(owner.protected)) === "nowhere")
@@ -785,6 +846,7 @@ export class SecretsSettings {
                 ...namedSecrets(owner.protected.authority()),
                 ...owner.protected.history().flatMap((item) => item.secrets),
               ]));
+        let openVaultRefusal = false;
         const written =
           ref && !kept
             ? await owner.protected.putSecret(ref, input.label, value, {
@@ -792,6 +854,9 @@ export class SecretsSettings {
                 expectedVersion: input.expectedVersion,
                 expectedRevision: input.expectedRevision,
                 environment: input.environment,
+                onReplaceLedgerUnreadable: () => {
+                  openVaultRefusal = true;
+                },
               })
             : undefined;
         if (written) {
@@ -819,9 +884,13 @@ export class SecretsSettings {
               written.ref,
             ),
           );
+        } else if (openVaultRefusal) {
+          this.message = m.secretsAskUnavailable();
         } else {
           const current = (await owner.protected.metadata()).find((entry) => entry.ref === ref);
+          const available = (await owner.protected.status()) === "available";
           this.message =
+            available &&
             ref &&
             ((current?.version ?? 0) !== input.expectedVersion ||
               (current?.revision ?? null) !== input.expectedRevision)
@@ -888,13 +957,19 @@ export class SecretsSettings {
     this.offers.dropQuestion();
     const owner = await this.ready();
     if (!owner) return this.view();
+    const canInitHeadless =
+      action.kind === "ask-phone" &&
+      owner.protected.availability === "uninitialized" &&
+      !(await owner.protected.setup()) &&
+      !(await owner.protected.canConfirm()) &&
+      (await this.isHeadless());
     if (
       (remote &&
         action.kind === "cancel-phone" &&
         !this.enrollments.askedBy(action.paired, remote)) ||
       (remote &&
         action.kind === "ask-phone" &&
-        !(await this.enrollments.canAsk(owner.protected, remote))) ||
+        !(await this.enrollments.canAsk(owner.protected, remote, canInitHeadless))) ||
       (remote &&
         removal &&
         !owner.protected.authority()?.devices.some(({ paired }) => paired === remote))
@@ -938,7 +1013,12 @@ export class SecretsSettings {
           sealReading(this.options) === "recover"
         )
           await this.recovery.recoverSeal(owner, action.password.value, there);
-        else
+        else {
+          const headless = await this.isHeadless();
+          const neededOpen =
+            owner.protected.availability === "locked" ||
+            owner.protected.availability === "unavailable" ||
+            (await owner.protected.setup()) === "no-keyring";
           this.message = await unlockStorage(
             this.options,
             owner.protected,
@@ -946,6 +1026,15 @@ export class SecretsSettings {
             { remote, there },
             () => this.onlyThere(),
           );
+          if (action.password && this.message === null && (!remote || headless) && neededOpen) {
+            const reopened = await this.ready();
+            if (
+              reopened?.protected.availability === "uninitialized" &&
+              !(await reopened.protected.setup())
+            )
+              await this.ready(true);
+          }
+        }
         break;
       }
       case "review-use":
@@ -1045,9 +1134,18 @@ export class SecretsSettings {
         );
         break;
       }
-      case "ask-phone":
+      case "ask-phone": {
+        if (
+          owner.protected.availability === "uninitialized" &&
+          !(await owner.protected.setup()) &&
+          (!remote || canInitHeadless)
+        ) {
+          const initialized = await this.ready(true);
+          if (initialized?.protected.availability !== "available") break;
+        }
         this.enrollments.ask(action.paired, askingViewLists(SIGNED_SECRET_UPKEEP));
         break;
+      }
       case "cancel-phone":
         this.enrollments.cancel(action.paired);
         break;
@@ -1420,20 +1518,137 @@ export class SecretsSettings {
     this.gives.copiesReplaced(refs);
   }
 
-  broker(input: BrokeredUse, task?: string): Promise<UseReceipt> {
-    return this.appServices.broker(input, task);
+  async broker(input: BrokeredUse, task?: string): Promise<UseReceipt> {
+    const copied = structuredClone(input);
+    if (!validBrokeredUse(copied)) throw new Error("Invalid brokered request.");
+    const syncState = await this.gives.ensureSyncedForUse();
+    if (syncState !== "ready") return { request: copied.id, state: "unavailable" };
+    return this.appServices.broker(copied, task);
   }
 
   takeBrokerResult(request: string): Promise<unknown> {
     return this.appServices.takeBrokerResult(request);
   }
 
-  use(input: BrokeredUse): Promise<{ state: UseState; result?: unknown; why?: KeyUnavailable }> {
-    return this.appServices.use(input);
+  async use(
+    input: BrokeredUse,
+    options?: { reportMissing?: true },
+  ): Promise<{
+    state: UseState;
+    result?: unknown;
+    why?: KeyUnavailable;
+    missing?: readonly string[];
+    missingGenerations?: Readonly<Record<string, string>>;
+  }> {
+    const syncState = await this.gives.ensureSyncedForUse();
+    if (syncState !== "ready") return { state: "unavailable", why: syncState };
+    return this.appServices.use(input, options);
   }
 
-  keepHidden(input: HiddenEntryInput): Promise<string | undefined> {
+  confirmAbsence(
+    expectedGenerations: Readonly<Record<string, string>>,
+    expectedMissing: readonly string[],
+  ): Promise<"confirmed" | "locked" | "unreadable" | "changed"> {
+    return this.appServices.confirmAbsence(expectedGenerations, expectedMissing);
+  }
+
+  inspectEntries(refs: readonly string[]) {
+    return this.appServices.inspectEntries(refs);
+  }
+
+  private readonly keepHiddenEntries = new WeakMap<
+    HiddenEntryInput,
+    {
+      extra: {
+        inspectRef?: string;
+        avoidRef?: string;
+        onPick?: (ref: string) => void;
+        onWritten?: (identity: { ref: string; version: number; revision: string }) => void;
+        onAbort?: (ref: string) => void;
+      };
+      result?: {
+        ref: string;
+        version: number;
+        revision: string;
+        inspected?: HiddenEntryIdentityResult;
+      };
+    }
+  >();
+
+  async keepHidden(input: HiddenEntryInput): Promise<string | undefined> {
+    const pending = this.keepHiddenEntries.get(input);
+    if (pending) {
+      this.keepHiddenEntries.delete(input);
+      const result = await this.appServices.keepHiddenEntry({ ...input, ...pending.extra });
+      if (result) pending.result = result;
+      return result?.ref;
+    }
     return this.appServices.keepHidden(input);
+  }
+
+  async keepHiddenEntry(
+    input: HiddenEntryInput & {
+      inspectRef?: string;
+      avoidRef?: string;
+      onPick?: (ref: string) => void;
+      onWritten?: (identity: { ref: string; version: number; revision: string }) => void;
+      onAbort?: (ref: string) => void;
+    },
+  ): Promise<
+    | {
+        ref: string;
+        version: number;
+        revision: string;
+        inspected?: HiddenEntryIdentityResult;
+      }
+    | undefined
+  > {
+    const { inspectRef, avoidRef, onPick, onWritten, onAbort, ...base } = input;
+    const slot: {
+      extra: {
+        inspectRef?: string;
+        avoidRef?: string;
+        onPick?: (ref: string) => void;
+        onWritten?: (identity: { ref: string; version: number; revision: string }) => void;
+        onAbort?: (ref: string) => void;
+      };
+      result?: {
+        ref: string;
+        version: number;
+        revision: string;
+        inspected?: HiddenEntryIdentityResult;
+      };
+    } = {
+      extra: {
+        ...(inspectRef !== undefined ? { inspectRef } : {}),
+        ...(avoidRef !== undefined ? { avoidRef } : {}),
+        ...(onPick ? { onPick } : {}),
+        ...(onWritten ? { onWritten } : {}),
+        ...(onAbort ? { onAbort } : {}),
+      },
+    };
+    this.keepHiddenEntries.set(base, slot);
+    try {
+      const ref = await this.keepHidden(base);
+      if (!ref) return undefined;
+      if (slot.result && slot.result.ref === ref) return slot.result;
+      const looked = await this.appServices.hiddenEntryIdentity(ref);
+      if (looked.kind !== "entry") return undefined;
+      const inspected =
+        inspectRef !== undefined
+          ? await this.appServices.hiddenEntryIdentity(inspectRef)
+          : undefined;
+      return {
+        ...looked.identity,
+        ...(inspected ? { inspected } : {}),
+      };
+    } finally {
+      this.keepHiddenEntries.delete(base);
+    }
+  }
+
+  hiddenEntryIdentity(ref: string): Promise<HiddenEntryIdentityResult> {
+    return this.appServices.hiddenEntryIdentity(ref);
   }
 
   reference(label: string): Promise<string | undefined> {
@@ -1444,7 +1659,39 @@ export class SecretsSettings {
     return this.appServices.programKeys();
   }
 
-  forgetHidden(ref: string): Promise<boolean> {
-    return this.appServices.forgetHidden(ref);
+  private readonly availableListeners = new Set<() => Promise<void> | void>();
+  private notifyingAvailable: Promise<void> | undefined;
+
+  private async notifyAvailable(): Promise<void> {
+    if (this.availableListeners.size === 0) return;
+    if (this.notifyingAvailable) {
+      await this.notifyingAvailable;
+      return;
+    }
+    const run = (async () => {
+      for (const listener of [...this.availableListeners]) {
+        await Promise.resolve(listener()).catch(() => undefined);
+      }
+    })();
+    this.notifyingAvailable = run;
+    try {
+      await run;
+    } finally {
+      if (this.notifyingAvailable === run) this.notifyingAvailable = undefined;
+    }
+  }
+
+  onAvailable(listener: () => Promise<void> | void): () => void {
+    this.availableListeners.add(listener);
+    return () => {
+      this.availableListeners.delete(listener);
+    };
+  }
+
+  forgetHidden(
+    ref: string,
+    expected?: { version?: number; revision?: string; corruptDigest?: string },
+  ): Promise<boolean> {
+    return this.appServices.forgetHidden(ref, expected);
   }
 }

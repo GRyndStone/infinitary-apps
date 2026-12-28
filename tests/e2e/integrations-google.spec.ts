@@ -322,19 +322,22 @@ test("the Google row moves a sign-in to the person's own client by keys", async 
   const detail = tab.locator('[data-integration-client-detail="google"]');
   const setup = tab.locator('[data-integration-setup="google"]');
 
-  const signInAgain = row.getByRole("button", {
-    name: m.settingsIntegrationsSignInAgain(),
+  const setUpAgain = row.getByRole("button", {
+    name: m.integrationsGoogleSetUpAgain(),
     exact: true,
   });
 
-  await test.step("the sign-in on Infinitary's retired client asks to sign in again", async () => {
+  await test.step("the sign-in on Infinitary's retired client asks to set up again", async () => {
     await expect(row).toHaveAttribute("data-integration-state", "needs_reauth");
     await expect(state).toHaveCount(0);
-    await expect(signInAgain).toBeVisible();
+    await expect(row.locator("[data-integration-problem]")).toHaveText(
+      m.integrationsGoogleSetUpAgain(),
+    );
+    await expect(setUpAgain).toBeVisible();
   });
 
-  await test.step("Sign in again opens the setup, and a Web application client's file is refused", async () => {
-    await pressKey(signInAgain, "Enter");
+  await test.step("Set up again opens the setup, and a Web application client's file is refused", async () => {
+    await pressKey(setUpAgain, "Enter");
     await expect(setup).toBeFocused();
     await keepClientFile(
       setup,

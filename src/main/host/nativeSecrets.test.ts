@@ -1,3 +1,5 @@
+import type { Systemctl } from "@core/helper/serviceLifecycle";
+import type { ScreenReading } from "@core/host";
 import { describe, expect, it } from "vitest";
 import type { CustodyRead, CustodySlot, SecretCustody } from "../../core/secrets/custody";
 import type { UserDataChoice } from "../userDataDir";
@@ -7,10 +9,12 @@ import {
   darwinUnlock,
   type HostSecrets,
   interactiveUnlock,
+  NATIVE_SECRETS,
   type NativeSecretsPlatforms,
   nativeSecrets,
   SECRETS_CUSTODY_NAMES,
 } from "./nativeSecrets";
+import { sessionScreenState } from "./sessionScreen";
 
 // Intent: INF-1659, the captain's "Turn it on" - the person's own app builds
 // protected Secrets on macOS and Linux with the platform's native custody, and
@@ -76,21 +80,79 @@ describe("nativeSecrets", () => {
 
   // Intent: INF-10221's review: Linux custody asks the session's screen at each
   // Unlock and ask card, so the reading itself, not one value, reaches it.
-  it("hands Linux custody the desktop session's screen reading", () => {
+  it("hands Linux custody the desktop session's screen and tri-state screenState readings", async () => {
     const { stand } = platforms();
     const seen: (() => Promise<boolean>)[] = [];
+    const seenState: ((() => Promise<ScreenReading>) | undefined)[] = [];
     const screen = async () => false;
+    const screenState = async (): Promise<ScreenReading> => "no";
     nativeSecrets(
-      { platform: "linux", choice: own("release"), keychainFile: noFile, screen },
+      { platform: "linux", choice: own("release"), keychainFile: noFile, screen, screenState },
       {
         ...stand,
         linux: (name, host) => {
           seen.push(host.screen);
+          seenState.push(host.screenState);
           return stand.linux(name, host);
         },
       },
     );
     expect(seen).toEqual([screen]);
+    expect(seenState).toEqual([screenState]);
+
+    // Real Linux composition preserves tri-state distinction across headed, headless, and unconfirmed probes.
+    const headedState = sessionScreenState(
+      { DISPLAY: ":0" },
+      () => null,
+      async () => "no",
+    );
+    const failedProbe = sessionScreenState(
+      {},
+      () => Object.assign(async () => ({ ok: false, output: "" })) as Systemctl,
+      async () => "no",
+    );
+    const unconfirmedHeadless = sessionScreenState(
+      {},
+      () =>
+        Object.assign(async () => ({
+          ok: true,
+          output: "HOME=/home/lab\nXDG_RUNTIME_DIR=/run/user/1000\n",
+        })) as Systemctl,
+      async () => "unknown",
+    );
+    const headlessState = sessionScreenState(
+      {},
+      () =>
+        Object.assign(async () => ({
+          ok: true,
+          output: "HOME=/home/lab\nXDG_RUNTIME_DIR=/run/user/1000\n",
+        })) as Systemctl,
+      async () => "no",
+    );
+    const headedHost = NATIVE_SECRETS.linux(SECRETS_CUSTODY_NAMES.dev, {
+      screen: async () => (await headedState()) === "yes",
+      screenState: headedState,
+    });
+    const failedHost = NATIVE_SECRETS.linux(SECRETS_CUSTODY_NAMES.dev, {
+      screen: async () => (await failedProbe()) === "yes",
+      screenState: failedProbe,
+    });
+    const unconfirmedHost = NATIVE_SECRETS.linux(SECRETS_CUSTODY_NAMES.dev, {
+      screen: async () => (await unconfirmedHeadless()) === "yes",
+      screenState: unconfirmedHeadless,
+    });
+    const headlessHost = NATIVE_SECRETS.linux(SECRETS_CUSTODY_NAMES.dev, {
+      screen: async () => (await headlessState()) === "yes",
+      screenState: headlessState,
+    });
+    expect(await headedHost?.screenState?.()).toBe("yes");
+    expect(await headedHost?.screen?.()).toBe(true);
+    expect(await failedHost?.screenState?.()).toBe("unknown");
+    expect(await failedHost?.screen?.()).toBe(false);
+    expect(await unconfirmedHost?.screenState?.()).toBe("unknown");
+    expect(await unconfirmedHost?.screen?.()).toBe(false);
+    expect(await headlessHost?.screenState?.()).toBe("no");
+    expect(await headlessHost?.screen?.()).toBe(false);
   });
 
   it("opens no native store for an isolated or chosen folder, or off macOS, Linux and Windows", () => {

@@ -70790,6 +70790,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -71071,6 +71081,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -71321,6 +71340,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -71697,6 +71725,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -71978,6 +72016,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -72228,6 +72275,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -72545,6 +72601,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -72826,6 +72892,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -73076,6 +73151,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -73397,6 +73481,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -73678,6 +73772,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -73928,6 +74031,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -74636,6 +74748,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -74917,6 +75039,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -75167,6 +75298,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -75472,6 +75612,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -75753,6 +75903,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -76003,6 +76162,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -76324,6 +76492,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -76605,6 +76783,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -76855,6 +77042,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -77099,28 +77295,46 @@
           {
             "anyOf": [
               {
-                "type": "object",
-                "properties": {
-                  "connection": {
-                    "type": "string",
-                    "pattern": "^[a-z][a-z0-9-]{0,47}$"
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "connection": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]{0,47}$"
+                      }
+                    },
+                    "required": [
+                      "connection"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "add": {
+                        "type": "boolean",
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "add"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "connection"
-                ],
-                "additionalProperties": false
+                ]
               },
               {
                 "type": "object",
                 "properties": {
-                  "add": {
-                    "type": "boolean",
-                    "const": true
+                  "recovery": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
                   }
                 },
                 "required": [
-                  "add"
+                  "recovery"
                 ],
                 "additionalProperties": false
               }
@@ -77203,6 +77417,16 @@
                     "needs_reauth",
                     "unavailable",
                     "unknown"
+                  ]
+                },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
                   ]
                 },
                 "paused": {
@@ -77486,6 +77710,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -77736,6 +77969,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -78070,6 +78312,16 @@
                         "unknown"
                       ]
                     },
+                    "unavailableCause": {
+                      "type": "string",
+                      "enum": [
+                        "secrets-locked",
+                        "secrets-unreadable",
+                        "client-unreadable",
+                        "sign-in-unreadable",
+                        "unreachable"
+                      ]
+                    },
                     "paused": {
                       "type": "boolean"
                     },
@@ -78351,6 +78603,15 @@
                             "deleted_client"
                           ]
                         },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -78601,6 +78862,15 @@
                             "invalid_client",
                             "deleted_client"
                           ]
+                        },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
                         },
                         "retiring": {
                           "type": "boolean",
@@ -78984,6 +79254,16 @@
                         "unknown"
                       ]
                     },
+                    "unavailableCause": {
+                      "type": "string",
+                      "enum": [
+                        "secrets-locked",
+                        "secrets-unreadable",
+                        "client-unreadable",
+                        "sign-in-unreadable",
+                        "unreachable"
+                      ]
+                    },
                     "paused": {
                       "type": "boolean"
                     },
@@ -79265,6 +79545,15 @@
                             "deleted_client"
                           ]
                         },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -79515,6 +79804,15 @@
                             "invalid_client",
                             "deleted_client"
                           ]
+                        },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
                         },
                         "retiring": {
                           "type": "boolean",
@@ -79902,6 +80200,16 @@
                         "unknown"
                       ]
                     },
+                    "unavailableCause": {
+                      "type": "string",
+                      "enum": [
+                        "secrets-locked",
+                        "secrets-unreadable",
+                        "client-unreadable",
+                        "sign-in-unreadable",
+                        "unreachable"
+                      ]
+                    },
                     "paused": {
                       "type": "boolean"
                     },
@@ -80183,6 +80491,15 @@
                             "deleted_client"
                           ]
                         },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -80433,6 +80750,15 @@
                             "invalid_client",
                             "deleted_client"
                           ]
+                        },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
                         },
                         "retiring": {
                           "type": "boolean",
@@ -80744,6 +81070,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -81025,6 +81361,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -81275,6 +81620,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -81589,6 +81943,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -81870,6 +82234,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -82120,6 +82493,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -82485,6 +82867,16 @@
                         "unknown"
                       ]
                     },
+                    "unavailableCause": {
+                      "type": "string",
+                      "enum": [
+                        "secrets-locked",
+                        "secrets-unreadable",
+                        "client-unreadable",
+                        "sign-in-unreadable",
+                        "unreachable"
+                      ]
+                    },
                     "paused": {
                       "type": "boolean"
                     },
@@ -82766,6 +83158,15 @@
                             "deleted_client"
                           ]
                         },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
                         "retiring": {
                           "type": "boolean",
                           "const": true
@@ -83016,6 +83417,15 @@
                             "invalid_client",
                             "deleted_client"
                           ]
+                        },
+                        "unreadable": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "recovery": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
                         },
                         "retiring": {
                           "type": "boolean",
@@ -83386,6 +83796,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -83667,6 +84087,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -83917,6 +84346,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -84215,6 +84653,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -84496,6 +84944,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -84746,6 +85203,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
@@ -157615,6 +158081,10 @@
           "setUpHere": {
             "type": "boolean"
           },
+          "remoteInitHere": {
+            "type": "boolean",
+            "const": true
+          },
           "signedRecoveryHere": {
             "type": "boolean"
           },
@@ -158669,6 +159139,10 @@
           },
           "setUpHere": {
             "type": "boolean"
+          },
+          "remoteInitHere": {
+            "type": "boolean",
+            "const": true
           },
           "signedRecoveryHere": {
             "type": "boolean"
@@ -160243,6 +160717,10 @@
           },
           "setUpHere": {
             "type": "boolean"
+          },
+          "remoteInitHere": {
+            "type": "boolean",
+            "const": true
           },
           "signedRecoveryHere": {
             "type": "boolean"
@@ -215720,6 +216198,16 @@
                     "unknown"
                   ]
                 },
+                "unavailableCause": {
+                  "type": "string",
+                  "enum": [
+                    "secrets-locked",
+                    "secrets-unreadable",
+                    "client-unreadable",
+                    "sign-in-unreadable",
+                    "unreachable"
+                  ]
+                },
                 "paused": {
                   "type": "boolean"
                 },
@@ -216001,6 +216489,15 @@
                         "deleted_client"
                       ]
                     },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
                     "retiring": {
                       "type": "boolean",
                       "const": true
@@ -216251,6 +216748,15 @@
                         "invalid_client",
                         "deleted_client"
                       ]
+                    },
+                    "unreadable": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "recovery": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
                     },
                     "retiring": {
                       "type": "boolean",
