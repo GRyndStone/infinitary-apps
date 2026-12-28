@@ -247,4 +247,51 @@ describe("Headless Linux remote Secrets initialization", () => {
       expect(view.message).toBe(m.settingsSecretsOnlyThere({ mac: HOME_NAME }));
     }
   });
+
+  it("routes keepHiddenEntry through keepHidden while preserving exact written identity and inspection", async () => {
+    const f = fixture({ canConfirm: true });
+    const earlier = await f.settings.keepHiddenEntry({
+      label: "Google client",
+      value: Buffer.from("earlier-client-secret", "utf8"),
+    });
+    expect(earlier).toBeDefined();
+    if (!earlier) throw new Error("expected earlier hidden entry");
+
+    const observed: string[] = [];
+    const originalKeepHidden = f.settings.keepHidden.bind(f.settings);
+    vi.spyOn(f.settings, "keepHidden").mockImplementationOnce((input) => {
+      observed.push(input.label);
+      return originalKeepHidden(input);
+    });
+
+    const next = await f.settings.keepHiddenEntry({
+      label: "Google sign-in",
+      value: Buffer.from("fresh-refresh-token", "utf8"),
+      inspectRef: earlier.ref,
+      avoidRef: earlier.ref,
+    });
+    expect(observed).toEqual(["Google sign-in"]);
+    expect(next).toMatchObject({
+      version: 1,
+      inspected: {
+        kind: "entry",
+        identity: {
+          ref: earlier.ref,
+          version: earlier.version,
+          revision: earlier.revision,
+        },
+      },
+    });
+    expect(next?.ref).not.toBe(earlier.ref);
+    expect(next?.revision).toMatch(/^[a-f0-9]{64}$/);
+
+    // Overriding keepHidden to return undefined also stops keepHiddenEntry from publishing.
+    vi.spyOn(f.settings, "keepHidden").mockResolvedValueOnce(undefined);
+    expect(
+      await f.settings.keepHiddenEntry({
+        label: "Google sign-in",
+        value: Buffer.from("blocked-refresh-token", "utf8"),
+      }),
+    ).toBeUndefined();
+  });
 });

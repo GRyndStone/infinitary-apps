@@ -1556,11 +1556,37 @@ export class SecretsSettings {
     return this.appServices.inspectEntries(refs);
   }
 
-  keepHidden(input: HiddenEntryInput): Promise<string | undefined> {
+  private readonly keepHiddenEntries = new WeakMap<
+    HiddenEntryInput,
+    {
+      extra: {
+        inspectRef?: string;
+        avoidRef?: string;
+        onPick?: (ref: string) => void;
+        onWritten?: (identity: { ref: string; version: number; revision: string }) => void;
+        onAbort?: (ref: string) => void;
+      };
+      result?: {
+        ref: string;
+        version: number;
+        revision: string;
+        inspected?: HiddenEntryIdentityResult;
+      };
+    }
+  >();
+
+  async keepHidden(input: HiddenEntryInput): Promise<string | undefined> {
+    const pending = this.keepHiddenEntries.get(input);
+    if (pending) {
+      this.keepHiddenEntries.delete(input);
+      const result = await this.appServices.keepHiddenEntry({ ...input, ...pending.extra });
+      if (result) pending.result = result;
+      return result?.ref;
+    }
     return this.appServices.keepHidden(input);
   }
 
-  keepHiddenEntry(
+  async keepHiddenEntry(
     input: HiddenEntryInput & {
       inspectRef?: string;
       avoidRef?: string;
@@ -1577,7 +1603,48 @@ export class SecretsSettings {
       }
     | undefined
   > {
-    return this.appServices.keepHiddenEntry(input);
+    const { inspectRef, avoidRef, onPick, onWritten, onAbort, ...base } = input;
+    const slot: {
+      extra: {
+        inspectRef?: string;
+        avoidRef?: string;
+        onPick?: (ref: string) => void;
+        onWritten?: (identity: { ref: string; version: number; revision: string }) => void;
+        onAbort?: (ref: string) => void;
+      };
+      result?: {
+        ref: string;
+        version: number;
+        revision: string;
+        inspected?: HiddenEntryIdentityResult;
+      };
+    } = {
+      extra: {
+        ...(inspectRef !== undefined ? { inspectRef } : {}),
+        ...(avoidRef !== undefined ? { avoidRef } : {}),
+        ...(onPick ? { onPick } : {}),
+        ...(onWritten ? { onWritten } : {}),
+        ...(onAbort ? { onAbort } : {}),
+      },
+    };
+    this.keepHiddenEntries.set(base, slot);
+    try {
+      const ref = await this.keepHidden(base);
+      if (!ref) return undefined;
+      if (slot.result && slot.result.ref === ref) return slot.result;
+      const looked = await this.appServices.hiddenEntryIdentity(ref);
+      if (looked.kind !== "entry") return undefined;
+      const inspected =
+        inspectRef !== undefined
+          ? await this.appServices.hiddenEntryIdentity(inspectRef)
+          : undefined;
+      return {
+        ...looked.identity,
+        ...(inspected ? { inspected } : {}),
+      };
+    } finally {
+      this.keepHiddenEntries.delete(base);
+    }
   }
 
   hiddenEntryIdentity(ref: string): Promise<HiddenEntryIdentityResult> {
