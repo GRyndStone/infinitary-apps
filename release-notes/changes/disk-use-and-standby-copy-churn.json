@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "id": "disk-use-and-standby-copy-churn",
+      "kind": "fix",
+      "area": "other",
+      "title": "Lower disk use and fewer background writes while crewmates work",
+      "body": "Standby copies now batch Antigravity database updates, skip unchanged files, and omit transient Antigravity caches and logs. Antigravity write-ahead logs fold back when a session or kept sign-in check ends. Idle working copies stay within a 4 GB disk budget while preserving copies with unsaved git history or unverified directories, failed fresh starts and refused purges clean up their folders cleanly, and the alpha stall summary caps live locations.",
+      "noPicture": "Nothing on screen changes: the fix lowers background disk writes and storage use.",
+      "noDocsSite": "The docs site does not describe internal disk budgets, copy batching or stall summary limits.",
+      "provenance": { "origin": "change" }
+    }
+  ],
+  "exclusions": []
+}

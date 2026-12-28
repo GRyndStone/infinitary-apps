@@ -73,6 +73,37 @@ describe("the record's thread", () => {
     }
   });
 
+  it("skips Antigravity cache, crashes, log and acp-logs while keeping conversations", async () => {
+    const { userData, claudeDir } = record();
+    const agyCli = join(userData, "crewmates", "t1", "sessions", "antigravity", "antigravity-cli");
+    for (const folder of ["cache", "crashes", "log", "acp-logs", "conversations"])
+      mkdirSync(join(agyCli, folder), { recursive: true });
+    for (const folder of ["cache", "crashes", "log", "acp-logs"])
+      writeFileSync(join(agyCli, folder, "noise.log"), "churn");
+    writeFileSync(join(agyCli, "conversations", "c1.db"), "SQLite format 3\0");
+
+    const looks = new LookThread(recordPlaces(userData, claudeDir), () => {});
+    try {
+      const found: string[] = [];
+      await looks.look(PAGES, (paths) => found.push(...paths));
+      expect(found).toContain(
+        "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/c1.db",
+      );
+      for (const folder of ["cache", "crashes", "log", "acp-logs"]) {
+        expect(found).not.toContain(
+          `crewmates/t1/sessions/antigravity/antigravity-cli/${folder}/noise.log`,
+        );
+      }
+      const listed = listRecord(userData, claudeDir, { kinds: false })
+        .map((entry) => entry.path)
+        .filter((path) => !PAGES.includes(path))
+        .sort();
+      expect(found.sort()).toEqual(listed);
+    } finally {
+      looks.close();
+    }
+  });
+
   it("after its listing, a look finds only the files that appeared, changed or went", async () => {
     const { userData, claudeDir } = record();
     const looks = new LookThread(recordPlaces(userData, claudeDir), () => {});
@@ -120,6 +151,106 @@ describe("the record's thread", () => {
       const found: string[] = [];
       await looks.look(PAGES, (paths) => found.push(...paths));
       expect(found).toEqual(["fleet/personal/notes.md"]);
+    } finally {
+      looks.close();
+    }
+  });
+
+  it("tracks non-pages -wal sidecar changes without emitting sidecars or pages databases", async () => {
+    const { userData, claudeDir } = record();
+    const convDir = join(
+      userData,
+      "crewmates",
+      "t1",
+      "sessions",
+      "antigravity",
+      "antigravity-cli",
+      "conversations",
+    );
+    mkdirSync(convDir, { recursive: true });
+    const dbAbs = join(convDir, "c1.db");
+    const walAbs = `${dbAbs}-wal`;
+    const shmAbs = `${dbAbs}-shm`;
+    const dbRel = "crewmates/t1/sessions/antigravity/antigravity-cli/conversations/c1.db";
+    writeFileSync(dbAbs, "SQLite format 3\0");
+    utimesSync(dbAbs, 1_700_000_000, 1_700_000_000);
+    writeFileSync(walAbs, "");
+    utimesSync(walAbs, 1_700_000_000, 1_700_000_000);
+    writeFileSync(shmAbs, "shm");
+
+    const looks = new LookThread(recordPlaces(userData, claudeDir), () => {});
+    try {
+      // 9 baseline files + c1.db = 10; -wal and -shm are never counted or listed.
+      expect(await looks.list(PAGES)).toBe(10);
+      const listed = listRecord(userData, claudeDir, { kinds: false });
+      expect(await looks.bytes()).toBe(listed.reduce((sum, entry) => sum + entry.size, 0));
+
+      // Passive WAL append while parent .db size/mtime stay untouched emits only parent .db.
+      writeFileSync(walAbs, "wal-frame-1");
+      utimesSync(walAbs, 1_700_000_010, 1_700_000_010);
+      const afterAppend: string[] = [];
+      await looks.look(PAGES, (paths) => afterAppend.push(...paths));
+      expect(afterAppend).toEqual([dbRel]);
+
+      // Quiet second look emits nothing.
+      const quiet: string[] = [];
+      await looks.look(PAGES, (paths) => quiet.push(...paths));
+      expect(quiet).toEqual([]);
+
+      // Updating seen() with current wal facts keeps the next look quiet, while a later WAL
+      // append still emits only the parent .db.
+      writeFileSync(walAbs, "wal-frame-1+frame-2");
+      utimesSync(walAbs, 1_700_000_020, 1_700_000_020);
+      looks.seen([
+        [
+          dbRel,
+          {
+            size: 16,
+            mtimeMs: 1_700_000_000_000,
+            wal: { size: 19, mtimeMs: 1_700_000_020_000 },
+          },
+        ],
+      ]);
+      const afterSeen: string[] = [];
+      await looks.look(PAGES, (paths) => afterSeen.push(...paths));
+      expect(afterSeen).toEqual([]);
+
+      writeFileSync(walAbs, "wal-frame-1+frame-2+frame-3");
+      utimesSync(walAbs, 1_700_000_030, 1_700_000_030);
+      const afterSecondAppend: string[] = [];
+      await looks.look(PAGES, (paths) => afterSecondAppend.push(...paths));
+      expect(afterSecondAppend).toEqual([dbRel]);
+
+      // Changing both parent .db and -wal emits parent .db once (deduped).
+      writeFileSync(dbAbs, "SQLite format 3\0more");
+      utimesSync(dbAbs, 1_700_000_040, 1_700_000_040);
+      writeFileSync(walAbs, "wal-frame-4");
+      utimesSync(walAbs, 1_700_000_040, 1_700_000_040);
+      const afterBoth: string[] = [];
+      await looks.look(PAGES, (paths) => afterBoth.push(...paths));
+      expect(afterBoth).toEqual([dbRel]);
+
+      // Removing a non-empty -wal while parent .db is unchanged still emits parent .db once.
+      rmSync(walAbs);
+      const afterWalRemoved: string[] = [];
+      await looks.look(PAGES, (paths) => afterWalRemoved.push(...paths));
+      expect(afterWalRemoved).toEqual([dbRel]);
+
+      // Creating and removing an empty 0-byte -wal triggers no spurious emit.
+      writeFileSync(walAbs, "");
+      const afterEmptyCreate: string[] = [];
+      await looks.look(PAGES, (paths) => afterEmptyCreate.push(...paths));
+      expect(afterEmptyCreate).toEqual([]);
+      rmSync(walAbs);
+      const afterEmptyRemove: string[] = [];
+      await looks.look(PAGES, (paths) => afterEmptyRemove.push(...paths));
+      expect(afterEmptyRemove).toEqual([]);
+
+      // Pages-database -wal writes are never emitted by LookThread.
+      writeFileSync(join(userData, "firstmate.db-wal"), "pages-wal-growth-123456");
+      const afterPagesWal: string[] = [];
+      await looks.look(PAGES, (paths) => afterPagesWal.push(...paths));
+      expect(afterPagesWal).toEqual([]);
     } finally {
       looks.close();
     }

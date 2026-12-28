@@ -98,7 +98,13 @@ export async function removePurgedFolders(
         return false;
       },
     );
-    if (removed && close) holds?.release(folder.taskId);
+    if (removed) {
+      holds?.release(folder.taskId);
+    } else if (!close) {
+      // An idle task's folder that refused removal (such as EACCES or EBUSY)
+      // stays held so the next start's `removeLeftPurgedFolders` cleans it up.
+      holds?.hold([folder.taskId]);
+    }
   }
   return refusals;
 }

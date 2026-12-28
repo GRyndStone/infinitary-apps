@@ -1651,7 +1651,43 @@ A read of the database, begun in the turn that read the log to its end and held 
 A fold the thread failed runs on the main thread instead, right after the next read of the log in the same turn.
 A log that began again unread anyway starts a new stream.
 So does a change the home cannot keep on its disk, or a turn that could not read the record's changes: every copy then takes a full copy rather than miss one.
-Any other file of the record is a change when the watch on the record's folders names it, or when the look over the whole record, a minute after the last one ended, finds it changed: a file that only grew sends what it added, any other its whole content, and another database its own consistent copy, taken with SQLite's backup.
+Any other file of the record is a change when the watch on the record's folders names it,
+or when the look over the whole record,
+a minute after the last one ended,
+finds it changed:
+a file that only grew sends what it added,
+any other its whole content,
+and another database its own consistent copy,
+taken page by page through a fail-fast pinned SQLite backup (`backupDatabaseTo`,
+`src/core/standby/databaseChanges.ts`).
+Watch touches on a non-pages SQLite database (including bounded direct `-wal` inode watchers via `ExternalWalWatchers` up to `MAX_EXTERNAL_WAL_WATCHERS` and `LookThread` periodic `-wal` sidecar tracking that emits the parent database without copying `-wal`/`-shm` sidecars) coalesce behind a quiet window (`OTHER_DB_DEBOUNCE_MS`,
+10 s) and a ceiling (`OTHER_DB_MAX_WAIT_MS`,
+60 s,
+`DatabaseDebounce`),
+share one backup per `(stream, seq, path)` across concurrent followers (`SharedDatabaseBackups`),
+stream copies past half a piece as blobs (validated by streaming during restart recovery too),
+distinguish confirmed absence from read/staging/walk refusals (using a strict full-copy walk across both app-record and Claude roots and stating the source directly) so low disk space,
+unreadable directories or locks resolve the whole candidate batch before transferring blobs (bounding live local staging leases across passes and probes via `BATCH_STAGING_MAX_BYTES`,
+releasing later leases when an earlier touch needs scratch,
+committing a safe prefix when earlier entries hold local scratch,
+and probing a previously refused path first to avoid wasted uploads or repeated backups),
+retry with exponential backoff without emitting `gone`,
+sending a partial apply past the refusal,
+advancing `seq`,
+releasing `settled()` (including across log-eviction resyncs,
+receiver `APPLY` refusals,
+home log-write stream rotations with late old-stream `APPLY` replies ignored,
+and local `fullCopy()` staging or backup failures until catch-up or genuine loss of reach),
+or swapping an incomplete full copy while keeping the last complete `standby/copy/` untouched (writing `NO_COPY` before removing `redo.json` on a failed apply,
+settling or invalidating any prior `full.json` before a new full attempt writes into `incoming/`,
+rejecting any unresolved `redo.json` or `full.json` in `readStandbyState`,
+validating and laying out local takeover snapshots inside a shared `CopyAccess` read boundary,
+and looping short `writeSync` calls on in-place `pages` and `append` deltas),
+narrow batch coalescing when a wire-byte cutoff stops before a deferred touch while reusing unaffected snapshots and blob transfers across narrowing passes so no skipped touch is sealed past unread and no healthy database is backed up or sent twice,
+fall back to plain-file replication for non-SQLite `.db` files,
+invalidate descendant hashes in bounded time through a parent-indexed map (`PathIndex`/`SentIndex`) when a parent directory is removed,
+and send no file change when the backed-up SHA-256 matches what the follower already holds;
+`flush()` and `settled()` drain pending touches at once.
 What the home keeps of each file a copy holds is its size and SHA-256 alone, so a record of a million files costs the home a few hundred bytes a file, never its last bytes.
 A file that only grew is told by its last 4 KB and the hash's state at its end, kept only for the `ENDINGS_KEPT`, 1,024, file contents the home read or saw grow most recently and shared by every copy (`Endings`, `src/core/standby/known.ts`): the home then reads and hashes only what the file added.
 Each kept ending's last bytes sit in memory of their own, never a slice of Node's shared buffer pool (`tailAfter`): a slice would keep its whole pool block, 64 KB in Electron, so the 1,024 endings hold about 4 MB, not about 64 MB.
@@ -1663,6 +1699,7 @@ Each file the home sends a change of is read again as it is kept, and the thread
 A thread that fails or ends takes what it knew with it, so the home starts another, lists the record again, and every copy takes a full copy.
 The watch on the tasks' folders skips each task's temporary and move folders,
 the same `SKIPPED_IN_TASK` the record's walk skips,
+and Antigravity's transient cache, crash and log folders (`SKIPPED_IN_ANTIGRAVITY_CLI`),
 through the watch's own `ignore`,
 so Node's watch never enters them (`openWatches`,
 `src/core/standby/watchThread.ts`).

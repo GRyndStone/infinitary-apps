@@ -153,6 +153,27 @@ export const CLAUDE_PREFIX = "claude";
 /** A task's own folders that are this computer's only: its temporary files and a move's packs. */
 export const SKIPPED_IN_TASK = new Set(["temp", "move"]);
 
+/**
+ * Ephemeral Antigravity CLI subdirectories under `sessions/antigravity/antigravity-cli/`
+ * (runtime caches, crash dumps and logs) that belong only to this run and never
+ * cross in a home move or standby copy.
+ */
+export const SKIPPED_IN_ANTIGRAVITY_CLI = new Set(["cache", "crashes", "log", "acp-logs"]);
+
+/** Whether a record path inside `crewmates/<taskId>/...` is transient and skipped. */
+export function isSkippedTaskPath(path: string): boolean {
+  const parts = path.split("/");
+  if (parts[0] !== "crewmates") return false;
+  if (parts.length >= 3 && SKIPPED_IN_TASK.has(parts[2] ?? "")) return true;
+  return (
+    parts.length >= 6 &&
+    parts[2] === "sessions" &&
+    parts[3] === "antigravity" &&
+    parts[4] === "antigravity-cli" &&
+    SKIPPED_IN_ANTIGRAVITY_CLI.has(parts[5] ?? "")
+  );
+}
+
 /** What SQLite keeps beside a database, which a database's own backup already holds. */
 export const DATABASE_SIDECARS = ["-wal", "-shm", "-journal"] as const;
 
@@ -213,6 +234,8 @@ export const WALK_SLICE_MS = 8;
 export type WalkOptions = {
   kinds?: boolean;
   sliceMs?: number;
+  /** Throw on non-missing `lstat`/`readdir` errors instead of skipping unreadable entries. */
+  strict?: boolean;
 };
 
 /**
@@ -250,16 +273,22 @@ export async function listRecordInTurns(
   return found;
 }
 
+function isMissingWalkError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 function* recordEntries(
   userData: string,
   claudeDir: string | null,
-  { kinds = true }: { kinds?: boolean },
+  { kinds = true, strict = false }: { kinds?: boolean; strict?: boolean },
 ): Generator<RecordEntry> {
   function* add(abs: string, path: string): Generator<RecordEntry> {
     let facts: ReturnType<typeof lstatSync>;
     try {
       facts = lstatSync(abs);
-    } catch {
+    } catch (error) {
+      if (strict && !isMissingWalkError(error)) throw error;
       return;
     }
     if (facts.isDirectory()) {
@@ -283,14 +312,13 @@ function* recordEntries(
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (strict && !isMissingWalkError(error)) throw error;
       return;
     }
     for (const entry of entries) {
       const child = `${path}/${entry.name}`;
-      const parts = child.split("/");
-      if (parts[0] === "crewmates" && parts.length === 3 && SKIPPED_IN_TASK.has(entry.name))
-        continue;
+      if (isSkippedTaskPath(child)) continue;
       yield* add(join(dir, entry.name), child);
     }
   }
@@ -298,7 +326,14 @@ function* recordEntries(
   if (claudeDir)
     for (const [index, folder] of CLAUDE_FOLDERS.entries()) {
       const dir = join(claudeDir, "projects", encodeClaudeProjectDir(join(userData, folder)));
-      if (existsSync(dir)) yield* walk(dir, `${CLAUDE_PREFIX}/${index}`);
+      let facts: ReturnType<typeof lstatSync>;
+      try {
+        facts = lstatSync(dir);
+      } catch (error) {
+        if (strict && !isMissingWalkError(error)) throw error;
+        continue;
+      }
+      if (facts.isDirectory()) yield* walk(dir, `${CLAUDE_PREFIX}/${index}`);
     }
 }
 

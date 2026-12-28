@@ -18,7 +18,7 @@
  * the app can quit at, then starts again over the same database and folders.
  */
 
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -29,6 +29,7 @@ import {
   setup,
   tick,
 } from "../../../tests/helpers/crewHarness";
+import { freshDatabase } from "../../../tests/helpers/database";
 import { deferred } from "../../../tests/helpers/deferred";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
 import { stopPoints } from "../../../tests/helpers/stopPoints";
@@ -37,7 +38,7 @@ import { SessionRecordStore } from "../storage/sessionRecordStore";
 import { SettingsStore } from "../storage/settingsStore";
 import { TaskService } from "../tasks/taskService";
 import { PURGE_SETTLE_MS } from "./crewRuntime";
-import { PurgedFolderHolds, removeLeftPurgedFolders } from "./purgedFolders";
+import { PurgedFolderHolds, removeLeftPurgedFolders, removePurgedFolders } from "./purgedFolders";
 
 fakeCrewTimersEachTest();
 
@@ -272,4 +273,33 @@ describe("the next start after a quit that cut the retention purge's sessions sh
       expect(holds.held()).toEqual([]);
     },
   );
+
+  it("holds an idle purged task folder whose removal refused so the next start cleans it up", async () => {
+    const root = scratchDir("infinitary-purge-idle-refused-");
+    const crewmatesDir = join(root, "crewmates");
+    const evidence = join(crewmatesDir, "idle-refused", "evidence");
+    mkdirSync(evidence, { recursive: true });
+    writeFileSync(join(evidence, "pic.png"), "png");
+    const db = freshDatabase();
+    const tasks = new TaskService({ db });
+    const settings = new SettingsStore(db);
+    const holds = new PurgedFolderHolds(settings);
+    chmodSync(crewmatesDir, 0o500);
+    try {
+      const refusals = await removePurgedFolders(
+        [{ taskId: "idle-refused", dir: join(crewmatesDir, "idle-refused") }],
+        [],
+        PURGE_SETTLE_MS,
+        holds,
+      );
+      expect(refusals).toHaveLength(1);
+      expect(holds.held()).toEqual(["idle-refused"]);
+      expect(existsSync(join(crewmatesDir, "idle-refused"))).toBe(true);
+    } finally {
+      chmodSync(crewmatesDir, 0o700);
+    }
+    await removeLeftPurgedFolders(crewmatesDir, holds, (id) => tasks.get(id) !== undefined);
+    expect(existsSync(join(crewmatesDir, "idle-refused"))).toBe(false);
+    expect(holds.held()).toEqual([]);
+  });
 });

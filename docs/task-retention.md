@@ -188,7 +188,9 @@ An out-of-reach computer, or one that needs an update, is not reported as cleane
 Its first pass reads every closed task; a later one reads only the closes since the last pass and the tasks it could not clear.
 The Settings purge still removes the whole folder with the record.
 It lets every crewmate go first and waits up to `PURGE_SETTLE_MS` (10 seconds) for their sessions to close, since a closing session still writes its record's last lines into its task's `sessions/`; the folder of a session still closing then goes as it stands and again once the session closes, so a session that never closes leaves no more than it writes after that (`src/core/orchestrator/purgedFolders.ts`).
-The purge holds each task whose session it let go of in the settings table (`purged-task-folders`, `PurgedFolderHolds`) until a removal after that session's close.
+The purge holds each task whose session it let go of — and any idle task folder whose removal refused — in the settings table (`purged-task-folders`,
+`PurgedFolderHolds`) until a removal succeeds after any session closes.
+A failed fresh spawn whose task row is discarded (`CrewSessions.cleanupFailedSpawn`) records a targeted `PurgedFolderHolds` entry before dropping the task row and removes its provisioned task folder through `removePurgedFolders` so even a quit mid-cleanup leaves no orphan behind.
 So what a session still closing when the app quits wrote after the removal goes at the next start: each start removes the folder of every held task that has no record, lets go of a held task that still has one, and keeps holding a folder that refuses for the start after.
 A start removes no folder the purge did not hold, whatever record it lacks.
 A folder that refuses removal leaves every other task, every row and the rest of the purge to finish, and the purge then answers that refusal.

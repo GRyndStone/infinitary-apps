@@ -8,6 +8,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -77,7 +78,10 @@ export function readStandbyState(workDir: string): {
   seq: number;
   at: number | null;
 } {
-  const file = join(workDir, STANDBY_DIR, STATE_FILE);
+  const dir = join(workDir, STANDBY_DIR);
+  if (existsSync(join(dir, REDO_FILE)) || existsSync(join(dir, FULL_FILE)))
+    return { stream: null, seq: 0, at: null };
+  const file = join(dir, STATE_FILE);
   try {
     const state = stateSchema.parse(JSON.parse(readFileSync(file, "utf8")));
     return { stream: state.stream, seq: state.seq, at: state.at };
@@ -120,6 +124,14 @@ export type StandbyKeeperOptions = {
    * rename or remove what another reader holds open. Its own when absent.
    */
   access?: CopyAccess;
+  /** File-I/O seam for whole-blob verification and short-write delta tests; defaults to Node's sync I/O. */
+  blobIo?: {
+    readSync: typeof readSync;
+    readFileSync: typeof readFileSync;
+    writeSync?: typeof writeSync;
+  };
+  /** State-persistence seam for failed `NO_COPY` write tests; defaults to `writePrivate`. */
+  writeState?: (file: string, content: string) => void;
 };
 
 type ApplyOrder = {
@@ -175,10 +187,12 @@ export class StandbyKeeper {
    */
   private dropped = false;
   private readonly access: CopyAccess;
+  private readonly blobIo: NonNullable<StandbyKeeperOptions["blobIo"]>;
 
   constructor(private readonly options: StandbyKeeperOptions) {
     this.dir = join(options.workDir, STANDBY_DIR);
     this.access = options.access ?? new CopyAccess();
+    this.blobIo = options.blobIo ?? { readSync, readFileSync };
     this.recover();
     this.sweepLeft();
   }
@@ -318,7 +332,7 @@ export class StandbyKeeper {
     return join(this.dir, STANDBY_COPY, ...path.split("/"));
   }
 
-  private state(): State {
+  private rawState(): State {
     try {
       return stateSchema.parse(JSON.parse(readFileSync(this.at(STATE_FILE), "utf8")));
     } catch {
@@ -326,9 +340,17 @@ export class StandbyKeeper {
     }
   }
 
+  private state(): State {
+    if (existsSync(this.at(REDO_FILE)) || existsSync(this.at(FULL_FILE))) return NO_COPY;
+    return this.rawState();
+  }
+
   private writeState(state: State): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    writePrivate(this.at(STATE_FILE), `${JSON.stringify(state)}\n`);
+    const file = this.at(STATE_FILE);
+    const content = `${JSON.stringify(state)}\n`;
+    if (this.options.writeState) this.options.writeState(file, content);
+    else writePrivate(file, content);
   }
 
   private async hello(): Promise<StandbyHello> {
@@ -362,7 +384,7 @@ export class StandbyKeeper {
         const redo = standbyOrders[STANDBY_APPLY_ORDER].request.parse([
           JSON.parse(readFileSync(redoFile, "utf8")),
         ])[0];
-        const state = this.state();
+        const state = this.rawState();
         // Only an apply from where the copy stands is finished; any other is stale.
         if (state.stream === redo.stream && state.seq === redo.from) this.applyWhole(redo);
         else rmSync(redoFile, { force: true });
@@ -374,9 +396,16 @@ export class StandbyKeeper {
   }
 
   private dropCopy(): void {
-    rmSync(this.at(REDO_FILE), { force: true });
-    rmSync(this.at(FULL_FILE), { force: true });
-    this.writeState(NO_COPY);
+    // Write NO_COPY before deleting redo.json so a crash or failed write leaves
+    // redo.json on disk as the durable marker that copy/ is incomplete.
+    try {
+      this.writeState(NO_COPY);
+    } catch (error) {
+      // i18n-exempt: internal standby log line.
+      this.options.log(`could not clear standby state after failed apply: ${String(error)}`);
+      return;
+    }
+    for (const file of [REDO_FILE, FULL_FILE]) rmSync(this.at(file), { force: true });
   }
 
   private piece(order: { sha256: string; size: number; offset: number; data: string }): Promise<{
@@ -401,7 +430,7 @@ export class StandbyKeeper {
     if (order.offset + data.length > order.size) throw new Error("A piece runs past its blob.");
     const fd = openSync(part, existsSync(part) ? "r+" : "w+", 0o600);
     try {
-      writeSync(fd, data, 0, data.length, order.offset);
+      writeAllAtSync(fd, data, order.offset, this.blobIo.writeSync);
       if (order.offset + data.length < order.size) return { complete: false };
       ftruncateSync(fd, order.size);
       fsyncSync(fd);
@@ -444,7 +473,7 @@ export class StandbyKeeper {
       const part = `${done}.part`;
       const fd = openSync(part, "w", 0o600);
       try {
-        writeSync(fd, parts[index] as Buffer);
+        writeAllAtSync(fd, parts[index] as Buffer, 0, this.blobIo.writeSync);
       } finally {
         closeSync(fd);
       }
@@ -509,6 +538,38 @@ export class StandbyKeeper {
     }
   }
 
+  /**
+   * Finishes or durably invalidates an interrupted full-copy marker (`full.json`)
+   * before a new full-copy attempt may create or write into `incoming/`.
+   */
+  private settlePendingFull(): void {
+    const fullFile = this.at(FULL_FILE);
+    if (!existsSync(fullFile)) return;
+    let marked: State | null = null;
+    try {
+      marked = stateSchema.parse(JSON.parse(readFileSync(fullFile, "utf8")));
+    } catch {
+      marked = null;
+    }
+    if (marked) {
+      try {
+        this.finishSwap(marked, true);
+        return;
+      } catch {
+        // Fall through to durably invalidating state.json before deleting full.json.
+      }
+    }
+    // Write NO_COPY before removing full.json; if this also fails, throw so
+    // `full()` refuses without letting an incomplete `incoming/` coexist with `full.json`.
+    this.writeState(NO_COPY);
+    for (const file of [REDO_FILE, FULL_FILE]) rmSync(this.at(file), { force: true });
+    this.setAside(INCOMING);
+    this.setAside(OLD_COPY);
+    this.placed.clear();
+    this.incoming = null;
+    this.hashes.clear();
+  }
+
   private async full(order: {
     stream: string;
     seq: number;
@@ -518,6 +579,7 @@ export class StandbyKeeper {
     files: StandbyFile[];
   }): Promise<{ ok: boolean; swapped?: true }> {
     if (order.part === 0) {
+      this.settlePendingFull();
       // A list that filled its last order said nothing of its end (`lacks`).
       await this.pruneBlobs();
       // Files another run of the app put there: nothing vouches for their bytes.
@@ -607,6 +669,10 @@ export class StandbyKeeper {
 
   /** Puts the full copy in place of the old one, whichever step a restart stopped at. */
   private swapIn(marked: State): void {
+    this.finishSwap(marked, false);
+  }
+
+  private finishSwap(marked: State, keepBlobs: boolean): void {
     const incoming = this.at(INCOMING);
     const copy = this.at(STANDBY_COPY);
     if (existsSync(incoming)) {
@@ -615,13 +681,16 @@ export class StandbyKeeper {
         renameSync(copy, this.at(OLD_COPY));
       }
       renameSync(incoming, copy);
+      this.placed.clear();
+      this.incoming = null;
     }
-    rmSync(this.at(REDO_FILE), { force: true });
     this.writeState(marked);
+    rmSync(this.at(REDO_FILE), { force: true });
     this.setAside(OLD_COPY);
-    this.setAside(BLOBS);
+    if (!keepBlobs) this.setAside(BLOBS);
     rmSync(this.at(FULL_FILE), { force: true });
-    this.forget();
+    if (keepBlobs) this.hashes.clear();
+    else this.forget();
   }
 
   private apply(order: ApplyOrder): { ok: boolean; stream: string | null; seq: number } {
@@ -666,15 +735,26 @@ export class StandbyKeeper {
 
   private blobOf(sha256: string, used: string[]): Buffer {
     const blob = join(this.at(BLOBS), sha256);
-    const data = existsSync(blob) ? readFileSync(blob) : null;
+    const data = existsSync(blob) ? this.blobIo.readFileSync(blob) : null;
     // A blob this run cannot vouch for counts as here only when its bytes match its name.
     if (
       data === null ||
       (!this.trusted.has(sha256) && createHash("sha256").update(data).digest("hex") !== sha256)
     )
-      throw new Refused(`the blob ${sha256} it names is not here`);
+      throw missingBlob(sha256);
     used.push(sha256);
     return data;
+  }
+
+  private verifiedBlobSize(blob: string, sha256: string): number {
+    if (!existsSync(blob)) throw missingBlob(sha256);
+    if (this.trusted.has(sha256)) return statSync(blob).size;
+    // Stream in fixed chunks so restart recovery (`recover()`) never reads a
+    // multi-gigabyte whole-file blob into one Buffer.
+    const verified = hashFileStreamedSync(blob, this.blobIo.readSync);
+    if (verified.sha256 !== sha256) throw missingBlob(sha256);
+    this.trusted.add(sha256);
+    return verified.size;
   }
 
   private applyOne(change: StandbyChange, used: string[]): void {
@@ -695,7 +775,7 @@ export class StandbyKeeper {
         try {
           for (const page of pages) {
             if (page.data.length !== change.pageSize) throw new Refused("a page of another size");
-            writeSync(fd, page.data, 0, page.data.length, (page.pgno - 1) * change.pageSize);
+            writeAllAtSync(fd, page.data, (page.pgno - 1) * change.pageSize, this.blobIo.writeSync);
           }
           ftruncateSync(fd, change.dbPages * change.pageSize);
           fsyncSync(fd);
@@ -705,22 +785,22 @@ export class StandbyKeeper {
         return;
       }
       case "file": {
+        if (change.data !== undefined) {
+          const data = Buffer.from(change.data, "base64");
+          if (data.length !== change.size) throw wrongSize(change.path);
+          replaceWhole(file, (temp) => {
+            writeFileSync(temp, data, { mode: 0o600 });
+          });
+          return;
+        }
         const blob = join(this.at(BLOBS), change.sha256);
-        const clones =
-          change.data === undefined && this.trusted.has(change.sha256) && existsSync(blob);
-        const data = clones
-          ? null
-          : change.data !== undefined
-            ? Buffer.from(change.data, "base64")
-            : this.blobOf(change.sha256, used);
-        if ((data?.length ?? statSync(blob).size) !== change.size)
-          throw new Refused(`${change.path} arrived at another size`);
+        const size = this.verifiedBlobSize(blob, change.sha256);
+        if (size !== change.size) throw wrongSize(change.path);
         replaceWhole(file, (temp) => {
-          if (data) writeFileSync(temp, data, { mode: 0o600 });
-          else privateCopy(blob, temp);
+          privateCopy(blob, temp);
         });
         // Let go only once the whole apply is done, since a restart asks for it again.
-        if (clones) used.push(change.sha256);
+        used.push(change.sha256);
         return;
       }
       case "append": {
@@ -736,7 +816,7 @@ export class StandbyKeeper {
         if (size !== change.offset) throw new Refused(`${change.path} is not the size it was`);
         const fd = openSync(file, "r+");
         try {
-          writeSync(fd, data, 0, data.length, change.offset);
+          writeAllAtSync(fd, data, change.offset, this.blobIo.writeSync);
           fsyncSync(fd);
         } finally {
           closeSync(fd);
@@ -749,6 +829,54 @@ export class StandbyKeeper {
         return;
     }
   }
+}
+
+/** Chunk size used to stream-verify whole-file blobs on restart without buffering them whole. */
+export const BLOB_VERIFY_CHUNK_BYTES = 64 * 1024;
+
+function missingBlob(sha256: string): Refused {
+  return new Refused(`the blob ${sha256} it names is not here`);
+}
+
+function wrongSize(path: string): Refused {
+  return new Refused(`${path} arrived at another size`);
+}
+
+/** Writes every byte of `data` at `position`, looping on positive short writes and throwing on non-positive progress. */
+function writeAllAtSync(
+  fd: number,
+  data: Buffer,
+  position: number,
+  writeChunk: typeof writeSync = writeSync,
+): void {
+  let written = 0;
+  while (written < data.length) {
+    const n = writeChunk(fd, data, written, data.length - written, position + written);
+    if (n <= 0) throw new Error("short write");
+    written += n;
+  }
+}
+
+/** Hashes a file in fixed-size chunks without reading the whole file into memory. */
+function hashFileStreamedSync(
+  path: string,
+  readChunk: typeof readSync,
+): { size: number; sha256: string } {
+  const hash = createHash("sha256");
+  const chunk = Buffer.allocUnsafe(BLOB_VERIFY_CHUNK_BYTES);
+  const fd = openSync(path, "r");
+  let size = 0;
+  try {
+    for (;;) {
+      const read = readChunk(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      hash.update(read === chunk.length ? chunk : chunk.subarray(0, read));
+      size += read;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return { size, sha256: hash.digest("hex") };
 }
 
 /** Puts a file in place whole: written beside it, flushed to disk, then renamed over it. */

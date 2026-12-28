@@ -8,6 +8,8 @@
  * (tests/helpers/crewHarness.ts) and reads the record, its moves, the cards
  * and the first mate's wakes.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { forgeSignInCardId } from "@shared/forges";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -17,8 +19,10 @@ import {
   setup,
   tick,
 } from "../../../tests/helpers/crewHarness";
+import { SettingsStore } from "../storage/settingsStore";
 import { TaskProtocol } from "../tasks/taskProtocol";
 import { ForgeAuthRequiredError } from "../workspace/forgeAuth";
+import { PurgedFolderHolds, removeLeftPurgedFolders } from "./purgedFolders";
 import { startFailureReason } from "./starts";
 import { renderWake } from "./wakes";
 
@@ -178,6 +182,100 @@ describe("a start that began no crewmate", () => {
     ).rejects.toThrow(BRANCH_TAKEN);
     expect(tasks.get("review")).toBeUndefined();
     expect(supervisor.facts.crewCounts()).toMatchObject({ working: 0, idle: 0 });
+  });
+
+  it("removes a provisioned task folder when a fresh spawn fails during session open", async () => {
+    let holds!: PurgedFolderHolds;
+    const ctx = setup(fakeCrewmate(), {
+      purgedFolders: (db) => {
+        holds = new PurgedFolderHolds(new SettingsStore(db));
+        return holds;
+      },
+    });
+    const { supervisor, tasks, sessions, paths } = ctx;
+    tasks.create({
+      id: "failed-open",
+      title: "Failed open",
+      prompt: "read it",
+      repoId: null,
+      status: "active",
+    });
+    vi.mocked(sessions.open).mockRejectedValueOnce(new Error("session open refused"));
+    await expect(
+      supervisor.starts.startTask({
+        taskId: "failed-open",
+        title: "Failed open",
+        brief: "read it",
+        repoId: null,
+        routed: undefined,
+        fresh: true,
+      }),
+    ).rejects.toThrow("session open refused");
+    expect(tasks.get("failed-open")).toBeUndefined();
+    expect(existsSync(join(paths.crewmatesDir, "failed-open"))).toBe(false);
+    expect(holds.held()).toEqual([]);
+  });
+
+  it("holds a failed fresh spawn's task folder before discarding its row so a quit mid-cleanup still removes it on boot", async () => {
+    let holds!: PurgedFolderHolds;
+    const ctx = setup(fakeCrewmate(), {
+      purgedFolders: (db) => {
+        holds = new PurgedFolderHolds(new SettingsStore(db));
+        return holds;
+      },
+    });
+    const { supervisor, tasks, sessions, workspace, repos, paths } = ctx;
+    const { repo } = await repos.setup({ kind: "init", name: "notes" });
+    tasks.create({
+      id: "failed-quit",
+      title: "Failed quit",
+      prompt: "read it",
+      repoId: repo.id,
+      status: "active",
+    });
+    vi.mocked(sessions.open).mockRejectedValueOnce(new Error("session open refused"));
+    const observedDuringWorktreeCleanup: {
+      rowExists: boolean;
+      folderExists: boolean;
+      held: string[];
+    }[] = [];
+    let releaseWorktreeCleanup!: () => void;
+    const worktreePause = new Promise<void>((resolve) => {
+      releaseWorktreeCleanup = resolve;
+    });
+    vi.mocked(workspace.removeTaskWorktree).mockImplementationOnce(async () => {
+      observedDuringWorktreeCleanup.push({
+        rowExists: tasks.get("failed-quit") !== undefined,
+        folderExists: existsSync(join(paths.crewmatesDir, "failed-quit")),
+        held: holds.held(),
+      });
+      await worktreePause;
+    });
+
+    const failing = supervisor.starts.startTask({
+      taskId: "failed-quit",
+      title: "Failed quit",
+      brief: "read it",
+      repoId: repo.id,
+      routed: undefined,
+      fresh: true,
+    });
+    await vi.waitFor(() => expect(observedDuringWorktreeCleanup).toHaveLength(1));
+    // Between discardFailedSpawn and removePurgedFolders, the row is gone, the folder
+    // is still on disk, and the targeted hold is already persisted in settings.
+    expect(observedDuringWorktreeCleanup[0]).toEqual({
+      rowExists: false,
+      folderExists: true,
+      held: ["failed-quit"],
+    });
+    // Simulate a reboot before removePurgedFolders ran: boot cleans up the held folder.
+    await removeLeftPurgedFolders(paths.crewmatesDir, holds, (id) => tasks.get(id) !== undefined);
+    expect(existsSync(join(paths.crewmatesDir, "failed-quit"))).toBe(false);
+    expect(holds.held()).toEqual([]);
+
+    releaseWorktreeCleanup();
+    await expect(failing).rejects.toThrow("session open refused");
+    expect(holds.held()).toEqual([]);
   });
 
   // INF-3060: a start the first mate asked for that failed stays open for its go.

@@ -495,7 +495,30 @@ and gets its index and those files before its switch (`finishIndex`);
 the pool pins that commit on `refs/worktree/infinitary/handed-over` before moving the tree and a start drops the pin once on the task branch,
 even on reuse.
 `tests/helpers/stopPoints.ts` enumerates each operation's restart boundaries, including the hand-over journal's writes, the files in a reply or steer and the purge's session boundaries; `gitStops.ts` pauses a start or clone before a Git write without unwinding into error cleanup.
-Idle slots are bounded per repository, in total and by age, and boot finishes any return a quit interrupted.
+Idle slots are bounded per repository,
+in total,
+by combined disk bytes (`MAX_IDLE_BYTES`,
+4 GiB,
+measured through `plainFs` without following symbolic links;
+slots with a device boundary or unreadable subtree are refused rather than counted as zero bytes or deleted across boundaries) and by age,
+and boot finishes any return a quit interrupted.
+Before retiring any parked slot (including budget,
+age,
+pristine,
+failed warm-acquire,
+or boot-sweep disposals) or stripping `node_modules`,
+the pool validates every ancestor segment below the trusted pool root and every descendant subtree against symlinks,
+device boundaries,
+and unreadable entries (`validateWithinPoolRoot`,
+`slotRemovalRefusal`) — including `returning-*` entries and target folders before any `park` detach/move,
+`finishReturn` `reset --hard`/`clean` mutation,
+or `WorkspaceService` task-close removal/trash fallback (`retireTaskWorktree`,
+`removeTaskWorktree`,
+`discardDir`) — and verifies that its `HEAD` and any handover ref are reachable from common repository refs with no custom worktree-local ref (`slotHasUnreachableHistory`),
+skipping protected worktree-local refs (including distinct pre-existing handover markers) in `acquire` without moving or retiring them,
+pinning any unreachable detached `HEAD` on a verified durable `refs/infinitary/pool-preserved/<sha>` ref before moving,
+and undoing only a handover marker that attempt installed;
+otherwise it keeps the checkout and refs intact and strips only verified git-ignored `node_modules` trees (`stripSlotDependencyTrees`).
 A tree the pool cannot give is **cloned where the disk clones** (APFS on a Mac; `src/core/workspace/worktreeSeeds.ts`, issue #276) from one clean detached checkout per repository kept in `userData/worktree-seeds/<repo key>`, so its tracked files share blocks with that checkout until either side changes one; a clone git does not read clean falls back to `git worktree add`.
 
 ### A task's branch

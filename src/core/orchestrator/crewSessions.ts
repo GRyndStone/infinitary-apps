@@ -54,7 +54,12 @@ import { waitsForItsOpen } from "./crewFacts";
 import { foldRecoveryText, foldTold, heardFold } from "./crewFolds";
 import { CrewHandover } from "./crewHandover";
 import { crewHostedTools } from "./crewHostedTools";
-import type { InterruptSource, MoveTarget, TaskRuntime } from "./crewRuntime";
+import {
+  type InterruptSource,
+  type MoveTarget,
+  PURGE_SETTLE_MS,
+  type TaskRuntime,
+} from "./crewRuntime";
 import {
   type CrewmateRestart,
   type CrewmateSpec,
@@ -72,6 +77,7 @@ import { CrewTurn } from "./crewTurn";
 import { customConnectionGone } from "./customConnection";
 import { notePersonalRead } from "./personalRead";
 import { premiumWaitAt } from "./premiumHold";
+import { removePurgedFolders } from "./purgedFolders";
 import { keptOn, reopenedOn } from "./reopenedOn";
 import { noteOpenedAt, openOnLane } from "./repairConversations";
 import { foldStandingWords, restartStanding, rowsWithStanding } from "./restartStanding";
@@ -719,14 +725,35 @@ export class CrewSessions {
 
   async cleanupFailedSpawn(task: TaskRuntime): Promise<void> {
     await task.unsubscribe?.();
+    const closing = task.session?.closed();
     task.session?.dispose();
     this.core.tasks.delete(task.id);
     this.core.cards.deleteRowsForTask(task.id);
-    if (this.core.options.tasks.get(task.id)) {
+    const hadRow = this.core.options.tasks.get(task.id) !== undefined;
+    if (hadRow) {
+      // Record a targeted hold before dropping the task row so a quit before
+      // `removePurgedFolders` completes still cleans up `crewmates/<taskId>/` on boot.
+      this.core.options.purgedFolders?.hold([task.id]);
       this.core.options.tasks.archive.discardFailedSpawn(task.id);
     }
     if (task.workspace) {
       await this.core.options.workspace.removeTaskWorktree(task.workspace).catch(() => {});
+    }
+    // `openBound` provisions `crewmates/<taskId>/` before session open; only remove
+    // it when this failed fresh spawn owned and discarded the task row.
+    if (hadRow) {
+      await removePurgedFolders(
+        [
+          {
+            taskId: task.id,
+            dir: join(this.core.options.paths.crewmatesDir, task.id),
+            ...(closing ? { closed: closing } : {}),
+          },
+        ],
+        [],
+        PURGE_SETTLE_MS,
+        this.core.options.purgedFolders,
+      );
     }
     this.core.cards.scheduleBroadcast();
     this.core.facts.broadcastCrewCounts();

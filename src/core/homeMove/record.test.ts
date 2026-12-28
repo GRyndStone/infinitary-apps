@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import { createReadStream, mkdirSync, type ReadStream, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, mkdirSync, type ReadStream, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import { encodeClaudeProjectDir } from "../claude/claudeTranscript";
 import { recordLooksHere, recordPlaces } from "../standby/lookThread";
 import { keptJobsFile } from "../tasks/keptJobs";
 import { taskStopsCommand } from "../tasks/taskStops";
-import { crossesInMove, hashFile, listRecord, toRecordPath } from "./record";
+import { crossesInMove, hashFile, listRecord, listRecordInTurns, toRecordPath } from "./record";
 
 /**
  * INF-4260's plan, piece 11: Windows refuses to rename or remove a folder
@@ -109,5 +110,64 @@ describe("the kept jobs and stops in the record", () => {
       "crewmates/task-1/sessions/one.jsonl",
       "crewmates/task-1/stops.json",
     ]);
+  });
+
+  it("skips Antigravity transient cache, crash and log subfolders while keeping conversations and evidence", () => {
+    const userData = scratchDir("infinitary-record-agy-skip-");
+    const agyCli = join(
+      userData,
+      "crewmates",
+      "task-1",
+      "sessions",
+      "antigravity",
+      "antigravity-cli",
+    );
+    for (const skipped of ["cache", "crashes", "log", "acp-logs"]) {
+      mkdirSync(join(agyCli, skipped), { recursive: true });
+      writeFileSync(join(agyCli, skipped, "transient.log"), "churn");
+    }
+    mkdirSync(join(agyCli, "conversations"), { recursive: true });
+    writeFileSync(join(agyCli, "conversations", "c1.db"), "SQLite format 3\0");
+    writeFileSync(join(agyCli, "conversation_summaries.db"), "SQLite format 3\0");
+    mkdirSync(join(agyCli, "brain"), { recursive: true });
+    writeFileSync(join(agyCli, "brain", "notes.md"), "kept");
+    mkdirSync(join(userData, "crewmates", "task-1", "evidence", "cache"), { recursive: true });
+    writeFileSync(join(userData, "crewmates", "task-1", "evidence", "cache", "kept.txt"), "kept");
+
+    const expected = [
+      "crewmates/task-1/evidence/cache/kept.txt",
+      "crewmates/task-1/sessions/antigravity/antigravity-cli/brain/notes.md",
+      "crewmates/task-1/sessions/antigravity/antigravity-cli/conversation_summaries.db",
+      "crewmates/task-1/sessions/antigravity/antigravity-cli/conversations/c1.db",
+    ];
+    expect(
+      listRecord(userData, null, { kinds: false })
+        .map(({ path }) => path)
+        .sort(),
+    ).toEqual(expected);
+    expect(recordLooksHere(recordPlaces(userData, null)).look([]).sort()).toEqual(expected);
+  });
+
+  it("throws on unreadable Claude projects ancestors under strict walk instead of silently omitting transcripts", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const userData = scratchDir("infinitary-record-claude-strict-");
+    const claudeDir = scratchDir("infinitary-record-claude-dir-");
+    const projectsDir = join(claudeDir, "projects");
+    const encoded = join(projectsDir, encodeClaudeProjectDir(join(userData, "firstmate")));
+    mkdirSync(encoded, { recursive: true });
+    writeFileSync(join(encoded, "s1.jsonl"), '{"ok":true}\n');
+
+    const before = await listRecordInTurns(userData, claudeDir, { kinds: false, strict: true });
+    expect(before.map((e) => e.path)).toEqual(["claude/1/s1.jsonl"]);
+
+    chmodSync(projectsDir, 0o000);
+    try {
+      await expect(
+        listRecordInTurns(userData, claudeDir, { kinds: false, strict: true }),
+      ).rejects.toThrow();
+      expect(listRecord(userData, claudeDir, { kinds: false })).toEqual([]);
+    } finally {
+      chmodSync(projectsDir, 0o700);
+    }
   });
 });

@@ -58,7 +58,13 @@ import {
   linkAgyOwnSignIn,
   unlinkAntigravityToken,
 } from "./antigravityFolder";
-import { antigravityCrewHome } from "./antigravityHomes";
+import {
+  acquireCrewHome,
+  antigravityCrewHome,
+  crewRecordTrustedRoot,
+  releaseCrewHome,
+  waitForCrewHomeCheckpoint,
+} from "./antigravityHomes";
 import { antigravityInstructionsText } from "./antigravityInstructions";
 import { currentModelOf, promptBlocks, updatedModelChoice } from "./antigravityPrompts";
 import { AntigravityRecord } from "./antigravityRecord";
@@ -327,6 +333,8 @@ export class AntigravitySession implements ModelSession {
   private readonly own: ReadonlySet<string>;
   /** The field descriptions the served schemas leave out, carried by the instructions. */
   private readonly fieldGuide: string;
+  /** The task's `crewHome` once an `agy` process started there, so detach/dispose await its WAL checkpoint. */
+  private lastCrewHome: string | undefined;
   private readonly retirement: { promise: Promise<void>; resolve: () => void };
   /** The shell commands the program runs for the agent, for the audit stream alone. */
   private readonly shells: ShellCalls;
@@ -499,6 +507,7 @@ export class AntigravitySession implements ModelSession {
     const live = this.live;
     this.live = undefined;
     await live?.acp.close();
+    if (this.lastCrewHome) await waitForCrewHomeCheckpoint(this.lastCrewHome);
   }
 
   dispose(): void {
@@ -513,6 +522,7 @@ export class AntigravitySession implements ModelSession {
     void (async () => {
       await this.attaching?.catch(() => undefined);
       await Promise.all([live?.acp.close(), this.live?.acp.close(), this.toolServer.stop()]);
+      if (this.lastCrewHome) await waitForCrewHomeCheckpoint(this.lastCrewHome);
       this.retirement.resolve();
     })();
   }
@@ -542,9 +552,10 @@ export class AntigravitySession implements ModelSession {
     let launch = found;
     let launchEnv = env;
     let ownSignInLink: string | undefined;
+    let crewHome: string;
     if (accountGeminiDir) {
       if (!hasAntigravityTokenFile(accountGeminiDir)) throw signedOut();
-      const crewHome = await this.crewHome();
+      crewHome = await this.crewHome();
       const built = buildAgyFolderLaunch({
         kind: "crewmate",
         baseArgs: found.args,
@@ -556,7 +567,7 @@ export class AntigravitySession implements ModelSession {
       launch = { command: found.command, args: built.args };
       launchEnv = built.env;
     } else {
-      const crewHome = await this.crewHome();
+      crewHome = await this.crewHome();
       // On agy's own sign-in: a link to an account folder from before, or a
       // token agy's fallback wrote into the task's folder, goes first.
       if (keepsOneAccount(ANTIGRAVITY_PROVIDER_ID)) {
@@ -565,6 +576,9 @@ export class AntigravitySession implements ModelSession {
       } else unlinkAntigravityToken(crewHome);
       launch = { ...found, args: [...found.args, "--gemini-dir", crewHome] };
     }
+    await acquireCrewHome(crewHome);
+    this.lastCrewHome = crewHome;
+    const crewTrustedRoot = crewRecordTrustedRoot(this.recordDir);
     if (ownSignInLink)
       programsOnLink.set(ownSignInLink, (programsOnLink.get(ownSignInLink) ?? 0) + 1);
     let acp: AcpConnection;
@@ -584,6 +598,7 @@ export class AntigravitySession implements ModelSession {
         (method, params) => this.answerRequest(method, params),
       );
     } catch (caught) {
+      releaseCrewHome(crewHome, false);
       if (ownSignInLink) releaseLink(ownSignInLink);
       throw caught;
     }
@@ -597,6 +612,7 @@ export class AntigravitySession implements ModelSession {
       releaseRoot?.();
       this.onExit(acp);
       if (ownSignInLink) releaseLink(ownSignInLink);
+      releaseCrewHome(crewHome, true, crewTrustedRoot);
     });
     this.startup = { acp, models: new Map(), levels: new Map() };
     try {

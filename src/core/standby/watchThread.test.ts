@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
-import { SKIPPED_IN_TASK } from "../homeMove/record";
+import { SKIPPED_IN_ANTIGRAVITY_CLI, SKIPPED_IN_TASK } from "../homeMove/record";
 import { type WatchHeard, type WatchPlace, WatchThread, watchHere } from "./watchThread";
 
 /**
@@ -31,13 +31,18 @@ function tasksFolder(): string {
 const ways: [string, (places: WatchPlace[], opened: Opened) => () => void][] = [
   [
     "on the main thread",
-    (places, opened) => watchHere(places, [...SKIPPED_IN_TASK], heardInto(opened)),
+    (places, opened) =>
+      watchHere(places, [...SKIPPED_IN_TASK], heardInto(opened), [...SKIPPED_IN_ANTIGRAVITY_CLI]),
   ],
   [
     "on a thread of its own",
     (places, opened) => {
-      const thread = new WatchThread(places, [...SKIPPED_IN_TASK], heardInto(opened), (why) =>
-        opened.failed.push(why),
+      const thread = new WatchThread(
+        places,
+        [...SKIPPED_IN_TASK],
+        heardInto(opened),
+        (why) => opened.failed.push(why),
+        [...SKIPPED_IN_ANTIGRAVITY_CLI],
       );
       return () => thread.close();
     },
@@ -125,6 +130,36 @@ describe.each(ways)("the watch on tasks' folders %s", (_way, open) => {
       const unnamed = () => files.filter((abs) => abs.startsWith(removed) && !named(abs));
       await vi.waitFor(() => expect(unnamed()).toHaveLength(0), { interval: 10 });
     }
+    expect(opened.failed).toEqual([]);
+  });
+
+  it("ignores Antigravity transient cache, crash and log folders while naming conversation databases", async () => {
+    const crewmates = tasksFolder();
+    const agyCli = join(crewmates, "t1", "sessions", "antigravity", "antigravity-cli");
+    for (const folder of ["cache", "crashes", "log", "acp-logs", "conversations"])
+      mkdirSync(join(agyCli, folder), { recursive: true });
+    const opened: Opened = { heard: new Set(), lost: 0, failed: [] };
+    closing.push(open([{ dir: crewmates, recursive: true, inTasks: true }], opened));
+    await heardWrite(opened, join(crewmates, "t1", "evidence", "ready.log"));
+    opened.heard.clear();
+
+    for (const folder of ["cache", "crashes", "log", "acp-logs"]) {
+      writeFileSync(join(agyCli, folder, "noise.log"), "churn");
+    }
+    const convDb = join(agyCli, "conversations", "c1.db");
+    await heardWrite(opened, convDb);
+
+    const skippedHeard = [...opened.heard]
+      .map((abs) => relative(crewmates, abs).split(sep))
+      .filter(
+        (parts) =>
+          parts[1] === "sessions" &&
+          parts[2] === "antigravity" &&
+          parts[3] === "antigravity-cli" &&
+          SKIPPED_IN_ANTIGRAVITY_CLI.has(parts[4] ?? ""),
+      );
+    expect(skippedHeard).toEqual([]);
+    expect(opened.heard.has(convDb)).toBe(true);
     expect(opened.failed).toEqual([]);
   });
 });

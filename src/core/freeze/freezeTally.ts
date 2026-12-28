@@ -61,6 +61,31 @@ export type SampledStall = z.infer<typeof sampledStallSchema>;
 /** The sampled stalls each version keeps: the unfinished ones first, then the longest. */
 export const SAMPLED_STALLS_MAX = 20;
 
+/**
+ * The locations a version's summary lists, those with the most time first.
+ * One alpha's 6,500 locations made a saved report of 13.46 million characters
+ * (INF-17426). In the 25 longest summaries one computer had kept, 200 held
+ * about half or more of the version's stall time, and each later location
+ * under a thousandth of it.
+ */
+export const SUMMARY_LOCATIONS_MAX = 200;
+
+/**
+ * Maximum distinct call locations kept live per version in `freeze-tally.json`.
+ * Above this bound, lowest-`stallMs` locations fold into `otherLocations` so
+ * long-running versions stay bounded on disk while keeping headroom above
+ * `SUMMARY_LOCATIONS_MAX` for rising hot paths.
+ */
+export const LIVE_LOCATIONS_MAX = 500;
+
+/** The locations past a live or summary bound, so what is listed and what is not add up to the version's stalls. */
+const otherLocationsSchema = z.object({
+  locations: z.number().int().positive(),
+  stalls: z.number().int().nonnegative(),
+  stallMs: z.number().int().nonnegative(),
+  cpuMs: z.number().int().nonnegative(),
+});
+
 const versionSchema = z.object({
   version: z.string(),
   build: sourceIdentitySchema.optional(),
@@ -76,8 +101,10 @@ const versionSchema = z.object({
   interrupted: z.number().int().nonnegative(),
   firstAt: z.string().optional(),
   lastAt: z.string().optional(),
-  /** Every captured location in the tally; a summary's list is bounded. */
+  /** Captured locations kept live (bounded by `LIVE_LOCATIONS_MAX`); a summary lists at most `SUMMARY_LOCATIONS_MAX`. */
   locations: z.array(locationSchema),
+  /** Absent when every location is listed, and on tallies saved before live eviction existed. */
+  otherLocations: otherLocationsSchema.optional(),
   /** Absent on a tally kept before stalls were sampled, and when none was. */
   sampled: z.array(sampledStallSchema).optional(),
   /** The longest completed stall, or the newest unfinished one when none completed. */
@@ -85,31 +112,19 @@ const versionSchema = z.object({
 });
 export type VersionTally = z.infer<typeof versionSchema>;
 
-/**
- * The locations a version's summary lists, those with the most time first.
- * One alpha's 6,500 locations made a saved report of 13.46 million characters
- * (INF-17426). In the 25 longest summaries one computer had kept, 200 held
- * about half or more of the version's stall time, and each later location
- * under a thousandth of it.
- */
-export const SUMMARY_LOCATIONS_MAX = 200;
-
-/** The locations past `SUMMARY_LOCATIONS_MAX`, so what is listed and what is not add up to the version's stalls. */
-const otherLocationsSchema = z.object({
-  locations: z.number().int().positive(),
-  stalls: z.number().int().nonnegative(),
-  stallMs: z.number().int().nonnegative(),
-  cpuMs: z.number().int().nonnegative(),
-});
-
 const summarySchema = versionSchema.extend({
   example: freezeIncidentSchema,
-  /** Absent when every location is listed, and on a summary saved before the list had a bound. */
-  otherLocations: otherLocationsSchema.optional(),
 });
 
 /** One version's tally, its locations most time first, as the first mate hears it. */
 export type VersionSummary = z.infer<typeof summarySchema>;
+
+export type FreezeTallyOptions = {
+  /** Maximum distinct locations kept live per version (`LIVE_LOCATIONS_MAX`). */
+  liveLocationsMax?: number;
+  /** Maximum locations listed in a finished version's summary (`SUMMARY_LOCATIONS_MAX`). */
+  summaryLocationsMax?: number;
+};
 
 /**
  * How long stopping waits for the tally's thread to write what is left. A
@@ -134,7 +149,15 @@ const STOP_WAIT_MS = 2_000;
 export const TALLY_SOURCE = String.raw`
 const { parentPort, workerData } = require("node:worker_threads");
 const fs = require("node:fs");
-const { path, current, build, stopped, sampledMax, locationsMax } = workerData;
+const {
+  path,
+  current,
+  build,
+  stopped,
+  sampledMax = ${SAMPLED_STALLS_MAX},
+  locationsMax = ${SUMMARY_LOCATIONS_MAX},
+  liveLocationsMax = ${LIVE_LOCATIONS_MAX},
+} = workerData;
 ${RECORD_FILE_SOURCE}
 const versions = new Map();
 // Each version's locations by call path.
@@ -144,6 +167,34 @@ const keyOf = (version, frames) => version + "\n" + JSON.stringify(frames);
 const counts = (one, names) => names.every((name) => typeof one[name] === "number");
 const VERSION_COUNTS = ["runs", "runningMs", "stalls", "stallMs", "cpuMs", "interrupted"];
 const LOCATION_COUNTS = ["stalls", "stallMs", "cpuMs", "longestMs", "waited", "late"];
+const OTHER_COUNTS = ["locations", "stalls", "stallMs", "cpuMs"];
+const validOther = (other) =>
+  other === undefined ||
+  (other !== null && typeof other === "object" && counts(other, OTHER_COUNTS) && other.locations > 0);
+function mergeOther(base, extra) {
+  if (!base && extra.length === 0) return undefined;
+  const out = base ? { ...base } : { locations: 0, stalls: 0, stallMs: 0, cpuMs: 0 };
+  for (const location of extra) {
+    out.locations += 1;
+    out.stalls += location.stalls;
+    out.stallMs += location.stallMs;
+    out.cpuMs += location.cpuMs;
+  }
+  return out;
+}
+function trimLiveLocations(tally) {
+  if (tally.locations.length <= liveLocationsMax) return;
+  tally.locations.sort(
+    (a, b) =>
+      b.stallMs - a.stallMs ||
+      (a.lastAt < b.lastAt ? 1 : a.lastAt > b.lastAt ? -1 : 0) ||
+      b.stalls - a.stalls,
+  );
+  const evicted = tally.locations.splice(liveLocationsMax);
+  for (const location of evicted) index.delete(keyOf(tally.version, location.frames));
+  tally.otherLocations = mergeOther(tally.otherLocations, evicted);
+  dirty = true;
+}
 try {
   const saved = JSON.parse(fs.readFileSync(path, "utf8"));
   const kept = Array.isArray(saved?.versions) ? saved.versions : [];
@@ -152,12 +203,14 @@ try {
       typeof one?.version === "string" &&
       counts(one, VERSION_COUNTS) &&
       Array.isArray(one.locations) &&
+      validOther(one.otherLocations) &&
       one.locations.every((location) => Array.isArray(location?.frames) && counts(location, LOCATION_COUNTS)),
   );
   if (whole)
     for (const one of kept) {
       versions.set(one.version, one);
       for (const location of one.locations) index.set(keyOf(one.version, location.frames), location);
+      trimLiveLocations(one);
     }
 } catch {}
 
@@ -203,6 +256,7 @@ function addLocation(tally, line) {
   seen(location, line.at);
   if (line.uncertain === "waited") location.waited += 1;
   if (line.uncertain === "late") location.late += 1;
+  trimLiveLocations(tally);
 }
 
 // A stall's native sample, in the line that counts it or in one that follows.
@@ -248,16 +302,9 @@ function takeEarlier() {
     if (!tally.example) continue;
     const sorted = [...tally.locations].sort((a, b) => b.stallMs - a.stallMs);
     const summary = { ...tally, locations: sorted.slice(0, locationsMax) };
-    const others = sorted.slice(locationsMax);
-    if (others.length) {
-      const sum = (name) => others.reduce((total, location) => total + location[name], 0);
-      summary.otherLocations = {
-        locations: others.length,
-        stalls: sum("stalls"),
-        stallMs: sum("stallMs"),
-        cpuMs: sum("cpuMs"),
-      };
-    }
+    const otherLocations = mergeOther(tally.otherLocations, sorted.slice(locationsMax));
+    if (otherLocations) summary.otherLocations = otherLocations;
+    else delete summary.otherLocations;
     ended.push(summary);
   }
   flush();
@@ -325,6 +372,7 @@ export class FreezeTally {
     /** The installed version this run is. */
     current: string,
     build?: z.infer<typeof sourceIdentitySchema>,
+    options?: FreezeTallyOptions,
   ) {
     try {
       this.worker = new Worker(TALLY_SOURCE, {
@@ -335,7 +383,8 @@ export class FreezeTally {
           build,
           stopped: this.stopped,
           sampledMax: SAMPLED_STALLS_MAX,
-          locationsMax: SUMMARY_LOCATIONS_MAX,
+          locationsMax: options?.summaryLocationsMax ?? SUMMARY_LOCATIONS_MAX,
+          liveLocationsMax: options?.liveLocationsMax ?? LIVE_LOCATIONS_MAX,
         },
       });
     } catch {
