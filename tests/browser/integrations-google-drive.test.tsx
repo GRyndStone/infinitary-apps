@@ -1,4 +1,8 @@
-import type { IntegrationsView, IntegrationView } from "@shared/integrations";
+import type {
+  GoogleProtectedDriveFoldersExpected,
+  IntegrationsView,
+  IntegrationView,
+} from "@shared/integrations";
 import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { type FakeBridge, fakeBridge } from "./bridge";
@@ -11,11 +15,13 @@ import { openSize, openWindow } from "./window";
  *
  * - Keyboard-only management of per-account protected Google Drive folder IDs
  *   (add multiple, reject invalid/duplicate IDs inline, Escape returns focus to
- *   trigger chip, remove by keyboard), working identically from any desktop
- *   view over `inf:integrations:protected-drive-folders`.
+ *   trigger chip, remove by keyboard with deterministic focus restoration to the
+ *   next surviving Remove button, previous row, or trigger chip).
+ * - Optimistic concurrency conflict handling across paired windows: refuses stale
+ *   save with localized conflict message and refreshes the displayed list.
  * - Fail-closed `protectedDriveFoldersUnread` recovery banner when collapsed
  *   and inline warning + recovery controls (`Save with no protected folders` or
- *   adding a folder ID) when open.
+ *   adding a folder ID) when open, restoring focus to `+ Folder ID`.
  * - Older home compatibility: omitting both fields hides the section and sends
  *   no request.
  * - Destructive `trash_file` presentation: `Destructive` badge, starts at
@@ -82,8 +88,22 @@ let shared:
   | {
       bridge: FakeBridge;
       show: (row: IntegrationView | null) => void;
+      mutateServerRow: (updater: (row: IntegrationView) => IntegrationView) => void;
     }
   | undefined;
+
+function sameExpected(
+  row: IntegrationView,
+  expected: GoogleProtectedDriveFoldersExpected,
+): boolean {
+  const current: GoogleProtectedDriveFoldersExpected =
+    row.protectedDriveFoldersUnread === true ? "unread" : (row.protectedDriveFolders ?? []);
+  if (current === "unread" || expected === "unread") return current === expected;
+  return (
+    current.length === expected.length &&
+    current.every((folderId, index) => folderId === expected[index])
+  );
+}
 
 async function settingsOn(row: IntegrationView, { expand = true } = {}) {
   if (!shared) {
@@ -94,7 +114,13 @@ async function settingsOn(row: IntegrationView, { expand = true } = {}) {
       addable: [{ kind: "google", name: "Google", client: { kept: true } }],
     };
     bridge.answer("inf:integrations:list", () => view);
-    bridge.answer("inf:integrations:protected-drive-folders", (id, folders) => {
+    bridge.answer("inf:integrations:protected-drive-folders", (id, folders, expected) => {
+      const target = view.integrations.find((entry) => entry.id === id);
+      if (target && !sameExpected(target, expected)) {
+        throw new Error(
+          "Protected Drive folders changed in another window. The list was refreshed; check it and try again.",
+        );
+      }
       view = {
         ...view,
         integrations: view.integrations.map((entry) => {
@@ -148,6 +174,14 @@ async function settingsOn(row: IntegrationView, { expand = true } = {}) {
         view = { ...view, integrations: next ? [next] : [] };
         bridge.push("inf:integrations", view);
       },
+      mutateServerRow: (updater) => {
+        view = {
+          ...view,
+          integrations: view.integrations.map((entry) =>
+            entry.id === "google" ? updater(entry) : entry,
+          ),
+        };
+      },
     };
   }
 
@@ -167,15 +201,17 @@ async function settingsOn(row: IntegrationView, { expand = true } = {}) {
     await userEvent.click(page.elementLocator(toggle));
   }
   const bridge = shared.bridge;
+  const mutateServerRow = shared.mutateServerRow;
   return {
     protectedRequests: () =>
       bridge.requests("inf:integrations:protected-drive-folders").slice(sentProtected),
     ruleRequests: () => bridge.requests("inf:integrations:rule").slice(sentRule),
     groupRequests: () => bridge.requests("inf:integrations:group-rule").slice(sentGroup),
+    mutateServerRow,
   };
 }
 
-test("adds, validates, cancels with Escape, and removes multiple protected Drive folder IDs from the keyboard", async () => {
+test("adds, validates, cancels with Escape, removes multiple protected folders with deterministic keyboard focus, and handles stale-window conflicts", async () => {
   const f = await settingsOn(googleRow());
   const openChip = page.getByRole("button", { name: "Add a protected Drive folder ID" });
   await expect.element(openChip).toBeVisible();
@@ -193,10 +229,10 @@ test("adds, validates, cancels with Escape, and removes multiple protected Drive
   await expect.element(input).toHaveAttribute("aria-invalid", "true");
   expect(f.protectedRequests()).toEqual([]);
 
-  // Valid folder ID saves and returns focus to trigger chip
+  // Valid folder ID saves with optimistic concurrency expected=[] and returns focus to trigger chip
   await userEvent.fill(input, "  1PrOtFoLdErA  ");
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => f.protectedRequests()).toEqual([["google", ["1PrOtFoLdErA"]]]);
+  await expect.poll(() => f.protectedRequests()).toEqual([["google", ["1PrOtFoLdErA"], []]]);
   await expect.element(page.getByText("1PrOtFoLdErA", { exact: true })).toBeVisible();
   await expect
     .poll(
@@ -205,7 +241,7 @@ test("adds, validates, cancels with Escape, and removes multiple protected Drive
     )
     .toBe(true);
 
-  // Add a second folder ID and reject duplicate
+  // Add second and third folder IDs; reject duplicate first
   await userEvent.keyboard("{Enter}");
   const input2 = page.getByRole("textbox", { name: "Folder ID" });
   await userEvent.fill(input2, "1PrOtFoLdErA");
@@ -216,12 +252,19 @@ test("adds, validates, cancels with Escape, and removes multiple protected Drive
   await userEvent.fill(input2, "1PrOtFoLdErB");
   await userEvent.keyboard("{Enter}");
   await expect
-    .poll(() => f.protectedRequests())
+    .poll(() => f.protectedRequests().at(-1))
+    .toEqual(["google", ["1PrOtFoLdErA", "1PrOtFoLdErB"], ["1PrOtFoLdErA"]]);
+
+  await userEvent.keyboard("{Enter}");
+  await userEvent.fill(page.getByRole("textbox", { name: "Folder ID" }), "1PrOtFoLdErC");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => f.protectedRequests().at(-1))
     .toEqual([
-      ["google", ["1PrOtFoLdErA"]],
-      ["google", ["1PrOtFoLdErA", "1PrOtFoLdErB"]],
+      "google",
+      ["1PrOtFoLdErA", "1PrOtFoLdErB", "1PrOtFoLdErC"],
+      ["1PrOtFoLdErA", "1PrOtFoLdErB"],
     ]);
-  await expect.element(page.getByText("1PrOtFoLdErB", { exact: true })).toBeVisible();
 
   // Escape closes form without closing Settings and restores focus to trigger chip
   await userEvent.keyboard("{Enter}");
@@ -237,16 +280,76 @@ test("adds, validates, cancels with Escape, and removes multiple protected Drive
     )
     .toBe(true);
 
-  // Remove first folder ID via keyboard
-  const removeA = page.getByRole("button", { name: "Remove protected folder 1PrOtFoLdErA" });
-  (removeA.element() as HTMLElement).focus();
+  // Remove middle row (B of [A, B, C]) -> focus moves to next surviving Remove button (C)
+  const removeB = page.getByRole("button", { name: "Remove protected folder 1PrOtFoLdErB" });
+  (removeB.element() as HTMLElement).focus();
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => f.protectedRequests().at(-1)).toEqual(["google", ["1PrOtFoLdErB"]]);
-  expect(document.querySelector('[data-protected-drive-folder="1PrOtFoLdErA"]')).toBeNull();
-  await expect.element(page.getByText("1PrOtFoLdErB", { exact: true })).toBeVisible();
+  await expect
+    .poll(() => f.protectedRequests().at(-1))
+    .toEqual([
+      "google",
+      ["1PrOtFoLdErA", "1PrOtFoLdErC"],
+      ["1PrOtFoLdErA", "1PrOtFoLdErB", "1PrOtFoLdErC"],
+    ]);
+  expect(document.querySelector('[data-protected-drive-folder="1PrOtFoLdErB"]')).toBeNull();
+  await expect
+    .poll(
+      () =>
+        document.activeElement ===
+        document.querySelector('button[aria-label="Remove protected folder 1PrOtFoLdErC"]'),
+    )
+    .toBe(true);
+
+  // Remove last row (C of [A, C]) -> focus moves to previous surviving Remove button (A)
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(() => f.protectedRequests().at(-1))
+    .toEqual(["google", ["1PrOtFoLdErA"], ["1PrOtFoLdErA", "1PrOtFoLdErC"]]);
+  await expect
+    .poll(
+      () =>
+        document.activeElement ===
+        document.querySelector('button[aria-label="Remove protected folder 1PrOtFoLdErA"]'),
+    )
+    .toBe(true);
+
+  // Concurrent paired-window save race: another window adds 1OtHeRWiNdOw before this window removes A
+  f.mutateServerRow((entry) => ({
+    ...entry,
+    protectedDriveFolders: ["1PrOtFoLdErA", "1OtHeRWiNdOw"],
+  }));
+  await userEvent.keyboard("{Enter}");
+  // Stale save is refused with localized conflict message AND refreshes the list to show 1OtHeRWiNdOw
+  await expect
+    .element(
+      page.getByText(
+        "Protected Drive folders changed in another window. The list was refreshed; check it and try again.",
+      ),
+    )
+    .toBeVisible();
+  await expect.element(page.getByText("1OtHeRWiNdOw", { exact: true })).toBeVisible();
+
+  // Remove final rows down to empty -> focus moves to + Folder ID trigger chip
+  const removeOther = page.getByRole("button", { name: "Remove protected folder 1OtHeRWiNdOw" });
+  (removeOther.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(
+      () =>
+        document.activeElement ===
+        document.querySelector('button[aria-label="Remove protected folder 1PrOtFoLdErA"]'),
+    )
+    .toBe(true);
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .poll(
+      () =>
+        document.activeElement === document.querySelector('[data-protected-drive-open="google"]'),
+    )
+    .toBe(true);
 });
 
-test("shows fail-closed unread warning when collapsed and allows recovery by saving empty list or adding a folder ID", async () => {
+test("shows fail-closed unread warning when collapsed and restores focus to + Folder ID after recovery", async () => {
   const { protectedDriveFolders: _omit, ...base } = googleRow();
   const f = await settingsOn({ ...base, protectedDriveFoldersUnread: true }, { expand: false });
 
@@ -272,10 +375,16 @@ test("shows fail-closed unread warning when collapsed and allows recovery by sav
   });
   (clearBtn.element() as HTMLElement).focus();
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => f.protectedRequests()).toEqual([["google", []]]);
+  await expect.poll(() => f.protectedRequests()).toEqual([["google", [], "unread"]]);
   await expect
     .poll(() => document.querySelector('[data-integration-protected-drive-unread="google"]'))
     .toBeNull();
+  await expect
+    .poll(
+      () =>
+        document.activeElement === document.querySelector('[data-protected-drive-open="google"]'),
+    )
+    .toBe(true);
 
   // Recovery path 2: from unread state, adding a folder ID also saves and clears unread
   const f2 = await settingsOn({ ...base, protectedDriveFoldersUnread: true });
@@ -287,11 +396,17 @@ test("shows fail-closed unread warning when collapsed and allows recovery by sav
   await userEvent.keyboard("{Enter}");
   await userEvent.fill(page.getByRole("textbox", { name: "Folder ID" }), "1ReCoVeReD1");
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => f2.protectedRequests()).toEqual([["google", ["1ReCoVeReD1"]]]);
+  await expect.poll(() => f2.protectedRequests()).toEqual([["google", ["1ReCoVeReD1"], "unread"]]);
   await expect
     .poll(() => document.querySelector('[data-integration-protected-drive-unread="google"]'))
     .toBeNull();
   await expect.element(page.getByText("1ReCoVeReD1", { exact: true })).toBeVisible();
+  await expect
+    .poll(
+      () =>
+        document.activeElement === document.querySelector('[data-protected-drive-open="google"]'),
+    )
+    .toBe(true);
 });
 
 test("hides protected Drive folders controls when talking to an older home without the contract change", async () => {

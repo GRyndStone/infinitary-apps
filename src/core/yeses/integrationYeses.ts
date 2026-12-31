@@ -192,6 +192,7 @@ export class IntegrationYeses {
    * signature, chosen under the action's current rule mark (INF-2993).
    */
   taskAllows(taskId: string, ref: string, spec: IntegrationActionSpec, input: unknown): boolean {
+    if (spec.oneTimeApproval) return false;
     const scope = scopeOf(spec, input);
     return (this.asks?.allowances?.(taskId) ?? []).some(
       (allowance) =>
@@ -207,6 +208,7 @@ export class IntegrationYeses {
    * whatever their scope: the job a decision model reads (INF-7339 piece 6).
    */
   taskYeses(taskId: string, ref: string, spec: IntegrationActionSpec): IntegrationAllowance[] {
+    if (spec.oneTimeApproval) return [];
     return (this.asks?.allowances?.(taskId) ?? []).filter(
       (allowance) =>
         allowance.connection === ref &&
@@ -240,6 +242,7 @@ export class IntegrationYeses {
     spec: IntegrationActionSpec,
     ask: IntegrationAsk,
   ): IntegrationAllowance | undefined {
+    if (spec.oneTimeApproval) return undefined;
     const allow = this.asks?.allow;
     if (!allow || !ask.scope) return undefined;
     const allowance: IntegrationAllowance = {

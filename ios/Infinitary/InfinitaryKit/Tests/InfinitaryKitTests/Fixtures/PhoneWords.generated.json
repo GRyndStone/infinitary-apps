@@ -3151,6 +3151,7 @@
   {"said":{"m":"integrationsGoogleOtherAccountNotNow"},"words":"Not now"},
   {"said":{"m":"integrationsGoogleProtectedDriveAdd"},"words":"Add"},
   {"said":{"m":"integrationsGoogleProtectedDriveCancel"},"words":"Cancel"},
+  {"said":{"m":"integrationsGoogleProtectedDriveChanged"},"words":"Protected Drive folders changed in another window. The list was refreshed; check it and try again."},
   {"said":{"m":"integrationsGoogleProtectedDriveClearResume"},"words":"Save with no protected folders"},
   {"said":{"m":"integrationsGoogleProtectedDriveDuplicate","a":{"id":"‹id›"}},"words":"\"‹id›\" is already protected."},
   {"said":{"m":"integrationsGoogleProtectedDriveField"},"words":"Folder ID"},

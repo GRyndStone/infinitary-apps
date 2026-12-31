@@ -270,6 +270,14 @@ export const GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX = 256;
 export const googleProtectedDriveFoldersSchema = z
   .array(googleDriveIdSchema)
   .max(GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX);
+/** Optimistic concurrency guard: the prior protected Drive folders state the saving window saw. */
+export const googleProtectedDriveFoldersExpectedSchema = z.union([
+  googleProtectedDriveFoldersSchema,
+  z.literal("unread"),
+]);
+export type GoogleProtectedDriveFoldersExpected = z.infer<
+  typeof googleProtectedDriveFoldersExpectedSchema
+>;
 
 export const integrationClientViewSchema = z
   .object({

@@ -344,7 +344,10 @@ function confirmOf(
   }
   if (options.length === 0) throw cannot;
   // Kept only once the question is one the captain can answer, so a refused one holds nothing.
-  const kept = run.kept && run.finished.length > 0 ? run.kept.keep(run.finished) : undefined;
+  // Carry forward both calls finished in this attempt and any unconsumed calls from a prior
+  // attempt so a guard-only fresh confirmation never drops completed mutation deduplication.
+  const completed = [...run.finished, ...run.reused];
+  const kept = run.kept && completed.length > 0 ? run.kept.keep(completed) : undefined;
   const state: ConfirmState = {
     service,
     tool,
@@ -353,11 +356,11 @@ function confirmOf(
     property,
     ...(typeof result.requestState === "string" ? { requestState: result.requestState } : {}),
     ...(kept !== undefined ? { kept } : {}),
-    ...(kept !== undefined && run.finished.some((call) => call.change)
+    ...(kept !== undefined && completed.some((call) => call.change)
       ? { changed: true as const }
       : {}),
   };
-  const changes = run.finished.filter((call) => call.change);
+  const changes = completed.filter((call) => call.change);
   return {
     message: params.message,
     ...(changes.length > 0 ? { ran: ranWords(changes) } : {}),
@@ -391,7 +394,7 @@ function stateOf(answer: GoogleAnswer): ConfirmState {
  * the question's own carries the captain's answer.
  */
 export function googleMcp(options: GoogleMcpOptions): {
-  tools: (run?: GoogleRun) => GoogleTool;
+  tools: (run?: GoogleRun, toolOptions?: { fresh?: true }) => GoogleTool;
   close: () => Promise<void>;
 } {
   let connecting: Promise<Client> | undefined;
@@ -560,28 +563,32 @@ export function googleMcp(options: GoogleMcpOptions): {
     }
   };
 
-  const tools = (run: GoogleRun = googleRun()): GoogleTool => {
+  const tools = (run: GoogleRun = googleRun(), toolOptions: { fresh?: true } = {}): GoogleTool => {
     const call = async (tool: string, args: Record<string, unknown>, change = false) => {
       const fingerprint = argsFingerprint(args);
       const same = (entry: { service?: string; tool: string; args: string }) =>
         (entry.service === undefined || entry.service === options.service) &&
         entry.tool === tool &&
         entry.args === fingerprint;
-      const at = run.reused.findIndex(same);
-      if (at !== -1) {
-        const [earlier] = run.reused.splice(at, 1) as [KeptCall];
-        run.finished.push(earlier);
-        return earlier.result;
+      if (!toolOptions.fresh) {
+        const at = run.reused.findIndex(same);
+        if (at !== -1) {
+          const [earlier] = run.reused.splice(at, 1) as [KeptCall];
+          run.finished.push(earlier);
+          return earlier.result;
+        }
       }
       const finished = (result: Record<string, unknown>) => {
-        run.finished.push({
-          service: options.service,
-          label: options.label,
-          tool,
-          args: fingerprint,
-          result,
-          change,
-        });
+        if (!toolOptions.fresh) {
+          run.finished.push({
+            service: options.service,
+            label: options.label,
+            tool,
+            args: fingerprint,
+            result,
+            change,
+          });
+        }
         return result;
       };
       let client: Client;

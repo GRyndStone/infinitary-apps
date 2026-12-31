@@ -3087,6 +3087,7 @@ integrationsGoogleOtherAccountLead	account,row
 integrationsGoogleOtherAccountNotNow		
 integrationsGoogleProtectedDriveAdd		
 integrationsGoogleProtectedDriveCancel		
+integrationsGoogleProtectedDriveChanged		
 integrationsGoogleProtectedDriveClearResume		
 integrationsGoogleProtectedDriveDuplicate	id	
 integrationsGoogleProtectedDriveField		

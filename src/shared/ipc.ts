@@ -240,6 +240,15 @@ export const PERSON_HERE_CHANNELS: ReadonlySet<CoreInvokeChannel> = new Set<Core
 ]);
 
 /**
+ * Settings channels reachable only from the user's own local or paired desktop
+ * Settings window: never from `infinitary-axi` (`commandReaches`), never from
+ * a crew-started local process (`crewAtDoor`), and never from paired phones or
+ * browsers (`askerOf`).
+ */
+export const WINDOW_ONLY_SETTINGS_CHANNELS: ReadonlySet<CoreInvokeChannel> =
+  new Set<CoreInvokeChannel>(["inf:integrations:protected-drive-folders"]);
+
+/**
  * Core channels only the window's own program asks, never its page nor the
  * captain's command: Join by its address's link, which stays in the main
  * process (docs/view.md, "Joining by its address"), and a reset's undoing

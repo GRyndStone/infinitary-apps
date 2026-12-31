@@ -3631,6 +3631,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">Не сейчас</string>
     <string name="integrationsGoogleProtectedDriveAdd">Добавить</string>
     <string name="integrationsGoogleProtectedDriveCancel">Отмена</string>
+    <string name="integrationsGoogleProtectedDriveChanged">Защищённые папки Диска были изменены в другом окне. Список обновлён; проверьте его и попробуйте снова.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">Сохранить без защищённых папок</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">«%1$s» уже защищена.</string>
     <string name="integrationsGoogleProtectedDriveField">Идентификатор папки</string>

@@ -1,3 +1,4 @@
+import { formatNumber } from "@shared/i18n/format";
 import * as m from "@shared/i18n/messages.generated";
 import {
   GOOGLE_DRIVE_ID_PATTERN,
@@ -22,6 +23,20 @@ export { GOOGLE_DRIVE_ID_PATTERN, GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX, googleDriv
 /** A Google connection's protected Drive folders list, or `"unread"` if the sidecar cannot be read. */
 export type ProtectedDriveFoldersState = readonly string[] | "unread";
 
+/** Thrown when a stale Settings window attempts to overwrite a newer protected Drive folders state. */
+export class ProtectedDriveFoldersConflictError extends IntegrationRefusal {}
+
+function sameProtectedDriveFoldersState(
+  current: ProtectedDriveFoldersState,
+  expected: ProtectedDriveFoldersState,
+): boolean {
+  if (current === "unread" || expected === "unread") return current === expected;
+  return (
+    current.length === expected.length &&
+    current.every((folderId, index) => folderId === expected[index])
+  );
+}
+
 /** Single shared read rule for a Google connection's protected Drive folders. */
 export function readProtectedDriveFoldersFor(
   store: Pick<IntegrationSettingsStore, "readProtectedDriveFolders">,
@@ -45,6 +60,13 @@ export function normalizeProtectedDriveFolders(folders: readonly string[]): stri
       seen.add(id);
       result.push(id);
     }
+  }
+  if (result.length > GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX) {
+    throw new IntegrationRefusal(
+      m.integrationsGoogleProtectedDriveLimit({
+        max: formatNumber(GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX),
+      }),
+    );
   }
   return result;
 }
@@ -80,13 +102,21 @@ export class ProtectedDriveFoldersGate {
     return { protectedDriveFolders: [...state] };
   }
 
-  save(row: Row, folders: readonly string[]): readonly string[] {
+  save(
+    row: Row,
+    folders: readonly string[],
+    expected: ProtectedDriveFoldersState,
+  ): readonly string[] {
     if (row.binding.kind !== "google") {
       throw new IntegrationRefusal(
         m.integrationsGoogleProtectedDriveFoldersGoogleOnly({ name: this.options.rowName(row) }),
       );
     }
     const normalized = normalizeProtectedDriveFolders(folders);
+    const current = readProtectedDriveFoldersFor(this.options.store, row.connection.id);
+    if (!sameProtectedDriveFoldersState(current, expected)) {
+      throw new ProtectedDriveFoldersConflictError(m.integrationsGoogleProtectedDriveChanged());
+    }
     const all: Record<string, SavedProtectedDriveFolders> =
       this.options.store.readProtectedDriveFolders() ??
       Object.fromEntries(

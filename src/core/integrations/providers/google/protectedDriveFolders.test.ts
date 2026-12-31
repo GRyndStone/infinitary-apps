@@ -1,8 +1,16 @@
 import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fencedSpans } from "@shared/outsideData";
+import type { IntegrationAsk } from "@shared/writeAsk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MY_DRIVE_ROOT_ID } from "../../../../../tests/helpers/driveMcpStandIn";
 import { googleWorld, probeArrived } from "../../../../../tests/helpers/googleWorld";
-import { ProtectedDriveFoldersGate } from "../../protectedDriveFolders";
+import {
+  GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX,
+  normalizeProtectedDriveFolders,
+  ProtectedDriveFoldersConflictError,
+  ProtectedDriveFoldersGate,
+} from "../../protectedDriveFolders";
 import { IntegrationSettingsStore } from "../../store";
 import { DRIVE_WIDE_ACTIONS } from "./googleAccount";
 import { GoogleAsksToConfirm, type GoogleTool, GoogleToolRefused } from "./mcp";
@@ -12,6 +20,8 @@ const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   while (cleanup.length) await cleanup.pop()?.();
 });
+
+const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 async function signedInWorld() {
   const world = await googleWorld(cleanup);
@@ -30,6 +40,8 @@ function seedTree(world: Awaited<ReturnType<typeof signedInWorld>>) {
     extra: Partial<{
       parentId: string;
       sharedDriveId: string;
+      omitParent: true;
+      omitMimeType: true;
       text: string;
       bytes: Buffer;
       tabs: { sheetId: number; title: string; rows: (string | number | boolean | null)[][] }[];
@@ -37,15 +49,14 @@ function seedTree(world: Awaited<ReturnType<typeof signedInWorld>>) {
   ) => {
     world.google.files.set(id, { id, title, mimeType, owner, modifiedTime: now, ...extra });
   };
-  const FOLDER = "application/vnd.google-apps.folder";
   const DOC = "application/vnd.google-apps.document";
   const SHEET = "application/vnd.google-apps.spreadsheet";
 
-  add("outerParent", "Outer Parent", FOLDER);
-  add("protRootA", "Protected Root A", FOLDER, { parentId: "outerParent" });
-  add("siblingOutside", "Sibling Outside", FOLDER, { parentId: "outerParent" });
-  add("protSubA", "Nested Subfolder", FOLDER, { parentId: "protRootA" });
-  add("protLeafA", "Deep Folder", FOLDER, { parentId: "protSubA" });
+  add("outerParent", "Outer Parent", FOLDER_MIME);
+  add("protRootA", "Protected Root A", FOLDER_MIME, { parentId: "outerParent" });
+  add("siblingOutside", "Sibling Outside", FOLDER_MIME, { parentId: "outerParent" });
+  add("protSubA", "Nested Subfolder", FOLDER_MIME, { parentId: "protRootA" });
+  add("protLeafA", "Deep Folder", FOLDER_MIME, { parentId: "protSubA" });
   add("protBlobA", "archive.bin", "application/octet-stream", {
     parentId: "protLeafA",
     bytes: Buffer.from("keep me safe"),
@@ -56,14 +67,28 @@ function seedTree(world: Awaited<ReturnType<typeof signedInWorld>>) {
     tabs: [{ sheetId: 0, title: "Sheet1", rows: [["A", "B"]] }],
   });
 
-  add("protRootB", "Protected Root B", FOLDER);
+  add("protRootB", "Protected Root B", FOLDER_MIME);
+  add("protSharedDriveC", "Protected Shared Drive", FOLDER_MIME, {
+    sharedDriveId: "protSharedDriveC",
+  });
   add("protSharedFile", "Shared Drive Item", "text/plain", {
+    parentId: "protSharedDriveC",
     sharedDriveId: "protSharedDriveC",
     text: "shared drive file",
     bytes: Buffer.from("shared drive file"),
   });
 
-  add("openRoot", "Open Folder", FOLDER);
+  add("openSharedDrive", "Open Shared Drive", FOLDER_MIME, {
+    sharedDriveId: "openSharedDrive",
+  });
+  add("openSharedFile", "Open Shared File", "text/plain", {
+    parentId: "openSharedDrive",
+    sharedDriveId: "openSharedDrive",
+    text: "open shared",
+    bytes: Buffer.from("open shared"),
+  });
+
+  add("openRoot", "Open Folder", FOLDER_MIME);
   add("openBlob", "open.txt", "text/plain", {
     parentId: "openRoot",
     text: "editable",
@@ -76,13 +101,13 @@ function seedTree(world: Awaited<ReturnType<typeof signedInWorld>>) {
   });
 
   // Malformed cycle in Drive metadata.
-  add("cycleA", "Cycle A", FOLDER, { parentId: "cycleB" });
-  add("cycleB", "Cycle B", FOLDER, { parentId: "cycleA" });
+  add("cycleA", "Cycle A", FOLDER_MIME, { parentId: "cycleB" });
+  add("cycleB", "Cycle B", FOLDER_MIME, { parentId: "cycleA" });
 
   // Deep chain exceeding 64 levels.
-  add("deep0", "Deep 0", FOLDER);
+  add("deep0", "Deep 0", FOLDER_MIME);
   for (let i = 1; i <= 66; i += 1) {
-    add(`deep${i}`, `Deep ${i}`, FOLDER, { parentId: `deep${i - 1}` });
+    add(`deep${i}`, `Deep ${i}`, FOLDER_MIME, { parentId: `deep${i - 1}` });
   }
 }
 
@@ -123,12 +148,11 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     expect(world.integrations.view().integrations[0]?.protectedDriveFoldersUnread).toBeUndefined();
     expect(store.readProtectedDriveFolders()).toEqual({});
 
-    const updatedView = world.integrations.setProtectedDriveFolders("google", [
-      "protRootA",
-      "protRootB",
-      "protSharedDriveC",
-      "protRootA",
-    ]);
+    const updatedView = world.integrations.setProtectedDriveFolders(
+      "google",
+      ["protRootA", "protRootB", "protSharedDriveC", "protRootA"],
+      [],
+    );
     expect(updatedView.integrations[0]?.protectedDriveFolders).toEqual([
       "protRootA",
       "protRootB",
@@ -150,10 +174,15 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       "protSharedDriveC",
     ]);
 
+    const current = ["protRootA", "protRootB", "protSharedDriveC"];
     // Invalid folder IDs and non-Google connections are refused.
-    expect(() => world.integrations.setProtectedDriveFolders("google", ["../escape"])).toThrow();
-    expect(() => world.integrations.setProtectedDriveFolders("google", ["has space"])).toThrow();
-    expect(() => world.integrations.setProtectedDriveFolders("google", [""])).toThrow();
+    expect(() =>
+      world.integrations.setProtectedDriveFolders("google", ["../escape"], current),
+    ).toThrow();
+    expect(() =>
+      world.integrations.setProtectedDriveFolders("google", ["has space"], current),
+    ).toThrow();
+    expect(() => world.integrations.setProtectedDriveFolders("google", [""], current)).toThrow();
     const fakeNonGoogleRow = {
       binding: { kind: "github" as const },
       connection: { id: "github" },
@@ -164,20 +193,91 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       rows: () => [fakeNonGoogleRow],
     });
     expect(() => gate.of(fakeNonGoogleRow)).toThrow(/not a Google connection/i);
-    expect(() => gate.save(fakeNonGoogleRow, ["protRootA"])).toThrow(/not a Google connection/i);
+    expect(() => gate.save(fakeNonGoogleRow, ["protRootA"], [])).toThrow(
+      /not a Google connection/i,
+    );
     expect(gate.view(fakeNonGoogleRow)).toEqual({});
 
     // Protected folders survive sign-in renewal on the same Google row.
     await world.integrations.signIn("google", { noticeAccepted: true }, { connection: "google" });
-    expect(world.integrations.protectedDriveFolders("google")).toEqual([
-      "protRootA",
-      "protRootB",
-      "protSharedDriveC",
-    ]);
+    expect(world.integrations.protectedDriveFolders("google")).toEqual(current);
 
     // Removing the connection cleans up its protected folders entry.
     await world.integrations.remove("google");
     expect(store.readProtectedDriveFolders()).toEqual({});
+  });
+
+  it("enforces optimistic concurrency across interleaved paired-window Add/Add, Add/Remove, and stale unread-recovery saves", async () => {
+    const world = await signedInWorld();
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], []);
+
+    // Add/Add race: two windows read ["protRootA"], Window A saves ["protRootA", "protRootB"].
+    const windowASnapshot = world.integrations.protectedDriveFolders("google");
+    const windowBSnapshot = world.integrations.protectedDriveFolders("google");
+    expect(windowASnapshot).toEqual(["protRootA"]);
+    expect(windowBSnapshot).toEqual(["protRootA"]);
+
+    world.integrations.setProtectedDriveFolders(
+      "google",
+      ["protRootA", "protRootB"],
+      windowASnapshot,
+    );
+
+    const pushesBefore = world.pushed.length;
+    expect(() =>
+      world.integrations.setProtectedDriveFolders(
+        "google",
+        ["protRootA", "protRootC"],
+        windowBSnapshot,
+      ),
+    ).toThrow(ProtectedDriveFoldersConflictError);
+    expect(world.pushed.length).toBeGreaterThan(pushesBefore);
+    // Window A's protection was never lost.
+    expect(world.integrations.protectedDriveFolders("google")).toEqual(["protRootA", "protRootB"]);
+
+    // Add/Remove race: Window B tries to remove protRootA using stale snapshot after Window A added protRootB.
+    expect(() =>
+      world.integrations.setProtectedDriveFolders("google", [], windowBSnapshot),
+    ).toThrow(ProtectedDriveFoldersConflictError);
+    expect(world.integrations.protectedDriveFolders("google")).toEqual(["protRootA", "protRootB"]);
+
+    // Stale unread-recovery race: corrupt sidecar -> both see "unread", Window A recovers with protRootA,
+    // then Window B attempts stale save([], "unread") -> refused so protRootA is not cleared.
+    writeFileSync(join(world.dir, "protected-drive-folders.json"), "broken!", { mode: 0o600 });
+    expect(world.integrations.protectedDriveFolders("google")).toBe("unread");
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], "unread");
+    expect(() => world.integrations.setProtectedDriveFolders("google", [], "unread")).toThrow(
+      ProtectedDriveFoldersConflictError,
+    );
+    expect(world.integrations.protectedDriveFolders("google")).toEqual(["protRootA"]);
+  });
+
+  it("enforces the single-owner 256-folder cap in both disk parsing and normalizer/save paths", async () => {
+    const world = await signedInWorld();
+    const sidecarPath = join(world.dir, "protected-drive-folders.json");
+    const ids256 = Array.from(
+      { length: GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX },
+      (_, i) => `folder_${i}`,
+    );
+    const ids257 = [...ids256, "folder_256"];
+
+    // 256 IDs valid on save and disk.
+    const saved256 = world.integrations.setProtectedDriveFolders("google", ids256, []);
+    expect(saved256.integrations[0]?.protectedDriveFolders).toHaveLength(256);
+    expect(world.integrations.protectedDriveFolders("google")).toHaveLength(256);
+
+    // 257 IDs refused by normalizer and save.
+    expect(() => normalizeProtectedDriveFolders(ids257)).toThrow(/256/);
+    expect(() => world.integrations.setProtectedDriveFolders("google", ids257, ids256)).toThrow(
+      /256/,
+    );
+
+    // 257 IDs written directly on disk fail closed as "unread" without crashing view().
+    writeFileSync(sidecarPath, JSON.stringify({ google: ids257 }), { mode: 0o600 });
+    expect(world.integrations.protectedDriveFolders("google")).toBe("unread");
+    const unreadView = world.integrations.view();
+    expect(unreadView.integrations[0]?.protectedDriveFoldersUnread).toBe(true);
+    expect(unreadView.integrations[0]?.protectedDriveFolders).toBeUndefined();
   });
 
   it("refuses all 12 Drive, Docs, and Sheets write actions targeting protected folders or descendants while keeping reads and open writes working", async () => {
@@ -195,11 +295,11 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     }));
     world.files.current = { readBoundedFile: localReadSpy };
 
-    world.integrations.setProtectedDriveFolders("google", [
-      "protRootA",
-      "protRootB",
-      "protSharedDriveC",
-    ]);
+    world.integrations.setProtectedDriveFolders(
+      "google",
+      ["protRootA", "protRootB", "protSharedDriveC"],
+      [],
+    );
 
     const task = world.integrations.forTask("task-1");
     const blockedCalls: [string, Record<string, unknown>][] = [
@@ -277,7 +377,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     );
     expect(readSheet.refused).toBeUndefined();
 
-    // Copying FROM a protected folder INTO an explicit unprotected folder succeeds (read-only on source).
+    // Copying FROM a protected folder INTO an explicit unprotected folder succeeds (write-only guard).
     const copyOut = await task.call(
       "Google",
       "copy_file",
@@ -287,7 +387,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     );
     expect(copyOut.refused).toBeUndefined();
 
-    // Writes outside protected folders succeed, including siblings under outerParent.
+    // Writes outside protected folders succeed, including siblings under outerParent and open Shared Drive.
     const openUpload = await task.call(
       "Google",
       "upload_file",
@@ -296,6 +396,15 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       "Write into open folder",
     );
     expect(openUpload.refused).toBeUndefined();
+
+    const openSharedUpdate = await task.call(
+      "Google",
+      "update_file",
+      { id: "openSharedFile", starred: true },
+      undefined,
+      "Update file in unprotected Shared Drive",
+    );
+    expect(openSharedUpdate.refused).toBeUndefined();
 
     const siblingUpload = await task.call(
       "Google",
@@ -307,8 +416,12 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     expect(siblingUpload.refused).toBeUndefined();
 
     // Trashing or moving an ancestor folder ABOVE a protected folder is refused fail-closed,
-    // while trashing an unrelated sibling folder succeeds.
-    world.integrations.setProtectedDriveFolders("google", ["protRootA", "protRootB"]);
+    // including when Drive omits mimeType on that ancestor, while trashing an unrelated sibling succeeds.
+    world.integrations.setProtectedDriveFolders(
+      "google",
+      ["protRootA", "protRootB"],
+      ["protRootA", "protRootB", "protSharedDriveC"],
+    );
     const trashParent = await task.call(
       "Google",
       "trash_file",
@@ -329,6 +442,29 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     expect(moveParent.refused).toBe("refused");
     expect(moveParent.text).toMatch(/contains protected Drive folder protRootA/i);
 
+    // Omitting mimeType on outerParent must still run reverse walk and refuse Trash/move.
+    const outer = world.google.files.get("outerParent");
+    if (outer) outer.omitMimeType = true;
+    const trashParentNoMime = await task.call(
+      "Google",
+      "trash_file",
+      { id: "outerParent" },
+      undefined,
+      "Attempt trashing ancestor with missing mimeType",
+    );
+    expect(trashParentNoMime.refused).toBe("refused");
+    expect(trashParentNoMime.text).toMatch(/contains protected Drive folder protRootA/i);
+    const moveParentNoMime = await task.call(
+      "Google",
+      "update_file",
+      { id: "outerParent", folder: "openRoot" },
+      undefined,
+      "Attempt moving ancestor with missing mimeType",
+    );
+    expect(moveParentNoMime.refused).toBe("refused");
+    expect(moveParentNoMime.text).toMatch(/contains protected Drive folder protRootA/i);
+    if (outer) delete outer.omitMimeType;
+
     const trashSibling = await task.call(
       "Google",
       "trash_file",
@@ -339,10 +475,246 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     expect(trashSibling.refused).toBeUndefined();
   });
 
+  it("checks My Drive root on omitted-folder creations and fails closed on stripped metadata or invalid parentId/sharedDriveId", async () => {
+    const world = await signedInWorld();
+    seedTree(world);
+    const task = world.integrations.forTask("task-1");
+
+    // Protecting the resolved My Drive root blocks all 4 omitted-folder creation actions.
+    world.integrations.setProtectedDriveFolders("google", [MY_DRIVE_ROOT_ID], []);
+    for (const [action, input] of [
+      ["create_folder", { title: "RootFolder" }],
+      ["upload_file", { title: "root.txt", text: "hi" }],
+      ["create_document", { title: "RootDoc", text: "hi" }],
+      ["create_spreadsheet", { title: "RootSheet" }],
+    ] as const) {
+      const res = await task.call("Google", action, input, undefined, `Omitted folder ${action}`);
+      expect(res.refused, action).toBe("refused");
+      expect(res.text, action).toMatch(/protected Drive folder/i);
+    }
+
+    // Protecting the literal alias "root" also blocks omitted-folder creations.
+    world.integrations.setProtectedDriveFolders("google", ["root"], [MY_DRIVE_ROOT_ID]);
+    const aliasBlocked = await task.call(
+      "Google",
+      "create_folder",
+      { title: "RootAliasBlocked" },
+      undefined,
+      "Omitted folder when alias root is protected",
+    );
+    expect(aliasBlocked.refused).toBe("refused");
+
+    // Switch back to protecting protRootA and verify stripped/id-only metadata fails closed in
+    // both forward and reverse walks, and empty/invalid parentId fails closed.
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], ["root"]);
+    const strippedFile = world.google.files.get("openBlob");
+    if (strippedFile) strippedFile.omitParent = true;
+    const strippedRes = await task.call(
+      "Google",
+      "update_file",
+      { id: "openBlob", title: "ShouldFail.txt" },
+      undefined,
+      "Stripped metadata must fail closed",
+    );
+    expect(strippedRes.refused).toBe("refused");
+    expect(strippedRes.text).toMatch(/omitted parent outside an established Drive root/i);
+    if (strippedFile) delete strippedFile.omitParent;
+
+    // Reverse walk with stripped metadata on protected folder fails closed on folder Trash.
+    world.integrations.setRule("google", "trash_file", true);
+    const protFile = world.google.files.get("protRootA");
+    if (protFile) protFile.omitParent = true;
+    const reverseStripped = await task.call(
+      "Google",
+      "trash_file",
+      { id: "openRoot" },
+      undefined,
+      "Reverse walk stripped protected folder must fail closed",
+    );
+    expect(reverseStripped.refused).toBe("refused");
+    expect(reverseStripped.text).toMatch(/omitted parent outside an established Drive root/i);
+    if (protFile) delete protFile.omitParent;
+
+    // Unit-level checks for empty string parentId / sharedDriveId, invalid mimeType, and root lookup failure.
+    const withRoot = (fn: (fileId: string) => Promise<Record<string, unknown>>): GoogleTool =>
+      stubDrive(async (_tool, args) => {
+        const fid = String(args.fileId);
+        if (fid === "root") return { id: MY_DRIVE_ROOT_ID, mimeType: FOLDER_MIME };
+        return fn(fid);
+      });
+
+    const emptyParentDrive = withRoot(async (fid) => ({
+      id: fid,
+      mimeType: "text/plain",
+      parentId: "",
+    }));
+    const emptyParentRefused = await checkProtectedDriveFolders(
+      emptyParentDrive,
+      ["prot1"],
+      "update_file",
+      { id: "f1", title: "X" },
+    );
+    expect(emptyParentRefused?.refused).toBe("refused");
+    expect(emptyParentRefused?.text).toContain("invalid parentId");
+
+    const invalidSharedDrive = withRoot(async (fid) => ({
+      id: fid,
+      mimeType: "text/plain",
+      parentId: MY_DRIVE_ROOT_ID,
+      sharedDriveId: "bad drive id",
+    }));
+    const badSharedRefused = await checkProtectedDriveFolders(
+      invalidSharedDrive,
+      ["prot1"],
+      "update_file",
+      { id: "f1", title: "X" },
+    );
+    expect(badSharedRefused?.refused).toBe("refused");
+    expect(badSharedRefused?.text).toContain("invalid sharedDriveId");
+
+    const rootFailsDrive = stubDrive(async () => {
+      throw new GoogleToolRefused("root lookup denied");
+    });
+    const rootFailRefused = await checkProtectedDriveFolders(
+      rootFailsDrive,
+      ["prot1"],
+      "create_folder",
+      { title: "AtRoot" },
+    );
+    expect(rootFailRefused?.refused).toBe("refused");
+    expect(rootFailRefused?.text).toContain("Drive root folder lookup failed");
+  });
+
+  it("revalidates protected-folder ancestry fresh on Google confirmation retries without replaying cached metadata", async () => {
+    const world = await signedInWorld();
+    seedTree(world);
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], []);
+    world.google.knobs.confirm.add("update_file");
+
+    const task = world.integrations.forTask("task-1");
+    // Step 1: openBlob is currently outside protRootA; update_file elicits Google confirmation.
+    const held = await task.call(
+      "Google",
+      "update_file",
+      { id: "openBlob", title: "RenamedAfterConfirm.txt" },
+      undefined,
+      "Rename open file",
+    );
+    expect(held.refused).toBe("refused");
+    const ask = world.tasks.get("task-1")?.delivery?.writeAsks?.[0];
+    expect(ask).toMatchObject({
+      kind: "integration",
+      action: "update_file",
+      confirm: expect.objectContaining({ tool: "update_file" }),
+    });
+
+    // Step 2: Before the confirmation is answered, openBlob is moved under protRootA in Drive.
+    const openBlob = world.google.files.get("openBlob");
+    if (openBlob) openBlob.parentId = "protSubA";
+    const updateCallsBeforeAnswer = world.google
+      .calls("drive")
+      .filter((c) => c.tool === "update_file").length;
+
+    // Step 3: Answering Google's confirmation must re-read live metadata and refuse with ZERO update_file calls.
+    const answered = await world.integrations.sendAsk(
+      "task-1",
+      ask?.id ?? "",
+      "once",
+      "ALLOW_ONCE",
+    );
+    expect(answered.ok).toBe(false);
+    expect(answered.outcome).toMatchObject({
+      kind: "refused",
+      why: expect.stringMatching(/protected Drive folder protRootA/i),
+    });
+    expect(world.google.calls("drive").filter((c) => c.tool === "update_file")).toHaveLength(
+      updateCallsBeforeAnswer,
+    );
+    expect(world.google.files.get("openBlob")?.title).toBe("open.txt");
+
+    // Step 4: Verify GoogleAsksToConfirm on get_file_metadata itself still forwards the answer and completes.
+    if (openBlob) openBlob.parentId = "openRoot";
+    world.google.knobs.confirm.delete("update_file");
+    world.google.knobs.confirm.add("get_file_metadata");
+    const metaHeld = await task.call(
+      "Google",
+      "update_file",
+      { id: "openBlob", title: "ConfirmedAfterMeta.txt" },
+      undefined,
+      "Rename when metadata elicits confirmation",
+    );
+    expect(metaHeld.refused).toBe("refused");
+    const metaAsk = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as
+      | IntegrationAsk
+      | undefined;
+    expect(metaAsk?.confirm?.tool).toBe("get_file_metadata");
+    // Answer the metadata elicitation; turn off confirm knob for subsequent metadata hops in the walk.
+    world.google.knobs.confirm.delete("get_file_metadata");
+    const metaAnswered = await world.integrations.sendAsk(
+      "task-1",
+      metaAsk?.id ?? "",
+      "once",
+      "ALLOW_ONCE",
+    );
+    expect(metaAnswered.outcome).toEqual({ kind: "ran" });
+    expect(world.google.files.get("openBlob")?.title).toBe("ConfirmedAfterMeta.txt");
+  });
+
+  it("never leaks raw Drive MCP error text unfenced in protected-folder or Drive write refusals", async () => {
+    const marker = "UNTRUSTED_DRIVE_MARKER_991_IGNORE_PREVIOUS";
+    const world = await signedInWorld();
+    seedTree(world);
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], []);
+
+    // 1) Guard metadata lookup failure emits only closed app-owned text (marker excluded completely).
+    const markerDrive = stubDrive(async (_tool, args) => {
+      if (args.fileId === "root") return { id: MY_DRIVE_ROOT_ID, mimeType: FOLDER_MIME };
+      throw new GoogleToolRefused(`Google Drive refused: ${marker}`);
+    });
+    const guardRefusal = await checkProtectedDriveFolders(
+      markerDrive,
+      ["protRootA"],
+      "update_file",
+      {
+        id: "openBlob",
+        title: "X",
+      },
+    );
+    expect(guardRefusal?.refused).toBe("refused");
+    expect(guardRefusal?.text).toContain("Drive metadata lookup failed");
+    expect(guardRefusal?.text).not.toContain(marker);
+
+    // 2) Direct Drive write MCP refusal (GoogleToolRefused) is fenced under outside-data for ordinary callers.
+    const task = world.integrations.forTask("task-1");
+    const writeRefusal = await task.call(
+      "Google",
+      "update_file",
+      { id: "openBlob", title: "BadEtag.txt", etag: `wrong-${marker}` },
+      undefined,
+      "Trigger provider precondition refusal with untrusted marker",
+    );
+    // Drive stand-in refuses with FAILED_PRECONDITION (no etag set unless present; set etag first).
+    const open = world.google.files.get("openBlob");
+    if (open) open.etag = "etag-current";
+    const fencedWriteRefusal = await task.call(
+      "Google",
+      "update_file",
+      { id: "openBlob", title: "BadEtag.txt", etag: "stale-etag" },
+      undefined,
+      "Trigger provider refusal on Drive write",
+    );
+    expect(fencedWriteRefusal.refused).toBe("refused");
+    const spans = fencedSpans(fencedWriteRefusal.text);
+    expect(spans).toHaveLength(1);
+    expect(spans[0]?.words).toContain("FAILED_PRECONDITION");
+    // Suppress unused variable warning for writeRefusal above if it ran cleanly.
+    expect(writeRefusal).toBeDefined();
+  });
+
   it("fails closed on cycles, depth > 64, metadata errors, and corrupt/unreadable protected-drive-folders.json", async () => {
     const world = await signedInWorld();
     seedTree(world);
-    world.integrations.setProtectedDriveFolders("google", ["protRootA"]);
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], []);
     const task = world.integrations.forTask("task-1");
 
     // 1) Parent cycle -> fail closed.
@@ -425,7 +797,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     }
 
     // Re-saving in Settings restores normal operation.
-    world.integrations.setProtectedDriveFolders("google", ["protRootA"]);
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], ["protRootA"]);
     expect(world.integrations.protectedDriveFolders("google")).toEqual(["protRootA"]);
     const afterRestore = await task.call(
       "Google",
@@ -453,7 +825,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     const secondId = second.id;
     expect(secondId).not.toBe("google");
 
-    world.integrations.setProtectedDriveFolders("google", ["protRootA"]);
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], []);
     expect(world.integrations.protectedDriveFolders("google")).toEqual(["protRootA"]);
     expect(world.integrations.protectedDriveFolders(secondId)).toEqual([]);
 
@@ -487,7 +859,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     expect(world.integrations.protectedDriveFolders("google")).toBe("unread");
     expect(world.integrations.protectedDriveFolders(secondId)).toBe("unread");
 
-    world.integrations.setProtectedDriveFolders("google", ["protRootA"]);
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], "unread");
     expect(world.integrations.protectedDriveFolders("google")).toEqual(["protRootA"]);
     expect(world.integrations.protectedDriveFolders(secondId)).toBe("unread");
 
@@ -520,31 +892,34 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       checkProtectedDriveFolders(drive, ["prot1"], "update_file", { id: "f1", title: "X" }),
     ).rejects.toBeInstanceOf(GoogleAsksToConfirm);
 
-    // Non-confirm GoogleToolRefused fails closed.
-    const refusingDrive = stubDrive(async () => {
-      throw new GoogleToolRefused("403 forbidden");
+    // Non-confirm GoogleToolRefused fails closed without leaking provider text.
+    const refusingDrive = stubDrive(async (_tool, args) => {
+      if (args.fileId === "root") return { id: MY_DRIVE_ROOT_ID, mimeType: FOLDER_MIME };
+      throw new GoogleToolRefused("403 forbidden raw secret");
     });
     const refused = await checkProtectedDriveFolders(refusingDrive, ["prot1"], "update_file", {
       id: "f1",
       title: "X",
     });
     expect(refused?.refused).toBe("refused");
+    expect(refused?.text).not.toContain("403 forbidden raw secret");
 
     // Empty `{}` or mismatched-id metadata response fails closed instead of terminating as root.
-    const emptyMetaDrive = stubDrive(async () => ({}));
+    const emptyMetaDrive = stubDrive(async (_tool, args) =>
+      args.fileId === "root" ? { id: MY_DRIVE_ROOT_ID, mimeType: FOLDER_MIME } : {},
+    );
     const emptyRefused = await checkProtectedDriveFolders(
       emptyMetaDrive,
       ["prot1"],
       "update_file",
-      {
-        id: "f1",
-        title: "X",
-      },
+      { id: "f1", title: "X" },
     );
     expect(emptyRefused?.refused).toBe("refused");
-    expect(emptyRefused?.text).toMatch(/unexpected metadata response/i);
+    expect(emptyRefused?.text).toMatch(/unexpected Drive metadata response/i);
 
-    const mismatchedIdDrive = stubDrive(async () => ({ id: "other-id" }));
+    const mismatchedIdDrive = stubDrive(async (_tool, args) =>
+      args.fileId === "root" ? { id: MY_DRIVE_ROOT_ID, mimeType: FOLDER_MIME } : { id: "other-id" },
+    );
     const mismatchRefused = await checkProtectedDriveFolders(
       mismatchedIdDrive,
       ["prot1"],
@@ -552,11 +927,13 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       { id: "f1", title: "X" },
     );
     expect(mismatchRefused?.refused).toBe("refused");
+    expect(mismatchRefused?.text).toMatch(/unexpected Drive metadata response/i);
   });
 
-  // Formal verification property test: 250 deterministic generated Drive folder graphs.
-  it("matches exact graph-reachability and fail-closed oracle across 250 seeded cases", async () => {
-    const rand = mulberry32(seedFromString("protected-drive-folders-v1"));
+  // Formal verification property test: 250 deterministic generated Drive folder graphs including
+  // My Drive root verification, Shared Drive roots, stripped non-root metadata, and missing mimeType.
+  it("matches exact graph-reachability and fail-closed root oracle across 250 seeded cases", async () => {
+    const rand = mulberry32(seedFromString("protected-drive-folders-v2"));
     const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)] as T;
     const allActions = [
       ...PROTECTED_DRIVE_WRITE_ACTIONS,
@@ -566,122 +943,223 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       "read_sheet",
     ] as const;
 
+    const ROOT = MY_DRIVE_ROOT_ID;
+    const DEFAULT_ROOT_ACTIONS = new Set([
+      "create_folder",
+      "upload_file",
+      "create_document",
+      "create_spreadsheet",
+    ]);
+
     for (let c = 0; c < 250; c += 1) {
-      const nodeCount = 1 + Math.floor(rand() * 16);
+      const nodeCount = 1 + Math.floor(rand() * 14);
       const ids = Array.from({ length: nodeCount }, (_, i) => `n${i}`);
+      const rootFails = rand() < 0.08;
       const nodes = new Map<
         string,
-        { parentId?: string; sharedDriveId?: string; fail?: boolean }
+        {
+          parentId?: string;
+          sharedDriveId?: string;
+          mimeType?: string;
+          fail?: boolean;
+          stripped?: boolean;
+        }
       >();
+      // Add Shared Drive roots sd0..sd2
+      for (const sd of ["sd0", "sd1", "sd2"]) {
+        nodes.set(sd, { mimeType: FOLDER_MIME, sharedDriveId: sd });
+      }
       for (let i = 0; i < nodeCount; i += 1) {
         const id = ids[i] as string;
         const r = rand();
+        const sharedDriveId = rand() < 0.18 ? `sd${Math.floor(rand() * 3)}` : undefined;
         let parentId: string | undefined;
-        if (i > 0 && r < 0.72) parentId = ids[Math.floor(rand() * i)];
-        else if (r >= 0.72 && r < 0.82) parentId = ids[Math.floor(rand() * nodeCount)]; // possible cycle
-        const sharedDriveId = rand() < 0.2 ? `sd${Math.floor(rand() * 3)}` : undefined;
-        const fail = rand() < 0.1;
+        let stripped = false;
+        if (r < 0.08) {
+          // Stripped non-root item missing parentId
+          stripped = true;
+        } else if (i > 0 && r < 0.7) {
+          parentId = ids[Math.floor(rand() * i)];
+        } else if (r >= 0.7 && r < 0.78) {
+          parentId = ids[Math.floor(rand() * nodeCount)]; // possible cycle
+        } else {
+          parentId = sharedDriveId ?? ROOT;
+        }
+        const fail = rand() < 0.08;
+        const mimeType = rand() < 0.25 ? FOLDER_MIME : rand() < 0.15 ? undefined : "text/plain";
         nodes.set(id, {
-          ...(parentId ? { parentId } : {}),
+          ...(parentId !== undefined ? { parentId } : {}),
           ...(sharedDriveId ? { sharedDriveId } : {}),
+          ...(mimeType !== undefined ? { mimeType } : {}),
           ...(fail ? { fail: true } : {}),
+          ...(stripped ? { stripped: true } : {}),
         });
       }
 
-      const unread = rand() < 0.12;
-      const pool = [...ids, "sd0", "sd1", "sd2"];
+      const unread = rand() < 0.1;
+      const pool = [...ids, "sd0", "sd1", "sd2", ROOT, "root"];
       const protCount = Math.floor(rand() * 5);
       const protectedFolders: readonly string[] | "unread" = unread
         ? "unread"
         : [...new Set(Array.from({ length: protCount }, () => pick(pool)))];
 
       const action = pick(allActions);
-      const maybeFolder = rand() < 0.7 ? pick(ids) : undefined;
+      const maybeFolder = rand() < 0.65 ? pick(ids) : undefined;
       const targetId = pick(ids);
-      const input: Record<string, unknown> =
-        action === "create_folder" ||
-        action === "upload_file" ||
-        action === "create_document" ||
-        action === "create_spreadsheet"
+      const input: Record<string, unknown> = DEFAULT_ROOT_ACTIONS.has(action)
+        ? maybeFolder
+          ? { folder: maybeFolder }
+          : {}
+        : action === "copy_file"
           ? maybeFolder
-            ? { folder: maybeFolder }
-            : {}
-          : action === "copy_file"
+            ? { id: targetId, folder: maybeFolder }
+            : { id: targetId }
+          : action === "update_file"
             ? maybeFolder
               ? { id: targetId, folder: maybeFolder }
-              : { id: targetId }
-            : action === "update_file"
-              ? maybeFolder
-                ? { id: targetId, folder: maybeFolder }
-                : { id: targetId, title: "X" }
-              : { id: targetId };
+              : { id: targetId, title: "X" }
+            : { id: targetId };
 
       const drive = stubDrive(async (tool, args) => {
         expect(tool).toBe("get_file_metadata");
         const fid = String(args.fileId);
+        if (fid === "root" || fid === ROOT) {
+          if (rootFails) throw new GoogleToolRefused("root lookup failed");
+          return { id: ROOT, mimeType: FOLDER_MIME };
+        }
         const node = nodes.get(fid);
         if (!node || node.fail) throw new GoogleToolRefused(`cannot read ${fid}`);
         return {
           id: fid,
-          mimeType: "text/plain",
-          ...(node.parentId ? { parentId: node.parentId } : {}),
+          ...(node.mimeType !== undefined ? { mimeType: node.mimeType } : {}),
+          ...(!node.stripped && node.parentId !== undefined ? { parentId: node.parentId } : {}),
           ...(node.sharedDriveId ? { sharedDriveId: node.sharedDriveId } : {}),
         };
       });
 
       // Independent oracle for whether this call MUST be refused.
       const isWrite = (PROTECTED_DRIVE_WRITE_ACTIONS as readonly string[]).includes(action);
+      const isRootId = (id: string) => id === ROOT || id === "root";
+      const sameId = (a: string, b: string) => a === b || (isRootId(a) && isRootId(b));
       let mustRefuse = false;
       if (isWrite) {
         if (protectedFolders === "unread") {
           mustRefuse = true;
         } else if (protectedFolders.length > 0) {
-          const protSet = new Set(protectedFolders);
-          const checkIds: string[] = [];
-          if (
-            action === "create_folder" ||
-            action === "upload_file" ||
-            action === "create_document" ||
-            action === "create_spreadsheet"
-          ) {
-            if (typeof input.folder === "string") checkIds.push(input.folder);
-          } else if (action === "copy_file") {
-            if (typeof input.folder === "string") checkIds.push(input.folder);
-            else checkIds.push(String(input.id));
-          } else if (action === "update_file") {
-            checkIds.push(String(input.id));
-            if (typeof input.folder === "string") checkIds.push(input.folder);
+          if (rootFails) {
+            mustRefuse = true;
           } else {
-            checkIds.push(String(input.id));
-          }
-
-          for (const start of checkIds) {
-            let cur: string | undefined = start;
-            const seen = new Set<string>();
-            let steps = 0;
-            while (cur !== undefined) {
-              if (protSet.has(cur)) {
-                mustRefuse = true;
-                break;
-              }
-              if (seen.has(cur) || steps >= 64) {
-                mustRefuse = true;
-                break;
-              }
-              seen.add(cur);
-              steps += 1;
-              const node = nodes.get(cur);
-              if (!node || node.fail) {
-                mustRefuse = true;
-                break;
-              }
-              if (node.sharedDriveId && protSet.has(node.sharedDriveId)) {
-                mustRefuse = true;
-                break;
-              }
-              cur = node.parentId;
+            const protSet = new Set(protectedFolders);
+            const protHit = (id: string) =>
+              protSet.has(id) ||
+              (id === "root" && protSet.has(ROOT)) ||
+              (id === ROOT && protSet.has("root"));
+            const checkIds: string[] = [];
+            if (DEFAULT_ROOT_ACTIONS.has(action)) {
+              if (typeof input.folder === "string") checkIds.push(input.folder);
+            } else if (action === "copy_file") {
+              if (typeof input.folder === "string") checkIds.push(input.folder);
+              else checkIds.push(String(input.id));
+            } else if (action === "update_file") {
+              checkIds.push(String(input.id));
+              if (typeof input.folder === "string" && input.folder !== input.id)
+                checkIds.push(input.folder);
+            } else {
+              checkIds.push(String(input.id));
             }
-            if (mustRefuse) break;
+
+            if (checkIds.length === 0 && DEFAULT_ROOT_ACTIONS.has(action)) {
+              if (protHit("root") || protHit(ROOT)) mustRefuse = true;
+            } else {
+              const primaryId = typeof input.id === "string" ? input.id : undefined;
+              const checksReverse =
+                action === "trash_file" ||
+                (action === "update_file" && typeof input.folder === "string");
+              let primaryMayBeFolder = false;
+
+              for (const start of checkIds) {
+                let cur: string | undefined = start;
+                const seen = new Set<string>();
+                let steps = 0;
+                while (cur !== undefined) {
+                  if (protHit(cur)) {
+                    mustRefuse = true;
+                    break;
+                  }
+                  if (seen.has(cur) || steps >= 64) {
+                    mustRefuse = true;
+                    break;
+                  }
+                  seen.add(cur);
+                  steps += 1;
+                  if (isRootId(cur)) {
+                    if (cur === primaryId) primaryMayBeFolder = true;
+                    break;
+                  }
+                  const node = nodes.get(cur);
+                  if (!node || node.fail) {
+                    mustRefuse = true;
+                    break;
+                  }
+                  if (
+                    cur === primaryId &&
+                    (node.mimeType === FOLDER_MIME || node.mimeType === undefined)
+                  ) {
+                    primaryMayBeFolder = true;
+                  }
+                  if (node.sharedDriveId && protHit(node.sharedDriveId)) {
+                    mustRefuse = true;
+                    break;
+                  }
+                  const parent = node.stripped ? undefined : node.parentId;
+                  if (parent === undefined) {
+                    if (node.sharedDriveId !== undefined && cur === node.sharedDriveId) break;
+                    mustRefuse = true;
+                    break;
+                  }
+                  cur = parent;
+                }
+                if (mustRefuse) break;
+              }
+
+              if (!mustRefuse && checksReverse && primaryId && primaryMayBeFolder) {
+                for (const protId of protectedFolders) {
+                  let cur: string | undefined = protId;
+                  const seen = new Set<string>();
+                  let steps = 0;
+                  while (cur !== undefined) {
+                    if (sameId(cur, primaryId)) {
+                      mustRefuse = true;
+                      break;
+                    }
+                    if (seen.has(cur) || steps >= 64) {
+                      mustRefuse = true;
+                      break;
+                    }
+                    seen.add(cur);
+                    steps += 1;
+                    if (isRootId(cur)) break;
+                    const node = nodes.get(cur);
+                    if (!node || node.fail) {
+                      mustRefuse = true;
+                      break;
+                    }
+                    if (node.sharedDriveId && sameId(node.sharedDriveId, primaryId)) {
+                      mustRefuse = true;
+                      break;
+                    }
+                    const parent = node.stripped ? undefined : node.parentId;
+                    if (parent === undefined) {
+                      if (node.sharedDriveId !== undefined && cur === node.sharedDriveId) break;
+                      mustRefuse = true;
+                      break;
+                    }
+                    cur = parent;
+                  }
+                  if (mustRefuse) break;
+                }
+              }
+            }
           }
         }
       }

@@ -150,6 +150,7 @@
   "integrationsGoogleOtherAccountNotNow": "暫時不要",
   "integrationsGoogleProtectedDriveAdd": "新增",
   "integrationsGoogleProtectedDriveCancel": "取消",
+  "integrationsGoogleProtectedDriveChanged": "受保護的雲端硬碟資料夾已在另一個視窗中變更。清單已重新整理，請檢查後再試一次。",
   "integrationsGoogleProtectedDriveClearResume": "儲存為無受保護資料夾",
   "integrationsGoogleProtectedDriveDuplicate": "「{id}」已在保護清單中。",
   "integrationsGoogleProtectedDriveField": "資料夾 ID",

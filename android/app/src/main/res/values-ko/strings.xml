@@ -3307,6 +3307,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">나중에</string>
     <string name="integrationsGoogleProtectedDriveAdd">추가</string>
     <string name="integrationsGoogleProtectedDriveCancel">취소</string>
+    <string name="integrationsGoogleProtectedDriveChanged">보호된 Drive 폴더가 다른 창에서 변경되었습니다. 목록이 새로고침되었으니 확인한 뒤 다시 시도하세요.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">보호된 폴더 없이 저장</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">\"%1$s\"은(는) 이미 보호되고 있어요.</string>
     <string name="integrationsGoogleProtectedDriveField">폴더 ID</string>

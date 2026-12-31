@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { type UseOn, useOnSchema } from "@shared/accountUseOn";
 import {
   forgePlaceViewSchema,
+  googleProtectedDriveFoldersSchema,
   integrationGroupEffectSchema,
   integrationNameSchema,
   integrationRenameSchema,
@@ -11,7 +12,6 @@ import {
 } from "@shared/integrations";
 import type { IntegrationPlaceGrant } from "@shared/writeAsk";
 import { z } from "zod";
-import { googleDriveIdSchema } from "./protectedDriveFolders";
 import { RuleReads } from "./ruleReads";
 
 /**
@@ -469,7 +469,7 @@ export class IntegrationSettingsStore {
       return z
         .record(
           z.string().min(1).max(64),
-          z.union([z.array(googleDriveIdSchema), z.literal("unread")]),
+          z.union([googleProtectedDriveFoldersSchema, z.literal("unread")]),
         )
         .parse(JSON.parse(file.text));
     } catch {

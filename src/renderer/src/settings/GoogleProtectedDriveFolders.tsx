@@ -3,6 +3,7 @@ import * as m from "@shared/i18n/messages.generated";
 import {
   GOOGLE_DRIVE_ID_PATTERN,
   GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX,
+  type GoogleProtectedDriveFoldersExpected,
   type IntegrationsView,
   type IntegrationView,
 } from "@shared/integrations";
@@ -41,12 +42,19 @@ export function supportsProtectedDriveFolders(
  * a quiet "+ Folder ID" chip, and surfaces a fail-closed recovery warning and
  * one-press re-save path when the sidecar file could not be read.
  */
+type PendingFocus =
+  | { kind: "chip"; removed?: string; clearedUnread?: true }
+  | { kind: "remove"; id: string; removed: string };
+
 export function GoogleProtectedDriveFolders({
   integration,
   onSave,
 }: {
   integration: IntegrationView;
-  onSave: (folders: readonly string[]) => Promise<IntegrationsView>;
+  onSave: (
+    folders: readonly string[],
+    expected: GoogleProtectedDriveFoldersExpected,
+  ) => Promise<IntegrationsView>;
 }) {
   const ids = useId();
   const [adding, setAdding] = useState(false);
@@ -54,7 +62,11 @@ export function GoogleProtectedDriveFolders({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const chip = useRef<HTMLButtonElement>(null);
+  const removeButtons = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingFocus = useRef<PendingFocus | null>(null);
   const wasAdding = useRef(adding);
+  const unread = integration.protectedDriveFoldersUnread === true;
+  const folders = integration.protectedDriveFolders ?? [];
 
   // Closing the add form, by Add, Cancel or Escape, puts focus back on the chip.
   useEffect(() => {
@@ -62,11 +74,25 @@ export function GoogleProtectedDriveFolders({
     wasAdding.current = adding;
   }, [adding]);
 
+  // Restore focus deterministically after Remove (next surviving row, previous row,
+  // or + Folder ID chip when empty) and after unread recovery (+ Folder ID chip).
+  useEffect(() => {
+    const target = pendingFocus.current;
+    if (!target || busy !== null || adding) return;
+    if (target.removed && folders.includes(target.removed)) return;
+    if (target.kind === "chip" && target.clearedUnread && unread) return;
+    pendingFocus.current = null;
+    if (target.kind === "chip") {
+      chip.current?.focus();
+    } else {
+      (removeButtons.current.get(target.id) ?? chip.current)?.focus();
+    }
+  }, [folders, unread, adding, busy]);
+
   if (!supportsProtectedDriveFolders(integration)) return null;
 
-  const unread = integration.protectedDriveFoldersUnread === true;
-  const folders = integration.protectedDriveFolders ?? [];
   const typed = draft.trim();
+  const expected: GoogleProtectedDriveFoldersExpected = unread ? "unread" : folders;
 
   const closeForm = () => {
     setAdding(false);
@@ -74,11 +100,17 @@ export function GoogleProtectedDriveFolders({
     setError(null);
   };
 
-  const persist = async (next: readonly string[], key: string): Promise<boolean> => {
+  const persist = async (
+    next: readonly string[],
+    expectedState: GoogleProtectedDriveFoldersExpected,
+    key: string,
+    focusOnSuccess?: PendingFocus,
+  ): Promise<boolean> => {
     setBusy(key);
     setError(null);
     try {
-      await onSave(next);
+      await onSave(next, expectedState);
+      if (focusOnSuccess) pendingFocus.current = focusOnSuccess;
       return true;
     } catch (caught: unknown) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -108,7 +140,7 @@ export function GoogleProtectedDriveFolders({
       );
       return;
     }
-    if (await persist(next, `add:${typed}`)) {
+    if (await persist(next, expected, `add:${typed}`)) {
       setAdding(false);
       setDraft("");
     }
@@ -116,15 +148,20 @@ export function GoogleProtectedDriveFolders({
 
   const removeFolder = async (folderId: string) => {
     if (busy !== null) return;
-    await persist(
-      folders.filter((entry) => entry !== folderId),
-      `remove:${folderId}`,
-    );
+    const index = folders.indexOf(folderId);
+    const next = folders.filter((entry) => entry !== folderId);
+    const nextFocus: PendingFocus =
+      next.length === 0
+        ? { kind: "chip", removed: folderId }
+        : index >= 0 && index < next.length
+          ? { kind: "remove", id: next[index] as string, removed: folderId }
+          : { kind: "remove", id: next[next.length - 1] as string, removed: folderId };
+    await persist(next, expected, `remove:${folderId}`, nextFocus);
   };
 
   const saveEmpty = async () => {
     if (busy !== null) return;
-    await persist([], "clear");
+    await persist([], expected, "clear", { kind: "chip", clearedUnread: true });
   };
 
   return (
@@ -166,6 +203,10 @@ export function GoogleProtectedDriveFolders({
             >
               <code className="fm-integrations-protected-drive-id">{folderId}</code>
               <Button
+                ref={(element: HTMLButtonElement | null) => {
+                  if (element) removeButtons.current.set(folderId, element);
+                  else removeButtons.current.delete(folderId);
+                }}
                 variant="secondary"
                 size="sm"
                 aria-label={m.integrationsGoogleProtectedDriveRemoveLabel({ id: folderId })}

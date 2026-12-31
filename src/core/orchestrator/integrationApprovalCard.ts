@@ -15,6 +15,7 @@ import {
 } from "@shared/integrations";
 import { placeOf } from "@shared/placeFacts";
 import type { IntegrationAsk, SavedScope } from "@shared/writeAsk";
+import { replaceEphemeralRefsForDisplay } from "../integrations/ephemeralPayloads";
 import { WHOLE_ACTION } from "../integrations/scopes";
 import { escapeCardText } from "./cardText";
 import { STANDING_YES_ACTION_ID, standingStrip } from "./cardYeses";
@@ -62,11 +63,11 @@ export function integrationApprovalCard(
   // Always allow draws it between Only this time and Always allow.
   const scope = task && ask.by === undefined ? ask.scope : undefined;
   // Always allow keeps what `ask.always` says: a place, nothing, or the whole action.
-  // An ask kept under Ask first offers Only this time alone.
+  // An ask kept under Ask first or one-time-only approval offers Only this time alone.
   const choices = (["deny", "once", "always", "task"] as const).filter(
     (choice) =>
-      (choice !== "always" || (ask.always !== "none" && !ask.once)) &&
-      (choice !== "task" || (scope && !ask.once)),
+      (choice !== "always" || (ask.always !== "none" && !ask.once && !ask.oneTime)) &&
+      (choice !== "task" || (scope && !ask.once && !ask.oneTime)),
   );
   const words = task
     ? "the crewmate's words"
@@ -228,7 +229,11 @@ function scopedAskBody(ask: IntegrationAsk, scope: SavedScope): string {
     "</dl>",
     '<dl class="inf-asks-buttons" data-inf-ask-reach>',
     `<dt>${text(integrationApprovalLabel("once"))}</dt><dd>${text(words.onceLine)}</dd>`,
-    ...(ask.once ? ["</dl>", askFirstParagraph()] : [onceLater(ask, reach)]),
+    ...(ask.once
+      ? ["</dl>", askFirstParagraph()]
+      : ask.oneTime
+        ? ["</dl>"]
+        : [onceLater(ask, reach)]),
   ].join("");
 }
 
@@ -331,9 +336,11 @@ function integrationApprovalsCard(
       ? "Some send something to other people."
       : "They change something outside your project.";
   // Every row must name its scope for the rest of the task to be offered,
-  // and a row asked under Ask first leaves the card Only this time alone.
+  // and a row asked under Ask first or one-time-only approval leaves the card Only this time alone.
   const once = listed.some((ask) => ask.once);
-  const scoped = !once && listed.every((ask) => ask.by === undefined && ask.scope !== undefined);
+  const oneTime = listed.some((ask) => ask.oneTime);
+  const scoped =
+    !once && !oneTime && listed.every((ask) => ask.by === undefined && ask.scope !== undefined);
   const covers = [
     ...new Map(
       listed.map((ask) => [
@@ -345,7 +352,7 @@ function integrationApprovalsCard(
   // Always allow is offered only when it keeps the same size for every row:
   // the whole action for each, or each row's own place (INF-7339 piece 2).
   const always = new Set(listed.map((ask) => ask.always));
-  const lasting = !once && always.size === 1 && !always.has("none");
+  const lasting = !once && !oneTime && always.size === 1 && !always.has("none");
   const here = lasting && always.has("place");
   const choices = (["deny", "once", "always", "task"] as const).filter(
     (choice) => (choice !== "always" || lasting) && (choice !== "task" || scoped),
@@ -428,7 +435,8 @@ export function inputLines(input: string): string {
     return `<pre class="inf-ask-input" data-inf-call-body>${text(input)}</pre>`;
   }
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const fields = Object.entries(parsed as Record<string, unknown>);
+    const shown = replaceEphemeralRefsForDisplay(parsed) as Record<string, unknown>;
+    const fields = Object.entries(shown);
     if (fields.length > 0)
       return `<dl class="inf-ask-input" data-inf-call-body>${fields
         .map(

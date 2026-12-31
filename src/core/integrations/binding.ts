@@ -115,6 +115,22 @@ export type IntegrationActionSpec = {
    */
   mcpTool?: string;
   /**
+   * Every approval card for this action runs once only: no Allow for this task
+   * or ask-ahead grant is offered, kept, or honored, while an explicit per-action
+   * Settings rule still applies.
+   */
+  oneTimeApproval?: true;
+  /**
+   * Deterministic local input refusal checked immediately after schema parsing,
+   * before any approval card, ask-ahead row, or provider call.
+   */
+  checkInput?: (input: unknown) => IntegrationAnswer | undefined;
+  /**
+   * Top-level string input fields whose large valid payloads must stay out of
+   * durable `writeAsks` JSON and card HTML, held ephemerally with SHA-256 checks.
+   */
+  largeTextFields?: readonly string[];
+  /**
    * What one Allow for the rest of this task covers, read from a checked
    * input (INF-2993): calls whose keys are equal fall under one allowance.
    * Without one, an allowance covers every call of the action on the
@@ -299,6 +315,12 @@ export function mediaWords(media: IntegrationMedia, why = "not shown"): string {
 export type IntegrationAnswer = {
   text: string;
   refused?: "refused" | "invalid";
+  /**
+   * Refusal carries words returned by the outside service rather than purely
+   * app-owned prose, so the service fences `text` under the connection's
+   * outside-data label for ordinary callers too.
+   */
+  fenceRefusal?: true;
   /** A task's call kept for the captain's approval card: the id of the ask that waits there. */
   asking?: string;
   /**

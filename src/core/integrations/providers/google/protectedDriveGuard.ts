@@ -1,5 +1,8 @@
 import type { IntegrationAnswer } from "../../binding";
-import type { ProtectedDriveFoldersState } from "../../protectedDriveFolders";
+import {
+  GOOGLE_DRIVE_ID_PATTERN,
+  type ProtectedDriveFoldersState,
+} from "../../protectedDriveFolders";
 import { GoogleAsksToConfirm, type GoogleTool } from "./mcp";
 
 /**
@@ -13,6 +16,7 @@ import { GoogleAsksToConfirm, type GoogleTool } from "./mcp";
 export const PROTECTED_DRIVE_ANCESTRY_MAX = 64;
 
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
+const MY_DRIVE_ROOT_ALIAS = "root";
 
 type TargetInput = { id?: unknown; folder?: unknown };
 
@@ -29,10 +33,21 @@ const uniqueIds = (...values: unknown[]): string[] => {
 };
 
 /**
+ * Creation actions that write into My Drive root when `folder` is omitted.
+ */
+const DEFAULT_ROOT_CREATION_ACTIONS = new Set([
+  "create_folder",
+  "upload_file",
+  "create_document",
+  "create_spreadsheet",
+]);
+
+/**
  * Single typed dispatch table mapping every Drive, Docs, and Sheets write action
  * to the Drive item/folder IDs whose ancestry must be verified before execution.
  *
- * - Creation actions write into `folder` when given (or My Drive root when omitted).
+ * - Creation actions write into `folder` when given (or My Drive root when omitted,
+ *   verified against resolved root id and `"root"`).
  * - `copy_file` writes into `folder` when given, or into the source `id`'s own parent
  *   when `folder` is omitted (so omitting `folder` checks `id`'s ancestry).
  * - `update_file` mutates `id` AND writes into `folder` when moving, so both are checked.
@@ -56,6 +71,30 @@ const PROTECTED_WRITE_TARGETS: Record<string, (input: TargetInput) => string[]> 
 /** All 12 Google Drive, Docs, and Sheets write actions guarded by protected Drive folders. */
 export const PROTECTED_DRIVE_WRITE_ACTIONS = Object.keys(PROTECTED_WRITE_TARGETS);
 
+type MetadataFailureReason =
+  | "provider-error"
+  | "unexpected-response"
+  | "invalid-parent"
+  | "invalid-shared-drive"
+  | "invalid-mime-type"
+  | "missing-root"
+  | "root-lookup-failed";
+
+/**
+ * Closed app-owned diagnostic categories so raw provider-origin error text
+ * never leaks unfenced into model context on guard refusal.
+ */
+// i18n-exempt: served to the crew, which stays English
+const METADATA_FAILURE_TEXT: Record<MetadataFailureReason, string> = {
+  "provider-error": "Drive metadata lookup failed",
+  "unexpected-response": "unexpected Drive metadata response",
+  "invalid-parent": "invalid parentId in Drive metadata",
+  "invalid-shared-drive": "invalid sharedDriveId in Drive metadata",
+  "invalid-mime-type": "invalid mimeType in Drive metadata",
+  "missing-root": "Drive metadata omitted parent outside an established Drive root",
+  "root-lookup-failed": "Drive root folder lookup failed",
+};
+
 function refused(text: string): IntegrationAnswer {
   return { text, refused: "refused" };
 }
@@ -78,15 +117,61 @@ type VerifiedMeta = {
   sharedDriveId?: string;
 };
 
+const isMyDriveRoot = (id: string, myDriveRootId: string): boolean =>
+  id === MY_DRIVE_ROOT_ALIAS || id === myDriveRootId;
+
+const sameDriveId = (a: string, b: string, myDriveRootId: string): boolean =>
+  a === b || (isMyDriveRoot(a, myDriveRootId) && isMyDriveRoot(b, myDriveRootId));
+
+const isEstablishedRoot = (current: string, meta: VerifiedMeta, myDriveRootId: string): boolean =>
+  isMyDriveRoot(current, myDriveRootId) ||
+  (meta.sharedDriveId !== undefined && current === meta.sharedDriveId);
+
+/**
+ * Resolves the signed-in account's My Drive root folder ID once per guard run.
+ * Always propagates `GoogleAsksToConfirm`; any other error or malformed response
+ * fails closed with an app-owned diagnostic code (never raw provider text).
+ */
+async function resolveMyDriveRoot(
+  drive: GoogleTool,
+): Promise<{ ok: true; rootId: string } | { ok: false; reason: MetadataFailureReason }> {
+  let raw: Record<string, unknown>;
+  try {
+    raw = await drive("get_file_metadata", {
+      fileId: MY_DRIVE_ROOT_ALIAS,
+      excludeContentSnippets: true,
+    });
+  } catch (error) {
+    if (error instanceof GoogleAsksToConfirm) throw error;
+    return { ok: false, reason: "root-lookup-failed" };
+  }
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    typeof raw.id !== "string" ||
+    !GOOGLE_DRIVE_ID_PATTERN.test(raw.id)
+  ) {
+    return { ok: false, reason: "root-lookup-failed" };
+  }
+  if (raw.mimeType !== undefined && raw.mimeType !== FOLDER_MIME_TYPE) {
+    return { ok: false, reason: "root-lookup-failed" };
+  }
+  if (raw.parentId !== undefined) {
+    return { ok: false, reason: "root-lookup-failed" };
+  }
+  return { ok: true, rootId: raw.id };
+}
+
 /**
  * Fetches `get_file_metadata` and validates the response shape strictly so empty
- * `{}` or malformed metadata fails closed instead of terminating the walk as root.
- * Always propagates `GoogleAsksToConfirm`.
+ * `{}`, empty-string `parentId`/`sharedDriveId`, or malformed metadata fails closed
+ * instead of terminating the walk as root. Always propagates `GoogleAsksToConfirm`
+ * and never interpolates raw provider error text into refusals.
  */
 async function readVerifiedMetadata(
   drive: GoogleTool,
   fileId: string,
-): Promise<{ ok: true; meta: VerifiedMeta } | { ok: false; detail: string }> {
+): Promise<{ ok: true; meta: VerifiedMeta } | { ok: false; reason: MetadataFailureReason }> {
   let raw: Record<string, unknown>;
   try {
     raw = await drive("get_file_metadata", {
@@ -95,31 +180,36 @@ async function readVerifiedMetadata(
     });
   } catch (error) {
     if (error instanceof GoogleAsksToConfirm) throw error;
-    return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+    return { ok: false, reason: "provider-error" };
   }
   if (!raw || typeof raw !== "object" || raw.id !== fileId) {
-    // i18n-exempt: served to the crew, which stays English
-    return { ok: false, detail: `unexpected metadata response for ${fileId}` };
+    return { ok: false, reason: "unexpected-response" };
   }
-  if (raw.parentId !== undefined && typeof raw.parentId !== "string") {
-    // i18n-exempt: served to the crew, which stays English
-    return { ok: false, detail: `invalid parentId in metadata for ${fileId}` };
+  if (
+    raw.mimeType !== undefined &&
+    (typeof raw.mimeType !== "string" || raw.mimeType.length === 0)
+  ) {
+    return { ok: false, reason: "invalid-mime-type" };
   }
-  if (raw.sharedDriveId !== undefined && typeof raw.sharedDriveId !== "string") {
-    // i18n-exempt: served to the crew, which stays English
-    return { ok: false, detail: `invalid sharedDriveId in metadata for ${fileId}` };
+  if (
+    raw.parentId !== undefined &&
+    (typeof raw.parentId !== "string" || !GOOGLE_DRIVE_ID_PATTERN.test(raw.parentId))
+  ) {
+    return { ok: false, reason: "invalid-parent" };
+  }
+  if (
+    raw.sharedDriveId !== undefined &&
+    (typeof raw.sharedDriveId !== "string" || !GOOGLE_DRIVE_ID_PATTERN.test(raw.sharedDriveId))
+  ) {
+    return { ok: false, reason: "invalid-shared-drive" };
   }
   return {
     ok: true,
     meta: {
       id: fileId,
       ...(typeof raw.mimeType === "string" ? { mimeType: raw.mimeType } : {}),
-      ...(typeof raw.parentId === "string" && raw.parentId.length > 0
-        ? { parentId: raw.parentId }
-        : {}),
-      ...(typeof raw.sharedDriveId === "string" && raw.sharedDriveId.length > 0
-        ? { sharedDriveId: raw.sharedDriveId }
-        : {}),
+      ...(typeof raw.parentId === "string" ? { parentId: raw.parentId } : {}),
+      ...(typeof raw.sharedDriveId === "string" ? { sharedDriveId: raw.sharedDriveId } : {}),
     },
   };
 }
@@ -134,12 +224,13 @@ export function protectedDriveFolderTargets(action: string, input: unknown): str
 /**
  * Checks whether trashing or moving folder `folderId` would recursively trash or relocate
  * any protected Drive folder by walking upward from each protected ID. Fails closed on
- * cycles, depth overflow, or unverified metadata.
+ * cycles, depth overflow, missing-parent non-root metadata, or unverified metadata.
  */
 async function checkFolderContainsProtected(
   drive: GoogleTool,
   protectedFolders: readonly string[],
   folderId: string,
+  myDriveRootId: string,
   action: string,
 ): Promise<IntegrationAnswer | undefined> {
   for (const protectedId of protectedFolders) {
@@ -148,7 +239,7 @@ async function checkFolderContainsProtected(
     let steps = 0;
 
     while (current !== undefined) {
-      if (current === folderId) {
+      if (sameDriveId(current, folderId, myDriveRootId)) {
         // i18n-exempt: served to the crew, which stays English
         return refused(
           `Not run: folder ${folderId} contains protected Drive folder ${protectedId} configured in Settings -> Integrations, so ${action} did not run. Choose an unprotected folder that does not contain a protected folder, or ask to update protected Drive folders in Settings -> Integrations.`,
@@ -169,11 +260,29 @@ async function checkFolderContainsProtected(
       visited.add(current);
       steps += 1;
 
+      if (isMyDriveRoot(current, myDriveRootId)) break;
+
       const looked = await readVerifiedMetadata(drive, current);
       if (!looked.ok) {
         // i18n-exempt: served to the crew, which stays English
         return refused(
-          `Not run: could not verify whether folder ${folderId} contains protected Drive folder ${protectedId} (${looked.detail}), so ${action} did not run. Retry once Drive responds or target a non-folder item.`,
+          `Not run: could not verify whether folder ${folderId} contains protected Drive folder ${protectedId} (${METADATA_FAILURE_TEXT[looked.reason]}), so ${action} did not run. Retry once Drive responds or target a non-folder item.`,
+        );
+      }
+      if (
+        looked.meta.sharedDriveId !== undefined &&
+        sameDriveId(looked.meta.sharedDriveId, folderId, myDriveRootId)
+      ) {
+        // i18n-exempt: served to the crew, which stays English
+        return refused(
+          `Not run: folder ${folderId} contains protected Drive folder ${protectedId} configured in Settings -> Integrations, so ${action} did not run. Choose an unprotected folder that does not contain a protected folder, or ask to update protected Drive folders in Settings -> Integrations.`,
+        );
+      }
+      if (looked.meta.parentId === undefined) {
+        if (isEstablishedRoot(current, looked.meta, myDriveRootId)) break;
+        // i18n-exempt: served to the crew, which stays English
+        return refused(
+          `Not run: could not verify whether folder ${folderId} contains protected Drive folder ${protectedId} (${METADATA_FAILURE_TEXT["missing-root"]}), so ${action} did not run. Retry once Drive responds or target a non-folder item.`,
         );
       }
       current = looked.meta.parentId;
@@ -202,15 +311,37 @@ export async function checkProtectedDriveFolders(
   }
   if (protectedFolders.length === 0) return undefined;
 
-  const targets = protectedDriveFolderTargets(action, input);
-  if (targets.length === 0) return undefined;
-
+  const root = await resolveMyDriveRoot(drive);
+  if (!root.ok) {
+    // i18n-exempt: served to the crew, which stays English
+    return refused(
+      `Not run: could not verify My Drive root before ${action} (${METADATA_FAILURE_TEXT[root.reason]}), so ${action} did not run. Retry once Drive responds.`,
+    );
+  }
+  const myDriveRootId = root.rootId;
   const protectedSet = new Set(protectedFolders);
+  const protectedMatch = (id: string): string | undefined => {
+    if (protectedSet.has(id)) return id;
+    if (id === MY_DRIVE_ROOT_ALIAS && protectedSet.has(myDriveRootId)) return myDriveRootId;
+    if (id === myDriveRootId && protectedSet.has(MY_DRIVE_ROOT_ALIAS)) return MY_DRIVE_ROOT_ALIAS;
+    return undefined;
+  };
+
+  const targets = protectedDriveFolderTargets(action, input);
+  if (targets.length === 0) {
+    if (DEFAULT_ROOT_CREATION_ACTIONS.has(action)) {
+      const matched = protectedMatch(MY_DRIVE_ROOT_ALIAS) ?? protectedMatch(myDriveRootId);
+      if (matched) return insideProtectedRefusal(myDriveRootId, matched, action);
+      return undefined;
+    }
+    return undefined;
+  }
+
   const data = (input && typeof input === "object" ? input : {}) as TargetInput;
   const primaryId = nonEmptyId(data.id);
   const checksFolderAncestor =
     action === "trash_file" || (action === "update_file" && nonEmptyId(data.folder) !== undefined);
-  let primaryIsFolder = false;
+  let primaryMayBeFolder = false;
 
   for (const targetId of targets) {
     let current: string | undefined = targetId;
@@ -218,7 +349,8 @@ export async function checkProtectedDriveFolders(
     let steps = 0;
 
     while (current !== undefined) {
-      if (protectedSet.has(current)) return insideProtectedRefusal(targetId, current, action);
+      const matched = protectedMatch(current);
+      if (matched) return insideProtectedRefusal(targetId, matched, action);
       if (visited.has(current)) {
         // i18n-exempt: served to the crew, which stays English
         return refused(
@@ -234,27 +366,44 @@ export async function checkProtectedDriveFolders(
       visited.add(current);
       steps += 1;
 
+      if (isMyDriveRoot(current, myDriveRootId)) {
+        if (current === primaryId) primaryMayBeFolder = true;
+        break;
+      }
+
       const looked = await readVerifiedMetadata(drive, current);
       if (!looked.ok) {
         // i18n-exempt: served to the crew, which stays English
         return refused(
-          `Not run: could not verify Drive folder ancestry for ${targetId} (${looked.detail}), so ${action} did not run. Verify the item ID and retry once Drive responds.`,
+          `Not run: could not verify Drive folder ancestry for ${targetId} (${METADATA_FAILURE_TEXT[looked.reason]}), so ${action} did not run. Verify the item ID and retry once Drive responds.`,
         );
       }
-      if (current === primaryId && looked.meta.mimeType === FOLDER_MIME_TYPE) {
-        primaryIsFolder = true;
+      if (
+        current === primaryId &&
+        (looked.meta.mimeType === FOLDER_MIME_TYPE || looked.meta.mimeType === undefined)
+      ) {
+        primaryMayBeFolder = true;
       }
-      if (looked.meta.sharedDriveId && protectedSet.has(looked.meta.sharedDriveId)) {
-        return insideProtectedRefusal(targetId, looked.meta.sharedDriveId, action);
+      if (looked.meta.sharedDriveId !== undefined) {
+        const sdMatch = protectedMatch(looked.meta.sharedDriveId);
+        if (sdMatch) return insideProtectedRefusal(targetId, sdMatch, action);
+      }
+      if (looked.meta.parentId === undefined) {
+        if (isEstablishedRoot(current, looked.meta, myDriveRootId)) break;
+        // i18n-exempt: served to the crew, which stays English
+        return refused(
+          `Not run: could not verify Drive folder ancestry for ${targetId} (${METADATA_FAILURE_TEXT["missing-root"]}), so ${action} did not run. Verify the item ID and retry once Drive responds.`,
+        );
       }
       current = looked.meta.parentId;
     }
   }
 
-  // Trashing or moving a folder that sits ABOVE a protected folder recursively trashes or
-  // relocates that protected folder; walk upward from protected folders to refuse fail-closed.
-  if (checksFolderAncestor && primaryId && primaryIsFolder) {
-    return checkFolderContainsProtected(drive, protectedFolders, primaryId, action);
+  // Trashing or moving a folder (or an item whose mimeType Drive omitted) that sits ABOVE
+  // a protected folder recursively trashes or relocates that protected folder; walk upward
+  // from protected folders to refuse fail-closed.
+  if (checksFolderAncestor && primaryId && primaryMayBeFolder) {
+    return checkFolderContainsProtected(drive, protectedFolders, primaryId, myDriveRootId, action);
   }
   return undefined;
 }

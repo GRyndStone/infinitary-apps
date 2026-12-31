@@ -111282,6 +111282,41 @@ var PhoneCardCatalog = (function(exports) {
     }
     return `Cancel`;
   }
+  function integrationsGoogleProtectedDriveChanged() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `تغيّرت مجلدات Drive المحمية في نافذة أخرى. تم تحديث القائمة؛ راجعها وحاول مرة أخرى.`;
+      case "cs":
+        return `Chráněné složky na Disku se změnily v jiném okně. Seznam byl obnoven; zkontrolujte jej a zkuste to znovu.`;
+      case "de":
+        return `Geschützte Drive-Ordner wurden in einem anderen Fenster geändert. Die Liste wurde aktualisiert; prüfen Sie sie und versuchen Sie es erneut.`;
+      case "es":
+        return `Las carpetas protegidas de Drive cambiaron en otra ventana. La lista se actualizó; revísala e inténtalo de nuevo.`;
+      case "fr":
+        return `Les dossiers Drive protégés ont été modifiés dans une autre fenêtre. La liste a été actualisée ; vérifiez-la et réessayez.`;
+      case "ja":
+        return `保護された Drive フォルダが別のウィンドウで変更されました。一覧を更新しましたので、確認してもう一度お試しください。`;
+      case "ko":
+        return `보호된 Drive 폴더가 다른 창에서 변경되었습니다. 목록이 새로고침되었으니 확인한 뒤 다시 시도하세요.`;
+      case "pl":
+        return `Chronione foldery Dysku zostały zmienione w innym oknie. Lista została odświeżona; sprawdź ją i spróbuj ponownie.`;
+      case "pt-BR":
+        return `As pastas protegidas do Drive foram alteradas em outra janela. A lista foi atualizada; verifique e tente novamente.`;
+      case "ru":
+        return `Защищённые папки Диска были изменены в другом окне. Список обновлён; проверьте его и попробуйте снова.`;
+      case "vi":
+        return `Các thư mục Drive được bảo vệ đã thay đổi ở một cửa sổ khác. Danh sách đã được làm mới; hãy kiểm tra và thử lại.`;
+      case "zh-Hans":
+        return `受保护的云端硬盘文件夹已在另一个窗口中更改。列表已刷新，请检查后重试。`;
+      case "zh-Hant":
+        return `受保護的雲端硬碟資料夾已在另一個視窗中變更。清單已重新整理，請檢查後再試一次。`;
+      case "en-XA":
+        return `[Þŕöţéçţéð Ðŕîṽé ƒöļðéŕš çĥáñĝéð îñ áñöţĥéŕ ŵîñðöŵ. Ţĥé ļîšţ ŵáš ŕéƒŕéšĥéð; çĥéçķ îţ áñð ţŕý áĝáîñ. ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Protected Drive folders changed in another window. The list was refreshed; check it and try again.‬`;
+    }
+    return `Protected Drive folders changed in another window. The list was refreshed; check it and try again.`;
+  }
   function integrationsGoogleProtectedDriveClearResume() {
     switch (currentLanguage()) {
       case "ar":
@@ -366439,6 +366474,7 @@ var PhoneCardCatalog = (function(exports) {
     integrationsGoogleOtherAccountNotNow,
     integrationsGoogleProtectedDriveAdd,
     integrationsGoogleProtectedDriveCancel,
+    integrationsGoogleProtectedDriveChanged,
     integrationsGoogleProtectedDriveClearResume,
     integrationsGoogleProtectedDriveDuplicate,
     integrationsGoogleProtectedDriveField,
@@ -375913,6 +375949,7 @@ var PhoneCardCatalog = (function(exports) {
     "integrationsGoogleOtherAccountNotNow": [],
     "integrationsGoogleProtectedDriveAdd": [],
     "integrationsGoogleProtectedDriveCancel": [],
+    "integrationsGoogleProtectedDriveChanged": [],
     "integrationsGoogleProtectedDriveClearResume": [],
     "integrationsGoogleProtectedDriveDuplicate": ["id"],
     "integrationsGoogleProtectedDriveField": [],
@@ -385392,6 +385429,7 @@ var PhoneCardCatalog = (function(exports) {
     integrationsGoogleOtherAccountNotNow,
     integrationsGoogleProtectedDriveAdd,
     integrationsGoogleProtectedDriveCancel,
+    integrationsGoogleProtectedDriveChanged,
     integrationsGoogleProtectedDriveClearResume,
     integrationsGoogleProtectedDriveDuplicate,
     integrationsGoogleProtectedDriveField,

@@ -1555,4 +1555,15 @@ export const LIMITS: Record<string, Record<string, LimitEntry>> = {
   "src/core/integrations/providers/google/protectedDriveGuard.ts": {
     PROTECTED_DRIVE_ANCESTRY_MAX: physical("past 64 hops fails closed; pick shallower"),
   },
+  "src/core/integrations/ephemeralPayloads.ts": {
+    INLINE_ASK_TEXT_MAX: physical(
+      "inline text past 4 KiB stays in memory as a SHA-256 reference instead of entering durable asks or card HTML",
+    ),
+    EPHEMERAL_PAYLOAD_MAX_ENTRIES: physical(
+      "oldest held inline payloads are evicted fail-closed; re-run or use a local file path",
+    ),
+    EPHEMERAL_PAYLOAD_MAX_BYTES: physical(
+      "oldest held inline payloads are evicted fail-closed past 32 MiB; re-run or use a local file path",
+    ),
+  },
 };

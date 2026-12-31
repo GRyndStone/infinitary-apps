@@ -1,4 +1,6 @@
+import { join } from "node:path";
 import { ACTIONS } from "@shared/actions";
+import type { DeviceGrant } from "@shared/devices";
 import {
   type IntegrationsView,
   type IntegrationView,
@@ -10,25 +12,39 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { connectClient } from "../../../tests/helpers/connectionClient";
 import { home } from "../../../tests/helpers/connectionHome";
+import { scratchDir } from "../../../tests/helpers/scratchDirs";
+import type { CaptainTool } from "../axi/channel";
+import { COMMAND_CHANNELS, CommandDoor, commandReaches } from "../axi/commandDoor";
 import type { CoreDispatch } from "../dispatcher";
+import { dialLocalDoor } from "./localDoor";
+
+const LOCAL_GRANT = {} as DeviceGrant;
 
 /**
- * Bounded compatibility verification for `google-protected-drive-folders`
- * (`src/shared/contract-changes/google-protected-drive-folders.md`):
+ * Bounded compatibility & IPC door authority verification for
+ * `google-protected-drive-folders` (`src/shared/contract-changes/google-protected-drive-folders.md`):
  *
- * Rule: For every integration list reply (`inf:integrations:list`) and push
- * (`inf:integrations`), across every combination of integration kind
- * (`google`, `github`, `mcp`) and Google protected Drive folder state
- * (empty, one folder, multiple folders, unreadable sidecar), a desktop view
+ * Rule 1 (Wire & phone compatibility): For every integration list reply
+ * (`inf:integrations:list`), wrapped `{ id, view }` reply (`inf:integrations:sign-in`,
+ * `inf:integrations:add`), and push (`inf:integrations`), across every combination
+ * of integration kind (`google`, `github`, `mcp`) and Google protected Drive folder
+ * state (empty, one folder, multiple folders, unreadable sidecar), a desktop view
  * or phone whose hello does not list `google-protected-drive-folders` never
- * receives `protectedDriveFolders` or `protectedDriveFoldersUnread` while
- * keeping every existing field intact, and a view listing
- * `google-protected-drive-folders` receives them unchanged.
+ * receives `protectedDriveFolders` or `protectedDriveFoldersUnread` while keeping
+ * every existing field intact, and a view listing `google-protected-drive-folders`
+ * receives them unchanged.
  *
- * Bound: 4 protected-folder states x 3 kinds in each view x 2 channels
- * (list reply, push) x 4 clients (older desktop, installed iOS phone,
- * installed Android phone, current desktop) = 32 end-to-end wire exchanges
- * over 96 row instances.
+ * Bound: 4 protected-folder states x 3 kinds in each view x 4 channels
+ * (`inf:integrations:list`, `inf:integrations:sign-in`, `inf:integrations:add`,
+ * `inf:integrations` push) x 4 clients (older desktop, installed iOS phone,
+ * installed Android phone, current desktop) = 64 end-to-end wire exchanges
+ * over 192 row instances.
+ *
+ * Rule 2 (Settings-window-only door authority): `inf:integrations:protected-drive-folders`
+ * is accepted only from the user's own local desktop window or a paired desktop
+ * view listing `google-protected-drive-folders`; it is refused from `infinitary-axi`
+ * (`commandReaches`), from crew-started or unreadable local-door callers (`crewAtDoor`),
+ * and from paired phones or browsers.
  */
 
 const BASE_CHANGES = [
@@ -137,11 +153,14 @@ function stripped(view: IntegrationsView): IntegrationsView {
 }
 
 describe("google-protected-drive-folders wire and phone compatibility", () => {
-  it("strips protectedDriveFolders fields for older desktop views and existing iOS/Android phones while preserving them for current views across all states and channels", async () => {
+  it("strips protectedDriveFolders fields across list, wrapped { id, view } replies, and pushes for older desktop and installed phones", async () => {
     let currentView = viewFor("empty");
     const at = await home({
       dispatch: (async (channel) => {
         if (channel === "inf:integrations:list") return currentView;
+        if (channel === "inf:integrations:sign-in" || channel === "inf:integrations:add") {
+          return { id: "google", view: currentView };
+        }
         throw new Error(`Unexpected request: ${channel}`);
       }) as CoreDispatch,
     });
@@ -165,7 +184,7 @@ describe("google-protected-drive-folders wire and phone compatibility", () => {
         currentView = viewFor(state);
         const expectedStripped = stripped(currentView);
 
-        // Request/reply channel (`inf:integrations:list`)
+        // 1) Request/reply channel (`inf:integrations:list`)
         const olderReply = await olderDesktop.invoke("inf:integrations:list", []);
         const iosReply = await iosPhone.invoke("inf:integrations:list", []);
         const androidReply = await androidPhone.invoke("inf:integrations:list", []);
@@ -176,11 +195,45 @@ describe("google-protected-drive-folders wire and phone compatibility", () => {
         expect(olderDesktopViewSchema.parse(androidReply)).toEqual(expectedStripped);
         expect(installedPhoneViewSchema.parse(iosReply).integrations[0]?.id).toBe("google");
         expect(installedPhoneViewSchema.parse(androidReply).integrations[0]?.id).toBe("google");
-        // Even unstripped payloads remain safely decodable by existing phone JSON decoders.
         expect(installedPhoneViewSchema.parse(currentReply).integrations[0]?.id).toBe("google");
         expect(currentReply).toEqual(currentView);
 
-        // Push channel (`inf:integrations`)
+        // 2) Wrapped `{ id, view }` reply channels (`inf:integrations:sign-in`, `inf:integrations:add`)
+        for (const [channel, args] of [
+          ["inf:integrations:sign-in", ["google", { noticeAccepted: true }]],
+          ["inf:integrations:add", [{ name: "Notes", runs: "npx notes-mcp" }]],
+        ] as const) {
+          const olderWrapped = (await olderDesktop.invoke(channel, args as never)) as {
+            id: string;
+            view: unknown;
+          };
+          const iosWrapped = (await iosPhone.invoke(channel, args as never)) as {
+            id: string;
+            view: unknown;
+          };
+          const androidWrapped = (await androidPhone.invoke(channel, args as never)) as {
+            id: string;
+            view: unknown;
+          };
+          const currentWrapped = (await currentDesktop.invoke(channel, args as never)) as {
+            id: string;
+            view: unknown;
+          };
+
+          expect(olderWrapped.id).toBe("google");
+          expect(olderDesktopViewSchema.parse(olderWrapped.view)).toEqual(expectedStripped);
+          expect(olderDesktopViewSchema.parse(iosWrapped.view)).toEqual(expectedStripped);
+          expect(olderDesktopViewSchema.parse(androidWrapped.view)).toEqual(expectedStripped);
+          expect(installedPhoneViewSchema.parse(iosWrapped.view).integrations[0]?.id).toBe(
+            "google",
+          );
+          expect(installedPhoneViewSchema.parse(androidWrapped.view).integrations[0]?.id).toBe(
+            "google",
+          );
+          expect(currentWrapped).toEqual({ id: "google", view: currentView });
+        }
+
+        // 3) Push channel (`inf:integrations`)
         const prevSeq = currentDesktop.pushes.at(-1)?.seq ?? 0;
         at.events.emit("inf:integrations", currentView);
         const isNext = (push: { channel: string; seq: number }) =>
@@ -207,6 +260,163 @@ describe("google-protected-drive-folders wire and phone compatibility", () => {
     }
   });
 
+  it("enforces local-door crewAtDoor, paired-desktop-only view reach, and command-door exclusion on inf:integrations:protected-drive-folders", async () => {
+    // 1) Command door (`infinitary-axi`) never reaches inf:integrations:protected-drive-folders.
+    expect(commandReaches("inf:integrations:protected-drive-folders")).toBe(false);
+    expect(COMMAND_CHANNELS).not.toContain("inf:integrations:protected-drive-folders");
+    const commandDispatched: string[] = [];
+    let capturedCaptainTool: CaptainTool | undefined;
+    const commandDoor = new CommandDoor({
+      channel: {
+        person: async (_req, _res, body) => {
+          if ("captain" in body) capturedCaptainTool = body.captain;
+        },
+      },
+      dispatch: (async (channel) => {
+        commandDispatched.push(channel);
+        return viewFor("one");
+      }) as CoreDispatch,
+      events: { subscribe: () => () => undefined },
+      inbox: { on: true, kept: false, door: {} as never },
+    });
+    // Exercise the live CaptainTool exposed by CommandDoor (`captain.request` & `captain.channels`).
+    const tool = (commandDoor as unknown as { tool: CaptainTool }).tool;
+    expect(capturedCaptainTool).toBeUndefined();
+    await expect(
+      tool["captain.request"]({
+        channel: "inf:integrations:protected-drive-folders",
+        args: ["google", ["1PrOtFoLdErA"], []],
+      }),
+    ).rejects.toThrow("inf:integrations:protected-drive-folders is answered only in the window.");
+    await expect(
+      tool["captain.channels"]({ channel: "inf:integrations:protected-drive-folders" }),
+    ).rejects.toThrow("is not a request");
+    expect(commandDispatched).toEqual([]);
+    commandDoor.close();
+
+    // 2) Local WebSocket door enforces crewAtDoor: refuses crew-started and unreadable callers, allows user's window.
+    const makeLocal = async (crewAnswer: string | undefined) => {
+      const door = join(scratchDir("infinitary-protected-door-"), "local-door");
+      const seen: { clientPort: number; serverPort: number }[] = [];
+      const dispatched: string[] = [];
+      const at = await home({
+        localDoor: door,
+        crewAtDoor: async (ends) => {
+          seen.push(ends);
+          return crewAnswer;
+        },
+        dispatch: (async (channel) => {
+          dispatched.push(channel);
+          if (channel === "inf:integrations:protected-drive-folders") return viewFor("one");
+          throw new Error(`Unexpected request: ${channel}`);
+        }) as CoreDispatch,
+      });
+      await at.connection.settled();
+      const local = await connectClient(LOCAL_GRANT, {
+        open: () => dialLocalDoor(door),
+        as: "view",
+        changes: [...BASE_CHANGES, "google-protected-drive-folders"],
+      });
+      return { at, local, seen, dispatched };
+    };
+
+    const crewLocal = await makeLocal("A program Infinitary started asked.");
+    try {
+      await expect(
+        crewLocal.local.invoke("inf:integrations:protected-drive-folders", [
+          "google",
+          ["1PrOtFoLdErA"],
+          [],
+        ]),
+      ).rejects.toThrow("A program Infinitary started asked.");
+      expect(crewLocal.seen).toHaveLength(1);
+      expect(crewLocal.dispatched).toEqual([]);
+    } finally {
+      await crewLocal.local.close();
+    }
+
+    const unreadLocal = await makeLocal(
+      "Infinitary could not tell which program asked, so nothing changed.",
+    );
+    try {
+      await expect(
+        unreadLocal.local.invoke("inf:integrations:protected-drive-folders", [
+          "google",
+          ["1PrOtFoLdErA"],
+          [],
+        ]),
+      ).rejects.toThrow("could not tell which program asked");
+      expect(unreadLocal.seen).toHaveLength(1);
+      expect(unreadLocal.dispatched).toEqual([]);
+    } finally {
+      await unreadLocal.local.close();
+    }
+
+    const windowLocal = await makeLocal(undefined);
+    try {
+      const allowed = await windowLocal.local.invoke("inf:integrations:protected-drive-folders", [
+        "google",
+        ["1PrOtFoLdErA"],
+        [],
+      ]);
+      expect(allowed).toEqual(viewFor("one"));
+      expect(windowLocal.seen).toHaveLength(1);
+      expect(windowLocal.dispatched).toEqual(["inf:integrations:protected-drive-folders"]);
+    } finally {
+      await windowLocal.local.close();
+    }
+
+    // 3) Paired remote clients: desktop view listing the change is allowed; iOS/Android phones are refused.
+    const remoteDispatched: string[] = [];
+    const remoteAt = await home({
+      dispatch: (async (channel) => {
+        remoteDispatched.push(channel);
+        if (channel === "inf:integrations:protected-drive-folders") return viewFor("one");
+        throw new Error(`Unexpected request: ${channel}`);
+      }) as CoreDispatch,
+    });
+    const remoteGrant = await remoteAt.join("view");
+    const pairedDesktop = await connectClient(remoteGrant, {
+      changes: [...BASE_CHANGES, "google-protected-drive-folders"],
+    });
+    const iosPhone = await connectClient(remoteGrant, {
+      system: { system: "ios" },
+      changes: [...BASE_CHANGES, "google-protected-drive-folders"],
+    });
+    const androidPhone = await connectClient(remoteGrant, {
+      system: { system: "android" },
+      changes: [...BASE_CHANGES, "google-protected-drive-folders"],
+    });
+    try {
+      await expect(
+        iosPhone.invoke("inf:integrations:protected-drive-folders", [
+          "google",
+          ["1PrOtFoLdErA"],
+          [],
+        ]),
+      ).rejects.toThrow("answered only on");
+      await expect(
+        androidPhone.invoke("inf:integrations:protected-drive-folders", [
+          "google",
+          ["1PrOtFoLdErA"],
+          [],
+        ]),
+      ).rejects.toThrow("answered only on");
+      expect(remoteDispatched).toEqual([]);
+
+      const savedFromDesktop = await pairedDesktop.invoke(
+        "inf:integrations:protected-drive-folders",
+        ["google", ["1PrOtFoLdErA"], []],
+      );
+      expect(savedFromDesktop).toEqual(viewFor("one"));
+      expect(remoteDispatched).toEqual(["inf:integrations:protected-drive-folders"]);
+    } finally {
+      await pairedDesktop.close();
+      await iosPhone.close();
+      await androidPhone.close();
+    }
+  });
+
   it("keeps inf:integrations:protected-drive-folders captain-only in the action catalog and never leaks MCP commands in readValue", () => {
     const action = ACTIONS["integration-protected-drive-folders"];
     expect(action.tier).toBe("yours");
@@ -227,11 +437,15 @@ describe("google-protected-drive-folders wire and phone compatibility", () => {
     });
     expect(JSON.stringify(read)).not.toContain("npx notes-mcp");
 
-    const trail = action.trailOf?.(["google", ["1PrOtFoLdErA", "1PrOtFoLdErB"]], after, before);
+    const trail = action.trailOf?.(["google", ["1PrOtFoLdErA", "1PrOtFoLdErB"], []], after, before);
     expect(trail).toEqual({ id: "google", name: "Google", count: 2 });
     expect(action.done(trail ?? {})).toBe("Updated protected Drive folders for Google (2)");
 
-    const clearedTrail = action.trailOf?.(["google", []], before, after);
+    const clearedTrail = action.trailOf?.(
+      ["google", [], ["1PrOtFoLdErA", "1PrOtFoLdErB"]],
+      before,
+      after,
+    );
     expect(clearedTrail).toEqual({ id: "google", name: "Google", count: 0 });
     expect(action.done(clearedTrail ?? {})).toBe("Cleared protected Drive folders for Google");
   });

@@ -151,6 +151,7 @@
   "integrationsGoogleOtherAccountNotNow": "Not now",
   "integrationsGoogleProtectedDriveAdd": "Add",
   "integrationsGoogleProtectedDriveCancel": "Cancel",
+  "integrationsGoogleProtectedDriveChanged": "Protected Drive folders changed in another window. The list was refreshed; check it and try again.",
   "integrationsGoogleProtectedDriveClearResume": "Save with no protected folders",
   "integrationsGoogleProtectedDriveDuplicate": "\"{id}\" is already protected.",
   "integrationsGoogleProtectedDriveField": "Folder ID",

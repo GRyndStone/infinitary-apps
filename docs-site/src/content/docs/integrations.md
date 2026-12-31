@@ -133,7 +133,7 @@ Google Drive automatically purges unpinned binary file revisions after 30 days o
 Google asks you itself before your first mate or crew reads or changes what others own or see, such as mail from an outside sender, a shared doc, or an event with guests.
 So Google's reads and non-destructive changes start at **Google asks**: Infinitary does not ask, and Google's question is the only one.
 Labels, drafts and changes to your own events, Drive files, docs and sheets outside protected folders then go with no question from Infinitary.
-Sending a message and moving a Drive file to Trash both start at **Asks you**, so Infinitary asks before each send or Trash action; moving a file to Trash is marked **Destructive**, keeps its own rule when you press the **Changes** group button, and offers no lasting Always allow grant.
+Sending a message and moving a Drive file to Trash both start at **Asks you**, so Infinitary asks before each send or Trash action; moving a file to Trash is marked **Destructive**, keeps its own rule when you press the **Changes** group button, and asks once per call with no task-wide or lasting Always allow grant.
 Set any other action to **Asks you** to have Infinitary ask before it too; **Allow for this task** then covers one file, doc or sheet, or new items in one folder.
 
 When Google asks, Infinitary shows the question on a card that names Gmail, Calendar, Drive, Docs or Sheets as asking, with the reason your first mate or crewmate gave, and each of Google's choices as its own button, in Google's words.

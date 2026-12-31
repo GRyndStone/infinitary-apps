@@ -29,6 +29,9 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { type ApprovalWorld, askingFirst } from "./googleMcpStandIn";
 
+/** Default synthetic My Drive root folder ID modeled by `driveMcpServer`. */
+export const MY_DRIVE_ROOT_ID = "0AMyDriveRoot0001";
+
 /** One file in the stand-in's Drive. */
 export type StandInDriveFile = {
   id: string;
@@ -36,10 +39,14 @@ export type StandInDriveFile = {
   mimeType: string;
   owner: string;
   modifiedTime: string;
-  /** The folder it sits in; absent, the top of My Drive. */
+  /** The folder it sits in; absent defaults to My Drive root (`MY_DRIVE_ROOT_ID`) or `sharedDriveId`. */
   parentId?: string;
   /** Optional Shared Drive root id. */
   sharedDriveId?: string;
+  /** Test hook: omit `parentId` from `get_file_metadata` responses to simulate stripped metadata. */
+  omitParent?: true;
+  /** Test hook: omit `mimeType` from `get_file_metadata` responses. */
+  omitMimeType?: true;
   description?: string;
   starred?: boolean;
   etag?: string;
@@ -63,6 +70,8 @@ export type StandInTab = {
 
 export type DriveWorld = {
   files: Map<string, StandInDriveFile>;
+  /** Optional override for this stand-in account's My Drive root folder ID. */
+  rootId?: string;
   /** The signed-in account, the owner of a file create_file makes. */
   owner: () => string;
   /** The permissions the request's key was granted. */
@@ -123,20 +132,31 @@ const sizeOf = (file: StandInDriveFile) =>
       ? undefined
       : "0";
 
-function described(file: StandInDriveFile) {
+function described(file: StandInDriveFile, rootId: string) {
   const size = sizeOf(file);
+  const isRoot =
+    file.id === rootId ||
+    file.id === "root" ||
+    (file.sharedDriveId !== undefined && file.id === file.sharedDriveId);
+  const effectiveParent = file.omitParent
+    ? undefined
+    : file.parentId !== undefined
+      ? file.parentId
+      : isRoot
+        ? undefined
+        : (file.sharedDriveId ?? rootId);
   return {
     id: file.id,
     title: file.title,
-    mimeType: file.mimeType,
+    ...(!file.omitMimeType ? { mimeType: file.mimeType } : {}),
     owner: file.owner,
     modifiedTime: file.modifiedTime,
     ...(size !== undefined ? { fileSize: size } : {}),
     ...(file.description !== undefined ? { description: file.description } : {}),
     ...(file.starred !== undefined ? { starred: file.starred } : {}),
     viewUrl: `https://drive.google.com/file/d/${file.id}/view`,
-    ...(file.parentId ? { parentId: file.parentId } : {}),
-    ...(file.sharedDriveId ? { sharedDriveId: file.sharedDriveId } : {}),
+    ...(effectiveParent !== undefined ? { parentId: effectiveParent } : {}),
+    ...(file.sharedDriveId !== undefined ? { sharedDriveId: file.sharedDriveId } : {}),
     ...(file.etag ? { etag: file.etag } : {}),
   };
 }
@@ -176,6 +196,7 @@ function matches(
   file: StandInDriveFile,
   query: string,
   files: Map<string, StandInDriveFile>,
+  rootId: string,
 ): boolean {
   return clausesOf(query).every((raw) => {
     const clause = raw.trim();
@@ -189,7 +210,24 @@ function matches(
     found = new RegExp(String.raw`^${QUOTED} in ancestors$`).exec(clause);
     if (found) {
       const folder = unquote(found[1] ?? "");
-      for (let at = file.parentId; at; at = files.get(at)?.parentId) if (at === folder) return true;
+      const target = folder === "root" ? rootId : folder;
+      const seen = new Set<string>();
+      const parentOf = (entry: StandInDriveFile | undefined): string | undefined => {
+        if (!entry) return undefined;
+        if (entry.parentId !== undefined)
+          return entry.parentId === "root" ? rootId : entry.parentId;
+        if (
+          entry.id === rootId ||
+          entry.id === "root" ||
+          (entry.sharedDriveId !== undefined && entry.id === entry.sharedDriveId)
+        )
+          return undefined;
+        return entry.sharedDriveId ?? rootId;
+      };
+      for (let at = parentOf(file); at && !seen.has(at); at = parentOf(files.get(at))) {
+        seen.add(at);
+        if (at === target) return true;
+      }
       return false;
     }
     found = new RegExp(String.raw`^mimeType = ${QUOTED}$`).exec(clause);
@@ -215,7 +253,19 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       )
       ? undefined
       : refused("Request had insufficient authentication scopes.");
+  const rootId = world.rootId ?? MY_DRIVE_ROOT_ID;
   const find = (id: string) => world.files.get(id);
+  const isFolderId = (id: string) =>
+    id === "root" || id === rootId || world.files.get(id)?.mimeType === FOLDER;
+  const normalizeParent = (id: string | undefined) => (id === "root" ? rootId : id);
+  const myDriveRoot = () => ({
+    id: rootId,
+    title: "My Drive",
+    mimeType: FOLDER,
+    owner: world.owner(),
+    modifiedTime: "2026-01-01T00:00:00.000Z",
+    viewUrl: "https://drive.google.com/drive/my-drive",
+  });
   server.registerTool(
     "search_files",
     {
@@ -235,7 +285,7 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       let listed: StandInDriveFile[];
       try {
         listed = [...world.files.values()].filter((file) =>
-          query ? matches(file, query, world.files) : !file.trashed,
+          query ? matches(file, query, world.files, rootId) : !file.trashed,
         );
       } catch (error) {
         return refused((error as Error).message);
@@ -243,7 +293,7 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       const offset = Number(pageToken ?? 0);
       const size = pageSize ?? FILES_A_PAGE;
       return text({
-        files: listed.slice(offset, offset + size).map(described),
+        files: listed.slice(offset, offset + size).map((file) => described(file, rootId)),
         ...(offset + size < listed.length ? { nextPageToken: String(offset + size) } : {}),
       });
     },
@@ -261,8 +311,10 @@ export function driveMcpServer(world: DriveWorld): McpServer {
     async ({ fileId }) => {
       const scope = scoped();
       if (scope) return scope;
-      const file = find(fileId);
-      return file ? text(described(file)) : refused(`File not found: ${fileId}.`);
+      const file = find(fileId) ?? (fileId === "root" ? find(rootId) : undefined);
+      if (file) return text(described(file, rootId));
+      if (fileId === "root" || fileId === rootId) return text(myDriveRoot());
+      return refused(`File not found: ${fileId}.`);
     },
   );
   server.registerTool(
@@ -279,7 +331,7 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       if (!file) return refused(`File not found: ${fileId}.`);
       const view = {
         title: file.title,
-        viewUrl: described(file).viewUrl,
+        viewUrl: described(file, rootId).viewUrl,
         ...(file.etag ? { etag: file.etag } : {}),
       };
       return text(
@@ -356,8 +408,8 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       if (scope) return scope;
       if (textContent !== undefined && base64Content !== undefined)
         return refused("Cannot set both textContent and base64Content.");
-      if (parentId && world.files.get(parentId)?.mimeType !== FOLDER)
-        return refused(`File not found: ${parentId}.`);
+      if (parentId && !isFolderId(parentId)) return refused(`File not found: ${parentId}.`);
+      const resolvedParent = normalizeParent(parentId);
       const made = (mimeType: string, more: Partial<StandInDriveFile>): StandInDriveFile => ({
         id: pregeneratedId ?? `1nEw${randomBytes(9).toString("base64url")}`,
         title,
@@ -365,7 +417,7 @@ export function driveMcpServer(world: DriveWorld): McpServer {
         owner: world.owner(),
         modifiedTime: new Date().toISOString(),
         etag: nextEtag(),
-        ...(parentId ? { parentId } : {}),
+        ...(resolvedParent ? { parentId: resolvedParent } : {}),
         ...more,
       });
       let file: StandInDriveFile;
@@ -396,7 +448,7 @@ export function driveMcpServer(world: DriveWorld): McpServer {
         );
       world.files.set(file.id, file);
       world.took?.();
-      return text(described(file));
+      return text(described(file, rootId));
     },
   );
   server.registerTool(
@@ -473,9 +525,8 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       if (scope) return scope;
       const original = find(fileId);
       if (!original) return refused(`File not found: ${fileId}.`);
-      if (parentId && world.files.get(parentId)?.mimeType !== FOLDER)
-        return refused(`File not found: ${parentId}.`);
-      const destParent = parentId ?? original.parentId;
+      if (parentId && !isFolderId(parentId)) return refused(`File not found: ${parentId}.`);
+      const destParent = normalizeParent(parentId) ?? original.parentId;
       const copy: StandInDriveFile = {
         ...original,
         id: pregeneratedId ?? `1cPy${randomBytes(9).toString("base64url")}`,
@@ -490,7 +541,7 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       if (!destParent) delete copy.parentId;
       world.files.set(copy.id, copy);
       world.took?.();
-      return text(described(copy));
+      return text(described(copy, rootId));
     },
   );
   server.registerTool(
@@ -516,19 +567,18 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       if (title !== undefined && title.length === 0) return refused("title must not be empty.");
       if (parentId !== undefined) {
         if (parentId.length === 0) return refused("parentId must not be empty.");
-        if (world.files.get(parentId)?.mimeType !== FOLDER)
-          return refused(`File not found: ${parentId}.`);
+        if (!isFolderId(parentId)) return refused(`File not found: ${parentId}.`);
       }
       if (etag !== undefined && file.etag !== undefined && file.etag !== etag)
         return refused(`FAILED_PRECONDITION: etag mismatch for file ${fileId}.`);
       if (title !== undefined) file.title = title;
-      if (parentId !== undefined) file.parentId = parentId;
+      if (parentId !== undefined) file.parentId = normalizeParent(parentId);
       if (description !== undefined) file.description = description;
       if (starred !== undefined) file.starred = starred;
       file.modifiedTime = new Date().toISOString();
       file.etag = nextEtag();
       world.took?.();
-      return text(described(file));
+      return text(described(file, rootId));
     },
   );
   server.registerTool(

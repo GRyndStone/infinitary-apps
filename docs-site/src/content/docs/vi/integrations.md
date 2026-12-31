@@ -133,7 +133,7 @@ Google Drive tự động dọn các bản sửa đổi tệp nhị phân không
 Google tự hỏi bạn trước khi thuyền phó hoặc thủy thủ đoàn của bạn đọc hoặc thay đổi những gì người khác sở hữu hoặc nhìn thấy, chẳng hạn thư từ người gửi bên ngoài, một tài liệu được chia sẻ, hoặc một sự kiện có khách mời.
 Vì vậy các thao tác đọc và thay đổi không phá hủy của Google bắt đầu ở **Google hỏi**: Infinitary không hỏi, và câu hỏi của Google là câu hỏi duy nhất.
 Khi đó, nhãn, thư nháp và thay đổi trên sự kiện, tệp Drive, tài liệu và trang tính của riêng bạn ngoài các thư mục được bảo vệ được thực hiện mà Infinitary không hỏi.
-Gửi thư và chuyển tệp Drive vào thùng rác đều bắt đầu ở **Hỏi bạn**, nên Infinitary hỏi trước mỗi lần gửi hoặc chuyển vào thùng rác; chuyển vào thùng rác có nhãn **Phá hủy**, giữ nguyên quy tắc riêng khi bạn nhấn nút nhóm **Thay đổi**, và không có quyền Luôn cho phép lâu dài.
+Gửi thư và chuyển tệp Drive vào thùng rác đều bắt đầu ở **Hỏi bạn**, nên Infinitary hỏi trước mỗi lần gửi hoặc chuyển vào thùng rác; chuyển vào thùng rác có nhãn **Phá hủy**, giữ nguyên quy tắc riêng khi bạn nhấn nút nhóm **Thay đổi**, và hỏi xác nhận một lần cho mỗi lượt gọi, không có quyền cho cả tác vụ hay quyền Luôn cho phép lâu dài.
 Đặt bất kỳ thao tác nào khác về **Hỏi bạn** để Infinitary cũng hỏi trước; khi đó **Cho phép trong tác vụ này** áp dụng cho một tệp, tài liệu hoặc trang tính, hoặc các mục mới trong một thư mục.
 
 Khi Google hỏi, Infinitary hiển thị câu hỏi trên một thẻ ghi Gmail, Lịch, Drive, Tài liệu hoặc Trang tính là bên đang hỏi, kèm lý do thuyền phó hoặc thủy thủ của bạn đưa ra, mỗi lựa chọn của Google là một nút riêng, bằng lời của Google.

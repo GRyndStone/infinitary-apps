@@ -34,6 +34,7 @@ import {
   forgesViewSchema,
 } from "../forges";
 import {
+  googleProtectedDriveFoldersExpectedSchema,
   googleProtectedDriveFoldersSchema,
   integrationActionNameSchema,
   integrationAddHowSchema,
@@ -563,7 +564,11 @@ export const signInChannels = {
     effect: "change",
     surface: "core",
     reach: "views",
-    request: z.tuple([integrationIdSchema, googleProtectedDriveFoldersSchema]),
+    request: z.tuple([
+      integrationIdSchema,
+      googleProtectedDriveFoldersSchema,
+      googleProtectedDriveFoldersExpectedSchema,
+    ]),
     response: integrationsViewSchema,
   },
   "inf:integrations:forget-place": {

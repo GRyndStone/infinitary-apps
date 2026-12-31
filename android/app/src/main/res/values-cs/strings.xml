@@ -3631,6 +3631,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">Teď ne</string>
     <string name="integrationsGoogleProtectedDriveAdd">Přidat</string>
     <string name="integrationsGoogleProtectedDriveCancel">Zrušit</string>
+    <string name="integrationsGoogleProtectedDriveChanged">Chráněné složky na Disku se změnily v jiném okně. Seznam byl obnoven; zkontrolujte jej a zkuste to znovu.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">Uložit bez chráněných složek</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">„%1$s“ je už chráněno.</string>
     <string name="integrationsGoogleProtectedDriveField">ID složky</string>

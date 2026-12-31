@@ -54,6 +54,9 @@ export const AHEAD_WORDS = {
   // i18n-exempt: words served to the crew, which stay English
   askFirst:
     "Crew actions is Ask first, so no yes for this task lets this change or send go: make the call when it is needed, and it asks the captain once then. Nothing was kept.",
+  // i18n-exempt: words served to the crew, which stay English
+  oneTimeOnly:
+    "This action requires one-time approval each time it runs, so it cannot be asked ahead for a task: make the call when it is needed, and it asks the captain once then. Nothing was kept.",
 } as const;
 
 // i18n-exempt: words served to the crew, which stay English

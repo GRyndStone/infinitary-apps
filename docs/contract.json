@@ -74515,11 +74515,27 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,256}$"
             }
+          },
+          {
+            "anyOf": [
+              {
+                "maxItems": 256,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,256}$"
+                }
+              },
+              {
+                "type": "string",
+                "const": "unread"
+              }
+            ]
           }
         ],
         "items": false,
-        "minItems": 2,
-        "maxItems": 2
+        "minItems": 3,
+        "maxItems": 3
       },
       "response": {
         "type": "object",

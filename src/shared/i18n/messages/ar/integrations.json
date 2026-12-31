@@ -155,6 +155,7 @@
   "integrationsGoogleOtherAccountNotNow": "ليس الآن",
   "integrationsGoogleProtectedDriveAdd": "إضافة",
   "integrationsGoogleProtectedDriveCancel": "إلغاء",
+  "integrationsGoogleProtectedDriveChanged": "تغيّرت مجلدات Drive المحمية في نافذة أخرى. تم تحديث القائمة؛ راجعها وحاول مرة أخرى.",
   "integrationsGoogleProtectedDriveClearResume": "الحفظ بلا مجلدات محمية",
   "integrationsGoogleProtectedDriveDuplicate": "«{id}» محمي بالفعل.",
   "integrationsGoogleProtectedDriveField": "معرّف المجلد",

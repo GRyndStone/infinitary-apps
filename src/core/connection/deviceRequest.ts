@@ -10,6 +10,7 @@ import {
   invokeContract,
   isWorkInvokeChannel,
   PERSON_HERE_CHANNELS,
+  WINDOW_ONLY_SETTINGS_CHANNELS,
 } from "@shared/ipc";
 import type { BrowserViewer } from "../browser/browserViews";
 import type { CoreActor, CoreDispatch } from "../dispatcher";
@@ -21,6 +22,7 @@ import { answerAbout } from "./callFrames";
 import {
   carriesFileKinds,
   decisionsFor,
+  GOOGLE_PROTECTED_DRIVE_FOLDERS,
   legacyCardSnapshot,
   lookFor,
   pastCardFor,
@@ -29,6 +31,7 @@ import {
 } from "./cardCompatibility";
 import type { Client } from "./connectionState";
 import type { ConnectionOptions, PairedDevice } from "./connectionTypes";
+import { listsChange } from "./contractChanges";
 import { grokPicturesFor } from "./grokPicturesCompatibility";
 import { answerPieces, type Outcome, refusalText, resultParts } from "./heldAnswers";
 import { keptFilesSavedFor } from "./keptFilesCompatibility";
@@ -165,16 +168,23 @@ export async function answerRequest(
   };
   if (refused) return reply({ ok: false, error: refused });
   const channel = frame.channel as CoreInvokeChannel;
-  const actor = client.role
-    ? askerOf(
-        client.device,
-        client.role,
-        channel,
-        client.changes,
-        client.speaks,
-        client.phone || client.browser === true,
-      )
-    : null;
+  const windowOnlyDenied =
+    WINDOW_ONLY_SETTINGS_CHANNELS.has(channel) &&
+    (client.role !== "view" ||
+      client.phone ||
+      client.browser === true ||
+      (!client.local && !listsChange(client.changes, GOOGLE_PROTECTED_DRIVE_FOLDERS)));
+  const actor =
+    !windowOnlyDenied && client.role
+      ? askerOf(
+          client.device,
+          client.role,
+          channel,
+          client.changes,
+          client.speaks,
+          client.phone || client.browser === true,
+        )
+      : null;
   if (!actor) {
     return reply({
       ok: false,
@@ -215,10 +225,14 @@ export async function answerRequest(
       error: `${channel} changes something, and a device on contract ${client.speaks} only reads from a home on ${homeVersion} until it is updated.`,
     });
   }
-  // Only the person at this computer answers its yes: a program the crew
-  // started that reached the local door is refused (docs/managed-policy.md,
-  // "A yes on this computer").
-  if (client.local && PERSON_HERE_CHANNELS.has(channel) && options.crewAtDoor) {
+  // Only the person at this computer answers its yes or changes window-only
+  // Settings guards: a program the crew started that reached the local door is
+  // refused (docs/managed-policy.md, "A yes on this computer").
+  if (
+    client.local &&
+    (PERSON_HERE_CHANNELS.has(channel) || WINDOW_ONLY_SETTINGS_CHANNELS.has(channel)) &&
+    options.crewAtDoor
+  ) {
     const ends = doorEnds.get(client.ws);
     const crew = ends ? await options.crewAtDoor(ends) : CREW_AT_DOOR_UNREAD;
     if (crew) return reply({ ok: false, error: crew });

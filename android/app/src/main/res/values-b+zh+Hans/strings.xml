@@ -3307,6 +3307,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">暂不</string>
     <string name="integrationsGoogleProtectedDriveAdd">添加</string>
     <string name="integrationsGoogleProtectedDriveCancel">取消</string>
+    <string name="integrationsGoogleProtectedDriveChanged">受保护的云端硬盘文件夹已在另一个窗口中更改。列表已刷新，请检查后重试。</string>
     <string name="integrationsGoogleProtectedDriveClearResume">保存为无受保护文件夹</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">“%1$s”已在保护列表中。</string>
     <string name="integrationsGoogleProtectedDriveField">文件夹 ID</string>

@@ -2980,6 +2980,7 @@
 "integrationsGoogleOtherAccountNotNow" = "Teď ne";
 "integrationsGoogleProtectedDriveAdd" = "Přidat";
 "integrationsGoogleProtectedDriveCancel" = "Zrušit";
+"integrationsGoogleProtectedDriveChanged" = "Chráněné složky na Disku se změnily v jiném okně. Seznam byl obnoven; zkontrolujte jej a zkuste to znovu.";
 "integrationsGoogleProtectedDriveClearResume" = "Uložit bez chráněných složek";
 "integrationsGoogleProtectedDriveDuplicate" = "„%1$@“ je už chráněno.";
 "integrationsGoogleProtectedDriveField" = "ID složky";

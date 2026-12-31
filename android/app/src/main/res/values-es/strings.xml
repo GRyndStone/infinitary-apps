@@ -3523,6 +3523,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">Ahora no</string>
     <string name="integrationsGoogleProtectedDriveAdd">Añadir</string>
     <string name="integrationsGoogleProtectedDriveCancel">Cancelar</string>
+    <string name="integrationsGoogleProtectedDriveChanged">Las carpetas protegidas de Drive cambiaron en otra ventana. La lista se actualizó; revísala e inténtalo de nuevo.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">Guardar sin carpetas protegidas</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">«%1$s» ya está protegida.</string>
     <string name="integrationsGoogleProtectedDriveField">ID de carpeta</string>

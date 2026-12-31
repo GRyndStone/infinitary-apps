@@ -151,6 +151,7 @@
   "integrationsGoogleOtherAccountNotNow": "Nicht jetzt",
   "integrationsGoogleProtectedDriveAdd": "Hinzufügen",
   "integrationsGoogleProtectedDriveCancel": "Abbrechen",
+  "integrationsGoogleProtectedDriveChanged": "Geschützte Drive-Ordner wurden in einem anderen Fenster geändert. Die Liste wurde aktualisiert; prüfen Sie sie und versuchen Sie es erneut.",
   "integrationsGoogleProtectedDriveClearResume": "Ohne geschützte Ordner speichern",
   "integrationsGoogleProtectedDriveDuplicate": "„{id}“ ist bereits geschützt.",
   "integrationsGoogleProtectedDriveField": "Ordner-ID",

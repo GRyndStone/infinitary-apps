@@ -2980,6 +2980,7 @@
 "integrationsGoogleOtherAccountNotNow" = "Ahora no";
 "integrationsGoogleProtectedDriveAdd" = "Añadir";
 "integrationsGoogleProtectedDriveCancel" = "Cancelar";
+"integrationsGoogleProtectedDriveChanged" = "Las carpetas protegidas de Drive cambiaron en otra ventana. La lista se actualizó; revísala e inténtalo de nuevo.";
 "integrationsGoogleProtectedDriveClearResume" = "Guardar sin carpetas protegidas";
 "integrationsGoogleProtectedDriveDuplicate" = "«%1$@» ya está protegida.";
 "integrationsGoogleProtectedDriveField" = "ID de carpeta";

@@ -2980,6 +2980,7 @@
 "integrationsGoogleOtherAccountNotNow" = "Nie teraz";
 "integrationsGoogleProtectedDriveAdd" = "Dodaj";
 "integrationsGoogleProtectedDriveCancel" = "Anuluj";
+"integrationsGoogleProtectedDriveChanged" = "Chronione foldery Dysku zostały zmienione w innym oknie. Lista została odświeżona; sprawdź ją i spróbuj ponownie.";
 "integrationsGoogleProtectedDriveClearResume" = "Zapisz bez chronionych folderów";
 "integrationsGoogleProtectedDriveDuplicate" = "„%1$@” jest już chroniony.";
 "integrationsGoogleProtectedDriveField" = "Identyfikator folderu";

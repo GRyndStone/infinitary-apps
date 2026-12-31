@@ -5,6 +5,7 @@ import {
   invokeContract,
   PERSON_HERE_CHANNELS,
   PROGRAM_ONLY_CHANNELS,
+  WINDOW_ONLY_SETTINGS_CHANNELS,
 } from "@shared/ipc";
 import { cutText } from "@shared/textCut";
 import { zodRefusal } from "@shared/zodRefusal";
@@ -72,7 +73,9 @@ export function commandReaches(channel: CoreInvokeChannel): boolean {
     // Only the window's own program asks these, such as a link it holds.
     !PROGRAM_ONLY_CHANNELS.has(channel) &&
     // Only the person at this computer answers its yes, never a program.
-    !PERSON_HERE_CHANNELS.has(channel)
+    !PERSON_HERE_CHANNELS.has(channel) &&
+    // Window-only Settings controls stay out of the command door.
+    !WINDOW_ONLY_SETTINGS_CHANNELS.has(channel)
   );
 }
 

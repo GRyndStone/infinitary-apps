@@ -3523,6 +3523,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">Agora não</string>
     <string name="integrationsGoogleProtectedDriveAdd">Adicionar</string>
     <string name="integrationsGoogleProtectedDriveCancel">Cancelar</string>
+    <string name="integrationsGoogleProtectedDriveChanged">As pastas protegidas do Drive foram alteradas em outra janela. A lista foi atualizada; verifique e tente novamente.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">Salvar sem pastas protegidas</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">\"%1$s\" já está protegida.</string>
     <string name="integrationsGoogleProtectedDriveField">ID da pasta</string>

@@ -170,6 +170,7 @@ export function askOf(call: AskedCall): IntegrationAsk {
     ...(call.scope ? { scope: savedScope(call.scope) } : {}),
     ...(call.always ? { always: call.always } : {}),
     ...(call.mode && "once" in call.mode ? { once: true as const } : {}),
+    ...(spec.oneTimeApproval ? { oneTime: true as const } : {}),
     at: call.now(),
   };
 }

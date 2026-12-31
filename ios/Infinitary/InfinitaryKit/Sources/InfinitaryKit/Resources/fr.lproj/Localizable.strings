@@ -2980,6 +2980,7 @@
 "integrationsGoogleOtherAccountNotNow" = "Pas maintenant";
 "integrationsGoogleProtectedDriveAdd" = "Ajouter";
 "integrationsGoogleProtectedDriveCancel" = "Annuler";
+"integrationsGoogleProtectedDriveChanged" = "Les dossiers Drive protégés ont été modifiés dans une autre fenêtre. La liste a été actualisée ; vérifiez-la et réessayez.";
 "integrationsGoogleProtectedDriveClearResume" = "Enregistrer sans dossier protégé";
 "integrationsGoogleProtectedDriveDuplicate" = "« %1$@ » est déjà protégé.";
 "integrationsGoogleProtectedDriveField" = "ID du dossier";

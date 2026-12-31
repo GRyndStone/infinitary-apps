@@ -150,6 +150,7 @@
   "integrationsGoogleOtherAccountNotNow": "暂不",
   "integrationsGoogleProtectedDriveAdd": "添加",
   "integrationsGoogleProtectedDriveCancel": "取消",
+  "integrationsGoogleProtectedDriveChanged": "受保护的云端硬盘文件夹已在另一个窗口中更改。列表已刷新，请检查后重试。",
   "integrationsGoogleProtectedDriveClearResume": "保存为无受保护文件夹",
   "integrationsGoogleProtectedDriveDuplicate": "“{id}”已在保护列表中。",
   "integrationsGoogleProtectedDriveField": "文件夹 ID",

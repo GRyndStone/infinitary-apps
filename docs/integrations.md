@@ -921,8 +921,11 @@ It refuses a folder, another of Google's own types, and a file past 25 MB, Gmail
 `create_folder` calls `create_file` with Drive's folder MIME type;
 `upload_file` calls `create_file` with `disableConversionToGoogleType: true` for raw UTF-8 text or a bounded local file (`source` `<computer>:<path>` read through `FileRouter.readBoundedFile`,
 up to `DRIVE_UPLOAD_BYTES` / 5 MB,
-refusing empty or oversized payloads before transfer);
-`upload_file_revision` uploads a new content revision for an existing blob file with optional optimistic-concurrency `etag` (Google Drive automatically purges unpinned binary revisions after 30 days or 100 revisions);
+refusing empty or oversized inline or local payloads before creating an approval ask,
+ask-ahead row or transfer,
+and keeping valid inline text past 4 KiB out of durable `writeAsks` JSON and card HTML via a bounded SHA-256-verified in-memory hold in `ephemeralPayloads.ts` that fails closed on expiry or restart);
+`upload_file_revision` uploads a new content revision for an existing blob file with the same inline bounds,
+ephemeral hold and optional optimistic-concurrency `etag` (Google Drive automatically purges unpinned binary revisions after 30 days or 100 revisions);
 `copy_file` calls `copy_file`;
 `update_file` renames,
 moves (`folder`),
@@ -930,17 +933,19 @@ updates `description` or toggles `starred` with optional `etag` while rejecting 
 permission,
 download-restriction and trash fields.
 Non-destructive Drive write actions start at Google asks (and can be set to Asks you, with `Allow for this task` scoping one file or new files in one folder).
-`trash_file` is marked `destructive: true` and starts at Asks you by default:
+`trash_file` is marked `destructive: true` and `oneTimeApproval: true` and starts at Asks you by default:
 pressing the Changes group switch leaves it at its own rule (`1 destructive keeps its own rule`),
-and its approval card offers no lasting Always allow grant (`driveTrashScope`,
-`NO_LASTING_YES`).
+`ask-ahead` refuses rows for it,
+its approval card offers only `Only this time` and `Not now` (no `Allow for this task` and no lasting `Always allow` grant, `driveTrashScope`, `NO_LASTING_YES`, `ONE_TIME_ONLY_WHY`),
+and execution refuses keeping or honoring any task-wide grant for it while still honoring an explicit per-action Settings rule.
 
 ### Protected Drive folders
 
 Each Google account keeps an optional list of protected Google Drive folder IDs (`protectedDriveFolders.ts`,
 `protectedDriveGuard.ts`),
 stored per connection id in `userData/integrations/protected-drive-folders.json` (0600,
-separate from `settings.json`;
+separate from `settings.json`,
+parsed with `googleProtectedDriveFoldersSchema` enforcing `GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX` of 256;
 `docs/saved-data/protected-drive-folders.md`).
 Only the captain changes this list,
 in Settings -> Integrations inside the open Google row (`GoogleProtectedDriveFolders.tsx`,
@@ -948,7 +953,14 @@ in Settings -> Integrations inside the open Google row (`GoogleProtectedDriveFol
 `tier: "yours"` in `integrationActions.ts`,
 denied to panels in `panelChanges.ts` and never writable through `app_change`);
 any paired desktop window edits it on the home computer without visiting that computer.
-Before any of the twelve Drive,
+The request takes `[id, folders, expected]` (`expected`:
+the saving window's prior `string[] | "unread"` snapshot) for optimistic concurrency so stale paired windows cannot silently drop protections added elsewhere;
+conflicts refuse with a localized error and push a refreshed view.
+`inf:integrations:protected-drive-folders` is excluded from `infinitary-axi` (`commandReaches`),
+refuses paired phones and browsers (`askerOf`),
+and checks `crewAtDoor` on local WebSocket door requests so crew-started local processes and unreadable callers are refused while the local desktop window and paired desktop windows work (this enforces Infinitary's IPC door authority rather than arbitrary same-user OS filesystem sandboxing).
+Protected Drive folders is a write-protection guard:
+before any of the twelve Drive,
 Docs and Sheets write actions runs (`create_folder`,
 `upload_file`,
 `upload_file_revision`,
@@ -961,22 +973,33 @@ Docs and Sheets write actions runs (`create_folder`,
 `create_spreadsheet`,
 `update_cells`,
 `append_rows`),
-the runtime guard checks every target and destination folder ID against the account's protected list by walking parent ancestry through `get_file_metadata` up to `PROTECTED_DRIVE_MAX_DEPTH` (64),
-checking both `parentId` and `sharedDriveId` as well as both source and destination on moves and copies.
-The guard fails closed:
-if `protected-drive-folders.json` cannot be read (`protectedDriveFoldersUnread: true`),
-if Drive metadata lookup fails,
-or if ancestry depth is exceeded,
-all Drive,
-Docs and Sheets write actions for that Google account are refused while reads stay available.
+the runtime guard resolves My Drive's root folder via `get_file_metadata({ fileId: "root", excludeContentSnippets: true })` once per invocation and walks parent ancestry through `get_file_metadata` up to `PROTECTED_DRIVE_ANCESTRY_MAX` (64),
+checking `parentId` and `sharedDriveId` against `GOOGLE_DRIVE_ID_PATTERN` (never coercing `""` to absent).
+Creation actions with `folder` omitted (`create_folder`, `upload_file`, `create_document`, `create_spreadsheet`) verify My Drive's default destination (`"root"` and the resolved root ID).
+Moves (`update_file` with `folder`) check both source and destination ancestry plus reverse ancestor containment when moving or trashing folders (running the reverse walk whenever `mimeType` is a folder or absent);
+`copy_file` checks destination ancestry when `folder` is given or source ancestry when `folder` is omitted,
+so reading (`read_file`, `save_file`) and copying out of a protected folder into an explicit unprotected folder remain permitted.
+The guard runs fresh against Drive MCP on every Google confirmation retry (never replaying cached `get_file_metadata` entries from `run.reused` or recording guard-only reads in `run.finished`),
+and fails closed with closed app-owned diagnostic categories (never interpolating raw Drive MCP error text unfenced) if `protected-drive-folders.json` cannot be read (`protectedDriveFoldersUnread: true`),
+if root or item metadata lookup fails,
+if `parentId` is omitted outside an established root (resolved My Drive root, `"root"`, or verified `sharedDriveId === current`),
+if a cycle is detected,
+or if ancestry depth exceeds `PROTECTED_DRIVE_ANCESTRY_MAX`,
+refusing all Drive,
+Docs and Sheets write actions for that Google account while reads stay available.
 When the sidecar is unreadable,
-the Google row surfaces a warning banner even while collapsed and offers keyboard-accessible recovery inside the open row (adding protected folder IDs or saving an empty list),
+the Google row surfaces a warning banner even while collapsed and offers keyboard-accessible recovery inside the open row (adding protected folder IDs or saving an empty list,
+restoring focus to `+ Folder ID` after recovery and to the next surviving Remove button or chip after removals),
 leaving other Google accounts paused until they are saved again too.
 Under the `google-protected-drive-folders` minor contract change (`cardCompatibility.ts`,
 `viewHello.ts`),
 a newer home omits `protectedDriveFolders` and `protectedDriveFoldersUnread` for desktop views and phones whose hello does not list the change,
 keeping older strict desktop decoders and existing installed iOS and Android phone apps working with no phone rebuild;
 a newer view connected to an older home sees neither field and hides the editor.
+An already-installed older phone binary displays its bundled Google sign-in notice text until next rebuilt,
+while updated desktop windows show the revised notice immediately,
+regenerated phone resource mirrors carry it for future builds,
+and `trash_file` still pauses on an Infinitary approval card by default regardless of where sign-in started.
 
 Docs' actions (`docs.ts`) and Sheets' (`sheets.ts`),
 INF-7010,

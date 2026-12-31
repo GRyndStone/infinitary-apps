@@ -3847,6 +3847,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">ليس الآن</string>
     <string name="integrationsGoogleProtectedDriveAdd">إضافة</string>
     <string name="integrationsGoogleProtectedDriveCancel">إلغاء</string>
+    <string name="integrationsGoogleProtectedDriveChanged">تغيّرت مجلدات Drive المحمية في نافذة أخرى. تم تحديث القائمة؛ راجعها وحاول مرة أخرى.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">الحفظ بلا مجلدات محمية</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">«%1$s» محمي بالفعل.</string>
     <string name="integrationsGoogleProtectedDriveField">معرّف المجلد</string>

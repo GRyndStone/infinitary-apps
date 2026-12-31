@@ -151,6 +151,9 @@ export async function classifyGoogleSecretsFailure(
 }
 /** Drive's actions, and Docs' and Sheets', which Drive's one permission reaches too. */
 export const DRIVE_WIDE_ACTIONS = [...DRIVE_ACTIONS, ...DOCS_ACTIONS, ...SHEETS_ACTIONS];
+const DRIVE_WRITE_ACTION_NAMES = new Set(
+  DRIVE_ACTIONS.filter((spec) => spec.effect !== "reads").map((spec) => spec.name),
+);
 /** The id the probe asks Docs and Sheets about: no file has it, so neither reads one. */
 const PROBE_FILE = "infinitary-probe";
 /** A Drive, Docs or Sheets call on a sign-in without Drive's permission: nothing reaches Google. */
@@ -595,8 +598,12 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
    * health says nothing about it.
    */
   const policed = (url: string, label: string, server: ReturnType<typeof googleMcp>) => ({
-    tools: (run?: GoogleRun, caller?: IntegrationCaller): GoogleTool => {
-      const inner = server.tools(run);
+    tools: (
+      run?: GoogleRun,
+      caller?: IntegrationCaller,
+      toolOptions?: { fresh?: true },
+    ): GoogleTool => {
+      const inner = server.tools(run, toolOptions);
       // Reading the tool list connects with the person's token too, so it is checked like a call.
       const refuse = (name?: string) => {
         const policy = options.mcpPolicy?.(caller) ?? NO_MCP_POLICY;
@@ -854,7 +861,12 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
           confirm: { ...confirm, tool: call.tool, ...(step ? { step: call.tool } : {}) },
         };
       }
-      if (error instanceof GoogleToolRefused) return { text: error.message, refused: "refused" };
+      if (error instanceof GoogleToolRefused)
+        return {
+          text: error.message,
+          refused: "refused",
+          ...(DRIVE_WRITE_ACTION_NAMES.has(action) ? { fenceRefusal: true as const } : {}),
+        };
       throw error;
     }
   };
@@ -1440,11 +1452,13 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         // One run across every service the action calls, so a retry after Google's
         // question takes the answers of the calls that finished before it, wherever they went.
         const run = googleRun(kept, confirmed);
+        const guardDriveTools = drive.tools(run, caller, { fresh: true });
         const driveTools = drive.tools(run, caller);
         // Enforce protected Drive folders fail-closed BEFORE any Drive/Docs/Sheets mutation
-        // or local FileRouter read.
+        // or local FileRouter read, always reading live metadata (never replaying cached
+        // guard reads across confirmation retries).
         const blocked = await checkProtectedDriveFolders(
-          driveTools,
+          guardDriveTools,
           shared.protectedDriveFolders(place.id),
           action,
           input,

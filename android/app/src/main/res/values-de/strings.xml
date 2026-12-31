@@ -3415,6 +3415,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">Nicht jetzt</string>
     <string name="integrationsGoogleProtectedDriveAdd">Hinzufügen</string>
     <string name="integrationsGoogleProtectedDriveCancel">Abbrechen</string>
+    <string name="integrationsGoogleProtectedDriveChanged">Geschützte Drive-Ordner wurden in einem anderen Fenster geändert. Die Liste wurde aktualisiert; prüfen Sie sie und versuchen Sie es erneut.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">Ohne geschützte Ordner speichern</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">„%1$s“ ist bereits geschützt.</string>
     <string name="integrationsGoogleProtectedDriveField">Ordner-ID</string>

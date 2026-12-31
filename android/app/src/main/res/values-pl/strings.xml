@@ -3631,6 +3631,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">Nie teraz</string>
     <string name="integrationsGoogleProtectedDriveAdd">Dodaj</string>
     <string name="integrationsGoogleProtectedDriveCancel">Anuluj</string>
+    <string name="integrationsGoogleProtectedDriveChanged">Chronione foldery Dysku zostały zmienione w innym oknie. Lista została odświeżona; sprawdź ją i spróbuj ponownie.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">Zapisz bez chronionych folderów</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">„%1$s” jest już chroniony.</string>
     <string name="integrationsGoogleProtectedDriveField">Identyfikator folderu</string>

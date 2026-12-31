@@ -76,6 +76,12 @@ import {
   sendingRef,
 } from "./connectionRows";
 import { answerWithMedia, saveDeliveredFile } from "./deliveredFile";
+import {
+  EphemeralPayloadHold,
+  ephemeralRefIdsIn,
+  redactLargeAskInput,
+  resolveLargeAskInput,
+} from "./ephemeralPayloads";
 import { eventShown, eventView } from "./eventViews";
 import { DENIED_TOOL_WORDS, heldFacts } from "./heldWords";
 import { type AskedCall, confirmAgain, keepAsk, keepConfirm, withRan } from "./keptAsks";
@@ -90,6 +96,7 @@ import { panelReach } from "./panelReach";
 import { chooseAsks, placeAsks, placeAsksWords, reasonRefusal } from "./placeAsks";
 import { IntegrationPlaceKeeps } from "./placeKeeps";
 import {
+  ProtectedDriveFoldersConflictError,
   ProtectedDriveFoldersGate,
   type ProtectedDriveFoldersState,
 } from "./protectedDriveFolders";
@@ -145,6 +152,11 @@ type Placed = PlacedCall & { row: Row; view: IntegrationView; spec: IntegrationA
 // i18n-exempt: words served to the crew, which stay English
 export const NOT_NOW_WHY = "The captain chose Not now. Nothing ran.";
 
+/** What a crewmate hears when an action requires one-time approval only (`oneTimeApproval`). */
+export const ONE_TIME_ONLY_WHY =
+  // i18n-exempt: words served to the crew, which stay English
+  "This action requires one-time approval each time it runs; Only this time is the only choice that runs it. Nothing ran.";
+
 /** One action as a list names it: its rule, and the inputs it requires when it has any. */
 function listedAction(spec: IntegrationActionSpec, rule: string): Record<string, unknown> {
   const required = requiredInputs(spec);
@@ -159,6 +171,8 @@ export class IntegrationsService {
   private readonly useOn: ConnectionUseOnGate;
   /** Per-account protected Drive folders guard, separate from agents' configure(). */
   private readonly protectedDrive: ProtectedDriveFoldersGate;
+  /** Bounded in-memory hold for large valid inline text payloads on waiting asks. */
+  private readonly ephemeralPayloads: EphemeralPayloadHold;
   private readonly keeps: IntegrationPlaceKeeps;
   private readonly grants: PanelGrants;
   private readonly consent: CallConsent;
@@ -166,6 +180,7 @@ export class IntegrationsService {
 
   constructor(private readonly options: IntegrationsServiceOptions) {
     this.yeses = new IntegrationYeses(options.store, options.asks, options.now ?? Date.now);
+    this.ephemeralPayloads = new EphemeralPayloadHold(options.now ?? Date.now);
     this.keeps = new IntegrationPlaceKeeps(options.store, options.now ?? Date.now);
     this.consent = new CallConsent(this.yeses, options);
     this.names = new IntegrationConnectionNames(options.bindings, options.store, () => this.rows());
@@ -662,6 +677,8 @@ export class IntegrationsService {
         text: `That input does not fit ${view.name}'s ${spec.name}: ${zodRefusal(parsed.error, { input: inputValue, root: "input" })}`,
         refused: "invalid",
       };
+    const invalid = spec.checkInput?.(parsed.data);
+    if (invalid) return invalid;
     const noFile = this.fileRefusal(caller, view.name, spec);
     if (noFile) return { text: noFile, refused: "refused" };
     return { row, view, spec, parsed: parsed.data };
@@ -680,6 +697,8 @@ export class IntegrationsService {
         const checked = await this.checked(caller, one.name, one.action, one.input);
         if (!("spec" in checked)) return { refused: checked };
         const { row, view, spec, parsed } = checked;
+        if (spec.oneTimeApproval)
+          return { refused: { text: AHEAD_WORDS.oneTimeOnly, refused: "refused" } };
         const instead = await this.consent.insteadOfAsking(caller, row, spec, parsed);
         if (instead) return { refused: instead };
         const covered = this.consent.ahead(caller, row, spec, parsed);
@@ -687,7 +706,7 @@ export class IntegrationsService {
         // Under Ask first no yes lets a change or send go, so none is kept ahead.
         if ("once" in covered)
           return { refused: { text: AHEAD_WORDS.askFirst, refused: "refused" } };
-        return { call: this.asked(caller, row, view.name, spec, parsed) };
+        return { call: this.asked(caller, row, view.name, spec, parsed, { store: false }) };
       },
     });
   }
@@ -748,12 +767,14 @@ export class IntegrationsService {
         ...(answer !== undefined ? { answer } : {}),
       };
     };
-    if (choice === "deny")
+    if (choice === "deny") {
+      this.ephemeralPayloads.release(ephemeralRefIdsIn(ask.input));
       return done({
         kind: "refused",
         why: NOT_NOW_WHY,
         declined: true,
       });
+    }
     if (ask.ahead && choice !== "task") return done({ kind: "refused", why: AHEAD_WORDS.onlyTask });
     if (ask.confirm && choice !== "once")
       return done({
@@ -773,8 +794,15 @@ export class IntegrationsService {
         kind: "refused",
         why: READER_WORDS.onlyOnce,
       });
-    // Nor does one asked under Ask first, whose card offers the same.
-    if (ask.once && choice !== "once") return done({ kind: "refused", why: MODE_WORDS.onlyOnce });
+    // Nor does one asked under Ask first or a one-time-only action, whose card offers the same.
+    if (ask.once && choice !== "once") {
+      this.ephemeralPayloads.release(ephemeralRefIdsIn(ask.input));
+      return done({ kind: "refused", why: MODE_WORDS.onlyOnce });
+    }
+    if (ask.oneTime && choice !== "once" && !(choice === "always" && ask.always === "none")) {
+      this.ephemeralPayloads.release(ephemeralRefIdsIn(ask.input));
+      return done({ kind: "refused", why: ONE_TIME_ONLY_WHY });
+    }
     let row = this.rows().find((entry) => entry.connection.id === ask.integration);
     if (!row) return done({ kind: "refused", why: `${ask.place} is no longer connected` });
     const caller: IntegrationCaller =
@@ -812,19 +840,58 @@ export class IntegrationsService {
     if (!spec || row.settings.off?.includes(spec.name))
       return done({ kind: "refused", why: `${view.name}'s action ${ask.action} is off` });
     const signature = ask.ahead?.signature ?? ask.signature;
-    if (!signature || !signatureHolds(spec, signature))
+    if (!signature || !signatureHolds(spec, signature)) {
+      this.ephemeralPayloads.release(ephemeralRefIdsIn(ask.input));
       return done({
         kind: "refused",
         why: "The action changed since it was asked; call again with a reason.",
       });
-    const parsed = spec.input.safeParse(JSON.parse(ask.input));
-    if (!parsed.success)
-      return done({ kind: "refused", why: `its input no longer fits ${view.name}'s ${spec.name}` });
+    }
+    if (
+      spec.oneTimeApproval &&
+      (ask.ahead || (choice !== "once" && !(choice === "always" && ask.always === "none")))
+    ) {
+      this.ephemeralPayloads.release(ephemeralRefIdsIn(ask.input));
+      return done({
+        kind: "refused",
+        why: ask.ahead ? AHEAD_WORDS.oneTimeOnly : ONE_TIME_ONLY_WHY,
+      });
+    }
+    const badInput = `its input no longer fits ${view.name}'s ${spec.name}`;
+    let rawInput: unknown;
+    try {
+      rawInput = JSON.parse(ask.input);
+    } catch {
+      return done({ kind: "refused", why: badInput });
+    }
+    const resolved = resolveLargeAskInput(spec, rawInput, this.ephemeralPayloads, {
+      ahead: Boolean(ask.ahead),
+    });
+    if (!resolved.ok) return done({ kind: "refused", why: resolved.why });
+    const releasePayloads = () => {
+      if (resolved.refIds.length > 0) this.ephemeralPayloads.release(resolved.refIds);
+    };
+    const parsed = spec.input.safeParse(resolved.input);
+    if (!parsed.success) {
+      releasePayloads();
+      return done({ kind: "refused", why: badInput });
+    }
+    const invalid = spec.checkInput?.(parsed.data);
+    if (invalid) {
+      releasePayloads();
+      return done({ kind: "refused", why: invalid.text });
+    }
     // Before the click keeps any yes, so a limit saved while the ask waited holds.
     const outside = this.useOn.refused(caller, row);
-    if (outside) return done({ kind: "refused", why: outside.text });
+    if (outside) {
+      releasePayloads();
+      return done({ kind: "refused", why: outside.text });
+    }
     const noFile = this.fileRefusal(caller, view.name, spec);
-    if (noFile) return done({ kind: "refused", why: noFile });
+    if (noFile) {
+      releasePayloads();
+      return done({ kind: "refused", why: noFile });
+    }
     // The policy may have changed while the ask waited for the captain.
     const blocked = mcpRefusal(
       this.mcpPolicy(caller),
@@ -832,9 +899,13 @@ export class IntegrationsService {
       this.names.rowName(row),
       spec,
     );
-    if (blocked) return done({ kind: "refused", why: blocked });
+    if (blocked) {
+      releasePayloads();
+      return done({ kind: "refused", why: blocked });
+    }
     // A row asked ahead keeps its task yes, for the scope its input still names, and runs nothing.
     if (ask.ahead) {
+      releasePayloads();
       if (caller.kind !== "task" || scopeOf(spec, parsed.data).key !== ask.scope?.key)
         return done({ kind: "refused", why: AHEAD_WORDS.scopeChanged });
       const allowance = this.yeses.allowForTask(taskId, row.ref, spec, ask);
@@ -843,14 +914,20 @@ export class IntegrationsService {
       return { ...done({ kind: "allowed" }), allowance };
     }
     // Always allow saves what its card said (`IntegrationAsk.always`), before the call runs.
-    if (choice === "always" && ask.always === "none")
+    if (choice === "always" && ask.always === "none") {
+      releasePayloads();
       return done({ kind: "refused", why: NO_LASTING_YES });
+    }
     if (choice === "always" && ask.always === "place") {
       const scope = scopeOf(spec, parsed.data);
-      if (lastingYes(spec, scope) !== "place" || scope.key !== ask.scope?.key)
+      if (lastingYes(spec, scope) !== "place" || scope.key !== ask.scope?.key) {
+        releasePayloads();
         return done({ kind: "refused", why: NO_LASTING_YES });
-      if (!this.yeses.keepPlace(row.ref, spec, scope, ask.card ?? `integration-ask-${ask.id}`))
+      }
+      if (!this.yeses.keepPlace(row.ref, spec, scope, ask.card ?? `integration-ask-${ask.id}`)) {
+        releasePayloads();
         return done({ kind: "refused", why: PLACE_TOO_LONG });
+      }
       this.changed();
     } else if (choice === "always") {
       this.grant(row, spec, true);
@@ -884,6 +961,7 @@ export class IntegrationsService {
     if (answer.confirm) {
       const now = (this.options.now ?? Date.now)();
       // confirmAgain's words name what ran, for the answered ask and the new one alike.
+      // Keep ephemeral payloads alive until the follow-up confirmation finishes.
       const sent = done(
         { kind: "refused", ...confirmAgain(this.options.asks, taskId, ask, answer.confirm, now) },
         undefined,
@@ -891,6 +969,7 @@ export class IntegrationsService {
       );
       return allowance ? { ...sent, allowance } : sent;
     }
+    releasePayloads();
     const sent = unknown
       ? done({ kind: "unknown", why: answer.text })
       : answer.refused
@@ -965,7 +1044,11 @@ export class IntegrationsService {
       else if (parts && !answer.refused)
         answer.text = await answerWithMedia(this.options, row, caller, reader, parts);
       const text = redact(answer.text);
-      const label = reader ? readerLabel : answer.refused ? undefined : ownLabel;
+      const label = reader
+        ? readerLabel
+        : answer.refused && !answer.fenceRefusal
+          ? undefined
+          : ownLabel;
       // A too-long answer is withheld, not refused: a change behind it still ran.
       const marked = label ? fencedAnswer(text, this.fence(label, caller, noted)) : text;
       return { answer: { ...answer, text: served(marked) } };
@@ -1028,6 +1111,7 @@ Do not repeat this call; read ${name} to check what happened first.`
     name: string,
     spec: IntegrationActionSpec,
     input: unknown,
+    options?: { store?: boolean },
   ): Omit<AskedCall, "reason"> {
     const reader = this.consent.isReader(caller);
     return {
@@ -1037,7 +1121,7 @@ Do not repeat this call; read ${name} to check what happened first.`
       name,
       ...(row.shared && row.connection.account ? { account: row.connection.account } : {}),
       spec,
-      input,
+      input: redactLargeAskInput(spec, input, this.ephemeralPayloads, options),
       reader,
       signature: actionSignature(spec),
       ...(reader ? {} : this.offered(caller, spec, input)),
@@ -1119,11 +1203,21 @@ Do not repeat this call; read ${name} to check what happened first.`
   }
 
   /**
-   * Settings-only: save a Google connection's protected Drive folders list.
-   * Separate from `configure()` so agents and `app_change` cannot weaken or clear it.
+   * Settings-only: save a Google connection's protected Drive folders list with
+   * optimistic concurrency (`expected`). On conflict, pushes the refreshed view
+   * before rethrowing so stale paired windows catch up without dropping entries.
    */
-  setProtectedDriveFolders(id: string, folders: readonly string[]): IntegrationsView {
-    this.protectedDrive.save(this.byId(id), folders);
+  setProtectedDriveFolders(
+    id: string,
+    folders: readonly string[],
+    expected: ProtectedDriveFoldersState,
+  ): IntegrationsView {
+    try {
+      this.protectedDrive.save(this.byId(id), folders, expected);
+    } catch (error) {
+      if (error instanceof ProtectedDriveFoldersConflictError) this.changed();
+      throw error;
+    }
     return this.changed();
   }
 

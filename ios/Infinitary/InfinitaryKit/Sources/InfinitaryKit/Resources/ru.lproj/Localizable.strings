@@ -2980,6 +2980,7 @@
 "integrationsGoogleOtherAccountNotNow" = "Не сейчас";
 "integrationsGoogleProtectedDriveAdd" = "Добавить";
 "integrationsGoogleProtectedDriveCancel" = "Отмена";
+"integrationsGoogleProtectedDriveChanged" = "Защищённые папки Диска были изменены в другом окне. Список обновлён; проверьте его и попробуйте снова.";
 "integrationsGoogleProtectedDriveClearResume" = "Сохранить без защищённых папок";
 "integrationsGoogleProtectedDriveDuplicate" = "«%1$@» уже защищена.";
 "integrationsGoogleProtectedDriveField" = "Идентификатор папки";

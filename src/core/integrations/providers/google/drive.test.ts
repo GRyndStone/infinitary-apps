@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { servedNumber } from "@shared/i18n/format";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
 import { fencedSpans } from "@shared/outsideData";
+import type { IntegrationAsk } from "@shared/writeAsk";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StandInDriveFile } from "../../../../../tests/helpers/driveMcpStandIn";
 import { STAND_IN_PROJECT } from "../../../../../tests/helpers/googleStandIn";
@@ -12,6 +13,7 @@ import {
   probeArrived,
 } from "../../../../../tests/helpers/googleWorld";
 import { allowIntegrationReads } from "../../../../../tests/helpers/integrationApprovals";
+import { integrationApprovalCard } from "../../../orchestrator/integrationApprovalCard";
 import { GOOGLE_SCOPES } from "./client";
 import { DRIVE_UPLOAD_BYTES } from "./drive";
 
@@ -599,12 +601,20 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
       refused: "invalid",
     });
 
-    // Oversized UTF-8 text (multi-byte characters where byteLength > DRIVE_UPLOAD_BYTES).
-    const multiByteChar = "🚀"; // 4 UTF-8 bytes
-    const overText = multiByteChar.repeat(Math.floor(DRIVE_UPLOAD_BYTES / 4) + 1);
-    const overBytes = Buffer.byteLength(overText, "utf8");
-    expect(overBytes).toBeGreaterThan(DRIVE_UPLOAD_BYTES);
+    // Independent literal pin for the local raw-byte upload ceiling (5 MiB = 5,242,880 bytes;
+    // local ceiling pending live Drive MCP calibration).
+    const LOCAL_DRIVE_UPLOAD_CEILING_BYTES = 5_242_880;
+    expect(DRIVE_UPLOAD_BYTES).toBe(LOCAL_DRIVE_UPLOAD_CEILING_BYTES);
 
+    // Oversized UTF-8 text (multi-byte characters where byteLength > 5,242,880).
+    const multiByteChar = "🚀"; // 4 UTF-8 bytes
+    const overText = multiByteChar.repeat(Math.floor(LOCAL_DRIVE_UPLOAD_CEILING_BYTES / 4) + 1);
+    const overBytes = Buffer.byteLength(overText, "utf8");
+    expect(overBytes).toBe(5_242_884);
+
+    // Must refuse BEFORE keepAsk / keepConfirm / ask-ahead (under both Asks you and Google asks).
+    world.integrations.setRule("google", "upload_file", false);
+    world.google.knobs.confirm.add("upload_file_revision");
     for (const [action, input] of [
       ["upload_file", { title: "big.txt", text: overText }],
       ["upload_file_revision", { id: "1InVoIcE2214", text: overText }],
@@ -612,11 +622,216 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
       const res = await call(world, action, input);
       expect(res.refused, action).toBe("refused");
       expect(res.text).toContain(servedNumber(overBytes));
-      expect(res.text).toContain(servedNumber(DRIVE_UPLOAD_BYTES));
+      expect(res.text).toContain(servedNumber(LOCAL_DRIVE_UPLOAD_CEILING_BYTES));
       expect(res.text.toLowerCase()).toContain("google drive");
     }
+    const aheadOver = await world.integrations.forTask("task-1").ahead?.([
+      {
+        name: "Google",
+        action: "upload_file",
+        input: { title: "big.txt", text: overText },
+        reason: "Oversized ahead row",
+      },
+    ]);
+    expect(aheadOver?.data?.rows).toEqual([
+      expect.objectContaining({
+        state: "refused",
+        why: expect.stringContaining(servedNumber(LOCAL_DRIVE_UPLOAD_CEILING_BYTES)),
+      }),
+    ]);
 
+    expect(world.tasks.get("task-1")?.delivery?.writeAsks ?? []).toEqual([]);
     expect(world.google.calls("drive")).toHaveLength(driveBefore);
+  });
+
+  it("enforces one-time Infinitary approval on trash_file across card presentation, ask-ahead, task grants, and repeat Trash", async () => {
+    const world = await signedIn();
+    const taskRef = { id: "task-1", title: "Clean up Drive" };
+    const task = world.integrations.forTask("task-1");
+
+    // 1) ask-ahead refuses trash_file with a clear one-time-only refusal and keeps zero asks.
+    const ahead = await task.ahead?.([
+      {
+        name: "Google",
+        action: "trash_file",
+        input: { id: "1InVoIcE2214" },
+        reason: "Pre-approve trashing invoice",
+      },
+    ]);
+    expect(ahead?.data?.rows).toEqual([
+      expect.objectContaining({
+        action: "trash_file",
+        state: "refused",
+        why: expect.stringMatching(/one-time approval/i),
+      }),
+    ]);
+    expect(world.tasks.get("task-1")?.delivery?.writeAsks ?? []).toEqual([]);
+
+    // 2) Calling trash_file raises an approval card with removal title and ONLY Only this time + Not now.
+    const held1 = await call(world, "trash_file", { id: "1InVoIcE2214" });
+    expect(held1.refused).toBe("refused");
+    const ask1 = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as IntegrationAsk | undefined;
+    expect(ask1).toMatchObject({
+      kind: "integration",
+      action: "trash_file",
+      always: "none",
+      oneTime: true,
+    });
+    const card = integrationApprovalCard(ask1 as IntegrationAsk, taskRef);
+    expect(card.title).toBe("Allow a removal on Google?");
+    expect(card.actions?.map((a) => a.id)).toEqual(["deny", "once"]);
+    expect(card.body).not.toContain("Allow for this task");
+    expect(card.body).not.toContain("data-inf-ask-first");
+
+    // 3) Attempting sendAsk(..., "task") is refused with zero Drive MCP calls and zero stored allowances.
+    const callsBefore = world.google.calls("drive").length;
+    const taskAttempt = await world.integrations.sendAsk("task-1", ask1?.id ?? "", "task");
+    expect(taskAttempt.ok).toBe(false);
+    expect(taskAttempt.outcome).toMatchObject({
+      kind: "refused",
+      why: expect.stringMatching(/one-time approval/i),
+    });
+    expect(world.google.calls("drive")).toHaveLength(callsBefore);
+    expect(world.tasks.get("task-1")?.delivery?.integrationAllowances ?? []).toEqual([]);
+
+    // 4) Pre-existing task allowance for trash_file is never honored; still raises a fresh card.
+    const googleRow = world.integrations.view().integrations.find((row) => row.id === "google");
+    const trashAction = googleRow?.actions.find((a) => a.name === "trash_file");
+    expect(trashAction).toBeDefined();
+    world.tasks.delivery.allowIntegration("task-1", {
+      connection: "google",
+      action: "trash_file",
+      signature: "any",
+      scope: "trash 1InVoIcE2214",
+      words: "moving Drive item 1InVoIcE2214 to Trash",
+      mark: "",
+      at: world.clock.now,
+      card: "prior-card",
+    });
+    const held2 = await call(world, "trash_file", { id: "1InVoIcE2214" });
+    expect(held2.refused).toBe("refused");
+    const ask2 = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as IntegrationAsk | undefined;
+    expect(ask2?.id).not.toBe(ask1?.id);
+
+    // 5) Approving once runs Trash, restoring the file, and calling trash_file again requires a fresh card.
+    const trashedOnce = await world.integrations.sendAsk("task-1", ask2?.id ?? "", "once");
+    expect(trashedOnce.outcome).toEqual({ kind: "ran" });
+    expect(world.google.files.get("1InVoIcE2214")?.trashed).toBe(true);
+    const restored = world.google.files.get("1InVoIcE2214");
+    if (restored) restored.trashed = false;
+
+    const held3 = await call(world, "trash_file", { id: "1InVoIcE2214" });
+    expect(held3.refused).toBe("refused");
+    const ask3 = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as IntegrationAsk | undefined;
+    expect(ask3?.id).not.toBe(ask2?.id);
+
+    // 6) Explicit per-action Settings rule still applies when explicitly enabled.
+    world.integrations.setRule("google", "trash_file", true);
+    const explicitAllowed = await call(world, "trash_file", { id: "1InVoIcE2214" });
+    expect(explicitAllowed.refused).toBeUndefined();
+    expect(world.google.files.get("1InVoIcE2214")?.trashed).toBe(true);
+  });
+
+  it("keeps large valid inline upload text out of durable writeAsks and card HTML under Asks you and GoogleAsksToConfirm, verifying SHA-256 and failing closed on expiry", async () => {
+    const world = await signedIn();
+    const taskRef = { id: "task-1", title: "Upload large text" };
+    const sentinel = "MID_BODY_SENTINEL_MUST_NOT_ENTER_WRITE_ASKS_OR_CARD_HTML";
+    const largeText = `${"HEADER-LINE ".repeat(30)}\n${sentinel}\n${"BODY-PAYLOAD-DATA ".repeat(1200)}`;
+    const largeBytes = Buffer.byteLength(largeText, "utf8");
+    expect(largeBytes).toBeGreaterThan(20_000);
+    expect(largeBytes).toBeLessThan(5_242_880);
+
+    // 1) Asks you path: persisted writeAsks JSON and rendered card HTML omit raw body and mid-body sentinel.
+    world.integrations.setRule("google", "upload_file", false);
+    const heldAsk = await call(world, "upload_file", {
+      title: "large-notes.txt",
+      text: largeText,
+    });
+    expect(heldAsk.refused).toBe("refused");
+    const ask = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as IntegrationAsk | undefined;
+    expect(ask).toBeDefined();
+    expect(ask?.input).not.toContain(sentinel);
+    expect(ask?.input.length).toBeLessThan(1024);
+    expect(ask?.input).toContain("$infinitaryPayloadRef");
+    expect(ask?.input).toContain(String(largeBytes));
+
+    const askCard = integrationApprovalCard(ask as IntegrationAsk, taskRef);
+    expect(askCard.body).not.toContain(sentinel);
+    expect(askCard.body).toContain(servedNumber(largeBytes));
+    expect(askCard.body).toContain("sha256");
+
+    // Approving resolves the exact original bytes from ephemeral memory and uploads them to Drive MCP.
+    const uploadedAsk = await world.integrations.sendAsk("task-1", ask?.id ?? "", "once");
+    expect(uploadedAsk.outcome).toEqual({ kind: "ran" });
+    const uploadedId = String(parsed(uploadedAsk.answer ?? "").id);
+    expect(world.google.files.get(uploadedId)?.text).toBe(largeText);
+
+    // 2) GoogleAsksToConfirm path: persisted writeAsks JSON and confirm card HTML also omit raw body.
+    world.integrations.setRule("google", "upload_file", true);
+    world.google.knobs.confirm.add("create_file");
+    const heldConfirm = await call(world, "upload_file", {
+      title: "large-confirm.txt",
+      text: largeText,
+    });
+    expect(heldConfirm.refused).toBe("refused");
+    const confirmAsk = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as
+      | IntegrationAsk
+      | undefined;
+    expect(confirmAsk?.confirm?.tool).toBe("create_file");
+    expect(confirmAsk?.input).not.toContain(sentinel);
+    expect(confirmAsk?.input.length).toBeLessThan(1024);
+
+    const confirmCard = integrationApprovalCard(confirmAsk as IntegrationAsk, taskRef);
+    expect(confirmCard.body).not.toContain(sentinel);
+    expect(confirmCard.body).toContain(servedNumber(largeBytes));
+
+    const confirmedUpload = await world.integrations.sendAsk(
+      "task-1",
+      confirmAsk?.id ?? "",
+      "once",
+      "ALLOW_ONCE",
+    );
+    expect(confirmedUpload.outcome).toEqual({ kind: "ran" });
+    const confirmedId = String(parsed(confirmedUpload.answer ?? "").id);
+    expect(world.google.files.get(confirmedId)?.text).toBe(largeText);
+
+    // 3) Expiry / restart fail-closed: advancing clock past 1h TTL refuses with zero Drive calls.
+    world.google.knobs.confirm.delete("create_file");
+    world.integrations.setRule("google", "upload_file", false);
+    await call(world, "upload_file", { title: "expired.txt", text: largeText });
+    const expiredAsk = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as
+      | IntegrationAsk
+      | undefined;
+    const driveCallsBeforeExpiry = world.google.calls("drive").length;
+    world.clock.now += 61 * 60 * 1000;
+    const expiredRes = await world.integrations.sendAsk("task-1", expiredAsk?.id ?? "", "once");
+    expect(expiredRes.ok).toBe(false);
+    expect(expiredRes.outcome).toMatchObject({
+      kind: "refused",
+      why: expect.stringMatching(/no longer in memory/i),
+    });
+    expect(world.google.calls("drive")).toHaveLength(driveCallsBeforeExpiry);
+
+    // 4) SHA-256 mismatch fails closed with zero Drive calls.
+    await call(world, "upload_file", { title: "tampered.txt", text: largeText });
+    const tamperedAsk = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as
+      | IntegrationAsk
+      | undefined;
+    const tamperedInput = JSON.parse(tamperedAsk?.input ?? "{}") as {
+      text: { sha256: string };
+    };
+    tamperedInput.text.sha256 = "0".repeat(64);
+    const tamperedRes = await world.integrations.sendTaken(
+      "task-1",
+      { ask: { ...(tamperedAsk as IntegrationAsk), input: JSON.stringify(tamperedInput) } },
+      "once",
+    );
+    expect(tamperedRes.ok).toBe(false);
+    expect(tamperedRes.outcome).toMatchObject({
+      kind: "refused",
+      why: expect.stringMatching(/SHA-256/i),
+    });
+    expect(world.google.calls("drive")).toHaveLength(driveCallsBeforeExpiry);
   });
 
   it("relays GoogleAsksToConfirm unaltered on Drive write calls and refuses mutating unknown outcomes without silent retries", async () => {

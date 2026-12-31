@@ -150,6 +150,7 @@
   "integrationsGoogleOtherAccountNotNow": "Để sau",
   "integrationsGoogleProtectedDriveAdd": "Thêm",
   "integrationsGoogleProtectedDriveCancel": "Hủy",
+  "integrationsGoogleProtectedDriveChanged": "Các thư mục Drive được bảo vệ đã thay đổi ở một cửa sổ khác. Danh sách đã được làm mới; hãy kiểm tra và thử lại.",
   "integrationsGoogleProtectedDriveClearResume": "Lưu không có thư mục được bảo vệ",
   "integrationsGoogleProtectedDriveDuplicate": "\"{id}\" đã được bảo vệ.",
   "integrationsGoogleProtectedDriveField": "ID thư mục",

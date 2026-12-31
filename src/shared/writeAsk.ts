@@ -266,6 +266,12 @@ export type IntegrationAsk = {
    */
   once?: true;
   /**
+   * Action requires one-time approval only (`IntegrationActionSpec.oneTimeApproval`):
+   * the card offers Only this time and Not now (never Allow for this task or
+   * Always allow), without changing the card's title or showing the Ask-first note.
+   */
+  oneTime?: true;
+  /**
    * The approval card that lists it (INF-2993 piece 2): a crewmate's ask
    * that arrives while an unanswered card of its task waits for the same
    * connection joins that card. Absent on asks kept before cards listed
@@ -458,6 +464,7 @@ export function withWriteAskOutcome(
 export function allowanceCovers(allowance: IntegrationAllowance, ask: IntegrationAsk): boolean {
   return (
     ask.by === undefined &&
+    !ask.oneTime &&
     ask.scope !== undefined &&
     ask.connection === allowance.connection &&
     ask.action === allowance.action &&

@@ -236,6 +236,8 @@ export const DRIVE_ACTIONS: readonly IntegrationActionSpec[] = [
     },
     effect: "changes",
     scope: newGoogleFileScope("file"),
+    checkInput: (input) => checkInlineDriveUploadInput("upload_file", input),
+    largeTextFields: ["text"],
     // i18n-exempt: served to the crew, which stays English
     description: `Upload a new raw text or binary file to Google Drive without converting it to a Google Workspace type (use create_document or create_spreadsheet for Docs/Sheets). Give exactly one of text (non-empty UTF-8 string, requires title; mime_type defaults to text/plain) or source (<computer>:<path> on the home computer or an in-reach paired computer, read through Infinitary's protected-file transfer router; title defaults to the file's name). Empty files and files over ${servedNumber(DRIVE_UPLOAD_BYTES)} bytes are refused before transfer. Optional folder sets the parent folder id. The answer names id, name, type, size, link and etag, never binary bytes.`,
     input: z
@@ -262,6 +264,8 @@ export const DRIVE_ACTIONS: readonly IntegrationActionSpec[] = [
     },
     effect: "changes",
     scope: googleFileScope("file"),
+    checkInput: (input) => checkInlineDriveUploadInput("upload_file_revision", input),
+    largeTextFields: ["text"],
     // i18n-exempt: served to the crew, which stays English
     description: `Upload a new content revision for an existing blob file in Google Drive by its id. Give exactly one of text (non-empty UTF-8 string; mime_type defaults to text/plain) or source (<computer>:<path> on the home computer or an in-reach paired computer, read through Infinitary's protected-file transfer router). Optional etag passes Drive's optimistic concurrency token from a prior response. Empty payloads and files over ${servedNumber(DRIVE_UPLOAD_BYTES)} bytes are refused before transfer. The answer names id, revision, type, modified, etag and link, never binary bytes.`,
     input: z
@@ -331,6 +335,7 @@ export const DRIVE_ACTIONS: readonly IntegrationActionSpec[] = [
     },
     effect: "changes",
     destructive: true,
+    oneTimeApproval: true,
     scope: driveTrashScope,
     // i18n-exempt: served to the crew, which stays English
     description:
@@ -428,6 +433,23 @@ function emptyPayloadRefusal(
     text: `${subject} is empty (0 bytes), so ${action} did not upload it. Provide non-empty content.`,
     refused: "invalid",
   };
+}
+
+/**
+ * Deterministic local pre-approval check for inline UTF-8 text uploads so empty
+ * or over-limit text is refused before entering `writeAsks` or raising a card.
+ */
+function checkInlineDriveUploadInput(
+  action: string,
+  input: unknown,
+): IntegrationAnswer | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const { text } = input as { text?: unknown };
+  if (typeof text !== "string") return undefined;
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes === 0) return emptyPayloadRefusal(action);
+  if (bytes > DRIVE_UPLOAD_BYTES) return oversizeRefusal(action, bytes);
+  return undefined;
 }
 
 /** Resolve inline UTF-8 text or a bounded local file for upload_file / upload_file_revision. */

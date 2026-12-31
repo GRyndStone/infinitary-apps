@@ -3307,6 +3307,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">今はしない</string>
     <string name="integrationsGoogleProtectedDriveAdd">追加</string>
     <string name="integrationsGoogleProtectedDriveCancel">キャンセル</string>
+    <string name="integrationsGoogleProtectedDriveChanged">保護された Drive フォルダが別のウィンドウで変更されました。一覧を更新しましたので、確認してもう一度お試しください。</string>
     <string name="integrationsGoogleProtectedDriveClearResume">保護対象なしで保存</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">「%1$s」はすでに保護されています。</string>
     <string name="integrationsGoogleProtectedDriveField">フォルダ ID</string>

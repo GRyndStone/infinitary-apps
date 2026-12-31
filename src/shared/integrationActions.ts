@@ -6,6 +6,7 @@ import { inLanguage } from "./i18n/current.ts";
 import { SOURCE_LANGUAGE } from "./i18n/languages.ts";
 import * as m from "./i18n/messages.generated.ts";
 import {
+  googleProtectedDriveFoldersExpectedSchema,
   googleProtectedDriveFoldersSchema,
   INBOX_WORDS,
   INTEGRATION_KIND_NAMES,
@@ -476,10 +477,11 @@ export const integrationLines = {
     value: z.strictObject({
       id: integrationIdSchema,
       folders: googleProtectedDriveFoldersSchema,
+      expected: googleProtectedDriveFoldersExpectedSchema,
     }),
     // i18n-exempt: instructions served to the first mate.
     line: "Only the captain changes a Google account's protected Drive folders, in Settings → Integrations.",
-    toRequest: (v) => [v.id, v.folders],
+    toRequest: (v) => [v.id, v.folders, v.expected],
     readValue: (c) => ({
       integrations: (c as IntegrationsView).integrations
         .filter((row) => row.kind === "google")

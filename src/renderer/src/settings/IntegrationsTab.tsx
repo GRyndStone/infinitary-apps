@@ -1083,14 +1083,25 @@ export function IntegrationsTab() {
         {open === integration.id && (
           <GoogleProtectedDriveFolders
             integration={integration}
-            onSave={async (folders) => {
+            onSave={async (folders, expected) => {
               setError(null);
-              const next = await window.infinitary.integrations.setProtectedDriveFolders(
-                integration.id,
-                folders,
-              );
-              setView(next);
-              return next;
+              try {
+                const next = await window.infinitary.integrations.setProtectedDriveFolders(
+                  integration.id,
+                  folders,
+                  expected,
+                );
+                setView(next);
+                return next;
+              } catch (caught) {
+                try {
+                  const fresh = await window.infinitary.integrations.list();
+                  setView(fresh);
+                } catch {
+                  // Keep the original save error even if the refresh fails.
+                }
+                throw caught;
+              }
             }}
           />
         )}

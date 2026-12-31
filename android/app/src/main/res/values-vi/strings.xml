@@ -3307,6 +3307,7 @@
     <string name="integrationsGoogleOtherAccountNotNow">Để sau</string>
     <string name="integrationsGoogleProtectedDriveAdd">Thêm</string>
     <string name="integrationsGoogleProtectedDriveCancel">Hủy</string>
+    <string name="integrationsGoogleProtectedDriveChanged">Các thư mục Drive được bảo vệ đã thay đổi ở một cửa sổ khác. Danh sách đã được làm mới; hãy kiểm tra và thử lại.</string>
     <string name="integrationsGoogleProtectedDriveClearResume">Lưu không có thư mục được bảo vệ</string>
     <string name="integrationsGoogleProtectedDriveDuplicate">\"%1$s\" đã được bảo vệ.</string>
     <string name="integrationsGoogleProtectedDriveField">ID thư mục</string>

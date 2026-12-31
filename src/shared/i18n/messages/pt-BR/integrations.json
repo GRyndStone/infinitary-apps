@@ -152,6 +152,7 @@
   "integrationsGoogleOtherAccountNotNow": "Agora não",
   "integrationsGoogleProtectedDriveAdd": "Adicionar",
   "integrationsGoogleProtectedDriveCancel": "Cancelar",
+  "integrationsGoogleProtectedDriveChanged": "As pastas protegidas do Drive foram alteradas em outra janela. A lista foi atualizada; verifique e tente novamente.",
   "integrationsGoogleProtectedDriveClearResume": "Salvar sem pastas protegidas",
   "integrationsGoogleProtectedDriveDuplicate": "\"{id}\" já está protegida.",
   "integrationsGoogleProtectedDriveField": "ID da pasta",

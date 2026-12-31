@@ -4,6 +4,7 @@ import * as m from "@shared/i18n/messages.generated";
 import { type MergeReview, skippedRuleWords } from "@shared/mergeReview";
 import type { FeedbackAskFacts, ForgeWriteAsk, IntegrationAsk, WriteAsk } from "@shared/writeAsk";
 import { gitlabReleaseFileCalls } from "../forge";
+import { replaceEphemeralRefsForDisplay } from "../integrations/ephemeralPayloads";
 import { escapeCardText } from "./cardText";
 
 /**
@@ -188,7 +189,7 @@ function feedbackAskStrip(ask: ForgeWriteAsk, feedback: FeedbackAskFacts): strin
 function integrationAskStrip(ask: IntegrationAsk): string {
   let input = ask.input;
   try {
-    input = JSON.stringify(JSON.parse(input), null, 2);
+    input = JSON.stringify(replaceEphemeralRefsForDisplay(JSON.parse(input)), null, 2);
   } catch {
     // Kept as checked; the service only keeps JSON text.
   }
