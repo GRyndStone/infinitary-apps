@@ -98,6 +98,10 @@ export const PANEL_CHANGES = {
   "integration-settings": true,
   "integration-action-rule": ["consent", "An action's allowance is the captain's consent"],
   "integration-group-rule": ["consent", "A group's allowance is the captain's consent"],
+  "integration-protected-drive-folders": [
+    "consent",
+    "Protected Drive folders guard which folders agents cannot change",
+  ],
   hooks: ["consent", "Only the captain's click in Settings turns a hook on"],
   "integration-key": ["credential", "An integration's key"],
   "integration-check": true,

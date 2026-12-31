@@ -119,13 +119,20 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     const store = new IntegrationSettingsStore(world.dir);
 
     expect(world.integrations.protectedDriveFolders("google")).toEqual([]);
+    expect(world.integrations.view().integrations[0]?.protectedDriveFolders).toEqual([]);
+    expect(world.integrations.view().integrations[0]?.protectedDriveFoldersUnread).toBeUndefined();
     expect(store.readProtectedDriveFolders()).toEqual({});
 
-    world.integrations.setProtectedDriveFolders("google", [
+    const updatedView = world.integrations.setProtectedDriveFolders("google", [
       "protRootA",
       "protRootB",
       "protSharedDriveC",
       "protRootA",
+    ]);
+    expect(updatedView.integrations[0]?.protectedDriveFolders).toEqual([
+      "protRootA",
+      "protRootB",
+      "protSharedDriveC",
     ]);
     expect(world.integrations.protectedDriveFolders("google")).toEqual([
       "protRootA",
@@ -158,6 +165,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     });
     expect(() => gate.of(fakeNonGoogleRow)).toThrow(/not a Google connection/i);
     expect(() => gate.save(fakeNonGoogleRow, ["protRootA"])).toThrow(/not a Google connection/i);
+    expect(gate.view(fakeNonGoogleRow)).toEqual({});
 
     // Protected folders survive sign-in renewal on the same Google row.
     await world.integrations.signIn("google", { noticeAccepted: true }, { connection: "google" });
@@ -374,6 +382,9 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     const sidecarPath = join(world.dir, "protected-drive-folders.json");
     writeFileSync(sidecarPath, "{not valid json", { mode: 0o600 });
     expect(world.integrations.protectedDriveFolders("google")).toBe("unread");
+    const unreadRow = world.integrations.view().integrations.find((r) => r.id === "google");
+    expect(unreadRow?.protectedDriveFoldersUnread).toBe(true);
+    expect(unreadRow?.protectedDriveFolders).toBeUndefined();
 
     const rootCreate = await task.call(
       "Google",

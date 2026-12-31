@@ -576,3 +576,103 @@
 .fm-private-sites-head + .fm-private-sites-foot {
   border-top: 0;
 }
+
+/* Per-account protected Google Drive folders inside an open Google row. */
+.fm-integrations-protected-drive {
+  padding-block: var(--space-2) var(--space-3);
+  padding-inline-start: calc(var(--space-4) + 20px);
+  padding-inline-end: var(--space-4);
+  margin-block-end: var(--space-2);
+  border-block-end: 1px solid var(--line-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fm-integrations-protected-drive-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fm-integrations-protected-drive-title {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--fg-1);
+}
+
+.fm-integrations-protected-drive-lead,
+.fm-integrations-protected-drive-hint {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
+
+.fm-integrations-protected-drive-error {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--danger);
+}
+
+.fm-integrations-protected-drive-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fm-integrations-protected-drive-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 32px;
+  min-width: 0;
+}
+
+.fm-integrations-protected-drive-id {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--fg-1);
+}
+
+.fm-integrations-protected-drive-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fm-integrations-protected-drive-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.fm-integrations-protected-drive-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fm-integrations-protected-drive-form .fm-forges-field {
+  max-width: 34rem;
+}
+
+.fm-integrations-protected-drive-banner {
+  margin: 0;
+  padding-block: 0 var(--space-3);
+  padding-inline-start: calc(var(--space-4) + var(--space-5));
+  padding-inline-end: var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--danger);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}

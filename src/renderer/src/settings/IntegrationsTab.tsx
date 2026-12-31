@@ -41,6 +41,7 @@ import { messageOf } from "./automationParts";
 import { CommitsAs } from "./CommitsAs";
 import { ComputerGroup } from "./ComputerGroup";
 import { landOnForge } from "./forgeLanding";
+import { GoogleProtectedDriveFolders } from "./GoogleProtectedDriveFolders";
 import { IntegrationActions, pressKey } from "./IntegrationActions";
 import { InboxDeleteRow, InboxSection } from "./IntegrationInbox";
 import { IntegrationKeys } from "./IntegrationKeys";
@@ -1065,6 +1066,34 @@ export function IntegrationsTab() {
               }}
             />
           )}
+        {integration.kind === "google" &&
+          integration.protectedDriveFoldersUnread &&
+          open !== integration.id && (
+            <p
+              className="fm-integrations-protected-drive-banner"
+              role="status"
+              data-integration-protected-drive-banner={integration.id}
+            >
+              <span>{m.integrationsGoogleProtectedDriveUnread()}</span>
+              <Button variant="ghost" size="sm" onClick={() => setOpen(integration.id)}>
+                {m.integrationsGoogleProtectedDriveUnreadOpen()}
+              </Button>
+            </p>
+          )}
+        {open === integration.id && (
+          <GoogleProtectedDriveFolders
+            integration={integration}
+            onSave={async (folders) => {
+              setError(null);
+              const next = await window.infinitary.integrations.setProtectedDriveFolders(
+                integration.id,
+                folders,
+              );
+              setView(next);
+              return next;
+            }}
+          />
+        )}
         {open === integration.id && (
           <IntegrationActions
             integration={integration}

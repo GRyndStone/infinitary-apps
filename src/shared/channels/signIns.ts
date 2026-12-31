@@ -34,6 +34,7 @@ import {
   forgesViewSchema,
 } from "../forges";
 import {
+  googleProtectedDriveFoldersSchema,
   integrationActionNameSchema,
   integrationAddHowSchema,
   integrationClientFileSchema,
@@ -555,6 +556,15 @@ export const signInChannels = {
     reach: "views",
     request: z.tuple([]),
     response: integrationPlacesViewSchema,
+  },
+  // Settings-only: per-account protected Google Drive folders
+  // (`google-protected-drive-folders` change, docs/integrations.md "Protected Drive folders").
+  "inf:integrations:protected-drive-folders": {
+    effect: "change",
+    surface: "core",
+    reach: "views",
+    request: z.tuple([integrationIdSchema, googleProtectedDriveFoldersSchema]),
+    response: integrationsViewSchema,
   },
   "inf:integrations:forget-place": {
     effect: "change",

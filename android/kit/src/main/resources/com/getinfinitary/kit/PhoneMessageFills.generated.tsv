@@ -3085,8 +3085,24 @@ integrationsGoogleOtherAccountAdd	account
 integrationsGoogleOtherAccountGone		
 integrationsGoogleOtherAccountLead	account,row	
 integrationsGoogleOtherAccountNotNow		
+integrationsGoogleProtectedDriveAdd		
+integrationsGoogleProtectedDriveCancel		
+integrationsGoogleProtectedDriveClearResume		
+integrationsGoogleProtectedDriveDuplicate	id	
+integrationsGoogleProtectedDriveField		
 integrationsGoogleProtectedDriveFolderInvalid	id	
 integrationsGoogleProtectedDriveFoldersGoogleOnly	name	
+integrationsGoogleProtectedDriveHint		
+integrationsGoogleProtectedDriveLead		
+integrationsGoogleProtectedDriveLimit	max	
+integrationsGoogleProtectedDriveListLabel	name	
+integrationsGoogleProtectedDriveOpen		
+integrationsGoogleProtectedDriveOpenLabel		
+integrationsGoogleProtectedDriveRemove		
+integrationsGoogleProtectedDriveRemoveLabel	id	
+integrationsGoogleProtectedDriveTitle		
+integrationsGoogleProtectedDriveUnread		
+integrationsGoogleProtectedDriveUnreadOpen		
 integrationsGoogleRemoveCancel		
 integrationsGoogleRemoveOthers	account	
 integrationsGoogleServiceCalendar		

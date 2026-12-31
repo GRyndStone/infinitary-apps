@@ -162,12 +162,12 @@ describe("action permissions and channel parity", () => {
       decline: "今はしない",
     });
   });
-  // INF-10361, the captain's answer "Reads and changes: Infinitary asks only before sends".
-  it("integration-add's Connect card for Google says Google asks before reads and changes and Infinitary before each send", () => {
+  // INF-10361 + Track 1 Drive Trash: Google asks before reads and changes; Infinitary asks before sends and Drive Trash.
+  it("integration-add's Connect card for Google says Google asks before reads and changes and Infinitary before each send or Drive Trash", () => {
     const add = ACTIONS["integration-add"];
     const view = { integrations: [], addable: [{ kind: "google", name: "Google" }] };
     expect(add.offer?.({ kind: "google" }, view, { platform: "darwin" })?.paragraphs).toEqual([
-      "Your first mate and your crew can then reach Google with your sign-in. Google asks you itself before they read or change what others own or see, and Infinitary asks you on a card before each message they send.",
+      "Your first mate and your crew can then reach Google with your sign-in. Google asks you itself before they read or change what others own or see, and Infinitary asks you on a card before each message they send or Drive file they move to Trash.",
       "Open Integrations to sign in to Google.",
     ]);
   });

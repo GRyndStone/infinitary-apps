@@ -107701,37 +107701,37 @@ var PhoneCardCatalog = (function(exports) {
   function integrationsConnectOfferBodyGoogle() {
     switch (currentLanguage()) {
       case "ar":
-        return `بعدها يستطيع نائب القبطان والطاقم الوصول إلى Google بتسجيل دخولك. تسألك Google بنفسها قبل أن يقرؤوا أو يغيّروا ما يملكه الآخرون أو يرونه، ويسألك Infinitary في بطاقة قبل كل رسالة يرسلونها.`;
+        return `بعدها يستطيع نائب القبطان والطاقم الوصول إلى Google بتسجيل دخولك. تسألك Google بنفسها قبل أن يقرؤوا أو يغيّروا ما يملكه الآخرون أو يرونه، ويسألك Infinitary في بطاقة قبل كل رسالة يرسلونها أو ملف Drive ينقلونه إلى المهملات.`;
       case "cs":
-        return `Váš první důstojník a vaše posádka pak budou moct přistupovat ke službám Google pod vaším přihlášením. Než budou číst nebo měnit to, co vlastní nebo vidí jiní, Google se vás zeptá sám a před každou zprávou, kterou odešlou, se vás aplikace Infinitary zeptá na kartě.`;
+        return `Váš první důstojník a vaše posádka pak budou moct přistupovat ke službám Google pod vaším přihlášením. Než budou číst nebo měnit to, co vlastní nebo vidí jiní, Google se vás zeptá sám a před každou zprávou, kterou odešlou, nebo souborem na Disku, který přesunou do koše, se vás aplikace Infinitary zeptá na kartě.`;
       case "de":
-        return `Dein erster Offizier und deine Crew erreichen Google dann mit deiner Anmeldung. Google fragt dich selbst, bevor sie lesen oder ändern, was anderen gehört oder was andere sehen, und Infinitary fragt dich auf einer Karte vor jeder Nachricht, die sie senden.`;
+        return `Dein erster Offizier und deine Crew erreichen Google dann mit deiner Anmeldung. Google fragt dich selbst, bevor sie lesen oder ändern, was anderen gehört oder was andere sehen, und Infinitary fragt dich auf einer Karte vor jeder Nachricht, die sie senden, und vor jeder Drive-Datei, die sie in den Papierkorb verschieben.`;
       case "es":
-        return `Después, tu primer oficial y tu tripulación pueden acceder a Google con tu sesión. Google te pregunta antes de que lean o cambien lo que otros poseen o ven, e Infinitary te pregunta en una tarjeta antes de cada mensaje que envíen.`;
+        return `Después, tu primer oficial y tu tripulación pueden acceder a Google con tu sesión. Google te pregunta antes de que lean o cambien lo que otros poseen o ven, e Infinitary te pregunta en una tarjeta antes de cada mensaje que envíen o archivo de Drive que muevan a la papelera.`;
       case "fr":
-        return `Votre second et votre équipage pourront alors accéder à Google avec votre connexion. Google vous demande lui-même avant qu’ils lisent ou modifient ce que d’autres possèdent ou voient, et Infinitary vous demande sur une carte avant chaque message qu’ils envoient.`;
+        return `Votre second et votre équipage pourront alors accéder à Google avec votre connexion. Google vous demande lui-même avant qu’ils lisent ou modifient ce que d’autres possèdent ou voient, et Infinitary vous demande sur une carte avant chaque message qu’ils envoient ou chaque fichier Drive qu’ils placent dans la corbeille.`;
       case "ja":
-        return `その後、一等航海士と乗組員はあなたのサインインで Google を利用できます。ほかの人が所有するものや見るものを読み取ったり変更したりする前には Google 自身が確認し、メッセージを送る前には毎回 Infinitary がカードで確認します。`;
+        return `その後、一等航海士と乗組員はあなたのサインインで Google を利用できます。ほかの人が所有するものや見るものを読み取ったり変更したりする前には Google 自身が確認し、メッセージを送る前やドライブのファイルをゴミ箱へ移動する前には毎回 Infinitary がカードで確認します。`;
       case "ko":
-        return `그 뒤 일등항해사와 선원들이 내 로그인으로 Google에 접근할 수 있어요. 다른 사람이 소유하거나 보는 것을 읽거나 바꾸기 전에는 Google이 직접 물어보고, 메시지를 보낼 때마다 그 전에 Infinitary가 카드로 물어봐요.`;
+        return `그 뒤 일등항해사와 선원들이 내 로그인으로 Google에 접근할 수 있어요. 다른 사람이 소유하거나 보는 것을 읽거나 바꾸기 전에는 Google이 직접 물어보고, 메시지를 보내거나 드라이브 파일을 휴지통으로 옮길 때마다 그 전에 Infinitary가 카드로 물어봐요.`;
       case "pl":
-        return `Twój pierwszy oficer i twoja załoga będą wtedy mogli korzystać z Google przy użyciu twojego logowania. Google samo pyta cię, zanim odczytają lub zmienią to, co należy do innych lub co inni widzą, a Infinitary pyta cię na karcie przed każdą wiadomością, którą wysyłają.`;
+        return `Twój pierwszy oficer i twoja załoga będą wtedy mogli korzystać z Google przy użyciu twojego logowania. Google samo pyta cię, zanim odczytają lub zmienią to, co należy do innych lub co inni widzą, a Infinitary pyta cię na karcie przed każdą wiadomością, którą wysyłają, i każdym plikiem na Dysku przenoszonym do kosza.`;
       case "pt-BR":
-        return `Depois, seu imediato e sua tripulação podem acessar o Google com o seu login. O próprio Google pergunta a você antes que leiam ou alterem o que outras pessoas possuem ou veem, e o Infinitary pergunta em um cartão antes de cada mensagem que enviarem.`;
+        return `Depois, seu imediato e sua tripulação podem acessar o Google com o seu login. O próprio Google pergunta a você antes que leiam ou alterem o que outras pessoas possuem ou veem, e o Infinitary pergunta em um cartão antes de cada mensagem que enviarem ou arquivo do Drive que moverem para a lixeira.`;
       case "ru":
-        return `Тогда ваш старпом и экипаж смогут обращаться к Google через ваш вход. Google сам спрашивает вас, прежде чем они прочитают или изменят то, чем владеют или что видят другие, а Infinitary спрашивает вас на карточке перед каждым отправляемым ими сообщением.`;
+        return `Тогда ваш старпом и экипаж смогут обращаться к Google через ваш вход. Google сам спрашивает вас, прежде чем они прочитают или изменят то, чем владеют или что видят другие, а Infinitary спрашивает вас на карточке перед каждым отправляемым ими сообщением или файлом на Диске, перемещаемым в корзину.`;
       case "vi":
-        return `Thuyền phó và thủy thủ đoàn của bạn sau đó có thể liên lạc với Google bằng tài khoản đăng nhập của bạn. Google tự hỏi bạn trước khi họ đọc hoặc thay đổi những gì người khác sở hữu hoặc nhìn thấy, và Infinitary hỏi bạn trên thẻ trước mỗi tin nhắn họ gửi.`;
+        return `Thuyền phó và thủy thủ đoàn của bạn sau đó có thể liên lạc với Google bằng tài khoản đăng nhập của bạn. Google tự hỏi bạn trước khi họ đọc hoặc thay đổi những gì người khác sở hữu hoặc nhìn thấy, và Infinitary hỏi bạn trên thẻ trước mỗi tin nhắn họ gửi hoặc tệp Drive họ chuyển vào thùng rác.`;
       case "zh-Hans":
-        return `之后，你的大副和船员可以用你的登录访问 Google。在他们读取或更改他人拥有或可见的内容之前，Google 会亲自询问你；他们每次发送消息之前，Infinitary 都会在卡片上询问你。`;
+        return `之后，你的大副和船员可以用你的登录访问 Google。在他们读取或更改他人拥有或可见的内容之前，Google 会亲自询问你；他们每次发送消息或将云端硬盘文件移至回收站之前，Infinitary 都会在卡片上询问你。`;
       case "zh-Hant":
-        return `之後，你的大副和船員可以用你的登入存取 Google。在他們讀取或更改他人擁有或可見的內容之前，Google 會親自詢問你；他們每次傳送訊息之前，Infinitary 都會在卡片上詢問你。`;
+        return `之後，你的大副和船員可以用你的登入存取 Google。在他們讀取或更改他人擁有或可見的內容之前，Google 會親自詢問你；他們每次傳送訊息或將雲端硬碟檔案移至垃圾桶之前，Infinitary 都會在卡片上詢問你。`;
       case "en-XA":
-        return `[Ýöûŕ ƒîŕšţ ɱáţé áñð ýöûŕ çŕéŵ çáñ ţĥéñ ŕéáçĥ Ĝööĝļé ŵîţĥ ýöûŕ šîĝñ-îñ. Ĝööĝļé ášķš ýöû îţšéļƒ ƀéƒöŕé ţĥéý ŕéáð öŕ çĥáñĝé ŵĥáţ öţĥéŕš öŵñ öŕ šéé, áñð Îñƒîñîţáŕý ášķš ýöû öñ á çáŕð ƀéƒöŕé éáçĥ ɱéššáĝé ţĥéý šéñð. ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~]`;
+        return `[Ýöûŕ ƒîŕšţ ɱáţé áñð ýöûŕ çŕéŵ çáñ ţĥéñ ŕéáçĥ Ĝööĝļé ŵîţĥ ýöûŕ šîĝñ-îñ. Ĝööĝļé ášķš ýöû îţšéļƒ ƀéƒöŕé ţĥéý ŕéáð öŕ çĥáñĝé ŵĥáţ öţĥéŕš öŵñ öŕ šéé, áñð Îñƒîñîţáŕý ášķš ýöû öñ á çáŕð ƀéƒöŕé éáçĥ ɱéššáĝé ţĥéý šéñð öŕ Ðŕîṽé ƒîļé ţĥéý ɱöṽé ţö Ţŕášĥ. ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~]`;
       case "ar-XB":
-        return `‮Your first mate and your crew can then reach Google with your sign-in. Google asks you itself before they read or change what others own or see, and Infinitary asks you on a card before each message they send.‬`;
+        return `‮Your first mate and your crew can then reach Google with your sign-in. Google asks you itself before they read or change what others own or see, and Infinitary asks you on a card before each message they send or Drive file they move to Trash.‬`;
     }
-    return `Your first mate and your crew can then reach Google with your sign-in. Google asks you itself before they read or change what others own or see, and Infinitary asks you on a card before each message they send.`;
+    return `Your first mate and your crew can then reach Google with your sign-in. Google asks you itself before they read or change what others own or see, and Infinitary asks you on a card before each message they send or Drive file they move to Trash.`;
   }
   function integrationsConnectOfferButton() {
     switch (currentLanguage()) {
@@ -111212,6 +111212,182 @@ var PhoneCardCatalog = (function(exports) {
     }
     return `Not now`;
   }
+  function integrationsGoogleProtectedDriveAdd() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `إضافة`;
+      case "cs":
+        return `Přidat`;
+      case "de":
+        return `Hinzufügen`;
+      case "es":
+        return `Añadir`;
+      case "fr":
+        return `Ajouter`;
+      case "ja":
+        return `追加`;
+      case "ko":
+        return `추가`;
+      case "pl":
+        return `Dodaj`;
+      case "pt-BR":
+        return `Adicionar`;
+      case "ru":
+        return `Добавить`;
+      case "vi":
+        return `Thêm`;
+      case "zh-Hans":
+        return `添加`;
+      case "zh-Hant":
+        return `新增`;
+      case "en-XA":
+        return `[Åðð ~]`;
+      case "ar-XB":
+        return `‮Add‬`;
+    }
+    return `Add`;
+  }
+  function integrationsGoogleProtectedDriveCancel() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `إلغاء`;
+      case "cs":
+        return `Zrušit`;
+      case "de":
+        return `Abbrechen`;
+      case "es":
+        return `Cancelar`;
+      case "fr":
+        return `Annuler`;
+      case "ja":
+        return `キャンセル`;
+      case "ko":
+        return `취소`;
+      case "pl":
+        return `Anuluj`;
+      case "pt-BR":
+        return `Cancelar`;
+      case "ru":
+        return `Отмена`;
+      case "vi":
+        return `Hủy`;
+      case "zh-Hans":
+        return `取消`;
+      case "zh-Hant":
+        return `取消`;
+      case "en-XA":
+        return `[Çáñçéļ ~~]`;
+      case "ar-XB":
+        return `‮Cancel‬`;
+    }
+    return `Cancel`;
+  }
+  function integrationsGoogleProtectedDriveClearResume() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `الحفظ بلا مجلدات محمية`;
+      case "cs":
+        return `Uložit bez chráněných složek`;
+      case "de":
+        return `Ohne geschützte Ordner speichern`;
+      case "es":
+        return `Guardar sin carpetas protegidas`;
+      case "fr":
+        return `Enregistrer sans dossier protégé`;
+      case "ja":
+        return `保護対象なしで保存`;
+      case "ko":
+        return `보호된 폴더 없이 저장`;
+      case "pl":
+        return `Zapisz bez chronionych folderów`;
+      case "pt-BR":
+        return `Salvar sem pastas protegidas`;
+      case "ru":
+        return `Сохранить без защищённых папок`;
+      case "vi":
+        return `Lưu không có thư mục được bảo vệ`;
+      case "zh-Hans":
+        return `保存为无受保护文件夹`;
+      case "zh-Hant":
+        return `儲存為無受保護資料夾`;
+      case "en-XA":
+        return `[Šáṽé ŵîţĥ ñö þŕöţéçţéð ƒöļðéŕš ~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Save with no protected folders‬`;
+    }
+    return `Save with no protected folders`;
+  }
+  function integrationsGoogleProtectedDriveDuplicate(input) {
+    const id = input.id;
+    switch (currentLanguage()) {
+      case "ar":
+        return `«${id}» محمي بالفعل.`;
+      case "cs":
+        return `„${id}“ je už chráněno.`;
+      case "de":
+        return `„${id}“ ist bereits geschützt.`;
+      case "es":
+        return `«${id}» ya está protegida.`;
+      case "fr":
+        return `« ${id} » est déjà protégé.`;
+      case "ja":
+        return `「${id}」はすでに保護されています。`;
+      case "ko":
+        return `"${id}"은(는) 이미 보호되고 있어요.`;
+      case "pl":
+        return `„${id}” jest już chroniony.`;
+      case "pt-BR":
+        return `"${id}" já está protegida.`;
+      case "ru":
+        return `«${id}» уже защищена.`;
+      case "vi":
+        return `"${id}" đã được bảo vệ.`;
+      case "zh-Hans":
+        return `“${id}”已在保护列表中。`;
+      case "zh-Hant":
+        return `「${id}」已在保護清單中。`;
+      case "en-XA":
+        return `["${id}" îš áļŕéáðý þŕöţéçţéð. ~~~~~~~~]`;
+      case "ar-XB":
+        return `‮"‬${id}‮" is already protected.‬`;
+    }
+    return `"${id}" is already protected.`;
+  }
+  function integrationsGoogleProtectedDriveField() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `معرّف المجلد`;
+      case "cs":
+        return `ID složky`;
+      case "de":
+        return `Ordner-ID`;
+      case "es":
+        return `ID de carpeta`;
+      case "fr":
+        return `ID du dossier`;
+      case "ja":
+        return `フォルダ ID`;
+      case "ko":
+        return `폴더 ID`;
+      case "pl":
+        return `Identyfikator folderu`;
+      case "pt-BR":
+        return `ID da pasta`;
+      case "ru":
+        return `Идентификатор папки`;
+      case "vi":
+        return `ID thư mục`;
+      case "zh-Hans":
+        return `文件夹 ID`;
+      case "zh-Hant":
+        return `資料夾 ID`;
+      case "en-XA":
+        return `[Ƒöļðéŕ ÎÐ ~~~]`;
+      case "ar-XB":
+        return `‮Folder ID‬`;
+    }
+    return `Folder ID`;
+  }
   function integrationsGoogleProtectedDriveFolderInvalid(input) {
     const id = input.id;
     switch (currentLanguage()) {
@@ -111283,6 +111459,394 @@ var PhoneCardCatalog = (function(exports) {
         return `${name}‮ is not a Google connection and has no protected Drive folders.‬`;
     }
     return `${name} is not a Google connection and has no protected Drive folders.`;
+  }
+  function integrationsGoogleProtectedDriveHint() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `انسخ المعرّف من رابط المجلد في Drive، بعد /folders/.`;
+      case "cs":
+        return `Zkopírujte ID z odkazu složky na Disku za částí /folders/.`;
+      case "de":
+        return `Kopiere die ID aus dem Drive-Link des Ordners hinter /folders/.`;
+      case "es":
+        return `Copia el ID del enlace de la carpeta en Drive, después de /folders/.`;
+      case "fr":
+        return `Copiez l’ID depuis le lien Drive du dossier, après /folders/.`;
+      case "ja":
+        return `ドライブのフォルダリンクで /folders/ の後ろにある ID をコピーします。`;
+      case "ko":
+        return `드라이브 폴더 링크에서 /folders/ 뒤에 있는 ID를 복사하세요.`;
+      case "pl":
+        return `Skopiuj identyfikator z linku folderu na Dysku po /folders/.`;
+      case "pt-BR":
+        return `Copie o ID do link da pasta no Drive, depois de /folders/.`;
+      case "ru":
+        return `Скопируйте идентификатор из ссылки на папку на Диске после /folders/.`;
+      case "vi":
+        return `Sao chép ID từ liên kết thư mục Drive, ngay sau /folders/.`;
+      case "zh-Hans":
+        return `从云端硬盘文件夹链接的 /folders/ 后面复制 ID。`;
+      case "zh-Hant":
+        return `從雲端硬碟資料夾連結的 /folders/ 後方複製 ID。`;
+      case "en-XA":
+        return `[Çöþý ţĥé ÎÐ ƒŕöɱ ţĥé ƒöļðéŕ'š Ðŕîṽé ļîñķ, áƒţéŕ /ƒöļðéŕš/. ~~~~~~~~~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Copy the ID from the folder's Drive link, after /folders/.‬`;
+    }
+    return `Copy the ID from the folder's Drive link, after /folders/.`;
+  }
+  function integrationsGoogleProtectedDriveLead() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `لا يمكن للوكلاء إنشاء الملفات أو رفعها أو تغييرها أو نسخها أو نقلها إلى المهملات داخل مجلدات Drive هذه.`;
+      case "cs":
+        return `Agenti nemohou v těchto složkách na Disku vytvářet, nahrávat, měnit, kopírovat do nich ani přesouvat soubory do koše.`;
+      case "de":
+        return `Agenten können in diesen Drive-Ordnern keine Dateien erstellen, hochladen, ändern, hineinkopieren oder in den Papierkorb verschieben.`;
+      case "es":
+        return `Los agentes no pueden crear, subir, cambiar, copiar dentro ni mover a la papelera archivos en estas carpetas de Drive.`;
+      case "fr":
+        return `Les agents ne peuvent pas créer, importer, modifier, copier dans ces dossiers Drive ni placer leurs fichiers dans la corbeille.`;
+      case "ja":
+        return `エージェントはこれらのドライブフォルダ内でファイルを作成、アップロード、変更、コピー、またはゴミ箱へ移動できません。`;
+      case "ko":
+        return `에이전트는 이 드라이브 폴더 안에서 파일을 만들거나 업로드하거나 바꾸거나 복사해 넣거나 휴지통으로 옮길 수 없어요.`;
+      case "pl":
+        return `Agenci nie mogą tworzyć, przesyłać, zmieniać, kopiować do ani przenosić do kosza plików w tych folderach na Dysku.`;
+      case "pt-BR":
+        return `Os agentes não podem criar, enviar, alterar, copiar para dentro nem mover para a lixeira arquivos nestas pastas do Drive.`;
+      case "ru":
+        return `Агенты не могут создавать, загружать, изменять, копировать в эти папки на Диске или перемещать файлы из них в корзину.`;
+      case "vi":
+        return `Các tác nhân không thể tạo, tải lên, thay đổi, sao chép vào hoặc chuyển tệp vào thùng rác bên trong các thư mục Drive này.`;
+      case "zh-Hans":
+        return `代理无法在这些云端硬盘文件夹内创建、上传、更改、复制进入文件或将文件移至回收站。`;
+      case "zh-Hant":
+        return `代理無法在這些雲端硬碟資料夾內建立、上傳、更改、複製進入檔案或將檔案移至垃圾桶。`;
+      case "en-XA":
+        return `[Åĝéñţš çáññöţ çŕéáţé, ûþļöáð, çĥáñĝé, çöþý îñţö öŕ ţŕášĥ ƒîļéš îñšîðé ţĥéšé Ðŕîṽé ƒöļðéŕš. ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Agents cannot create, upload, change, copy into or trash files inside these Drive folders.‬`;
+    }
+    return `Agents cannot create, upload, change, copy into or trash files inside these Drive folders.`;
+  }
+  function integrationsGoogleProtectedDriveLimit(input) {
+    const max = input.max;
+    switch (currentLanguage()) {
+      case "ar":
+        return `يمكن إدراج ${max} مجلد Drive محمي كحد أقصى لكل حساب.`;
+      case "cs":
+        return `Pro jeden účet lze uvést nejvýše ${max} chráněných složek na Disku.`;
+      case "de":
+        return `Pro Konto können höchstens ${max} geschützte Drive-Ordner eingetragen werden.`;
+      case "es":
+        return `Se pueden indicar como máximo ${max} carpetas de Drive protegidas por cuenta.`;
+      case "fr":
+        return `Au plus ${max} dossiers Drive protégés peuvent être indiqués pour un compte.`;
+      case "ja":
+        return `1 つのアカウントに登録できる保護されたドライブフォルダは最大 ${max} 件です。`;
+      case "ko":
+        return `계정 하나당 보호된 드라이브 폴더는 최대 ${max}개까지 등록할 수 있어요.`;
+      case "pl":
+        return `Dla jednego konta można podać najwyżej ${max} chronionych folderów na Dysku.`;
+      case "pt-BR":
+        return `No máximo ${max} pastas protegidas do Drive podem ser listadas em uma conta.`;
+      case "ru":
+        return `Для одного аккаунта можно указать не более ${max} защищённых папок на Диске.`;
+      case "vi":
+        return `Một tài khoản có thể liệt kê tối đa ${max} thư mục Drive được bảo vệ.`;
+      case "zh-Hans":
+        return `单个账号最多可列出 ${max} 个受保护的云端硬盘文件夹。`;
+      case "zh-Hant":
+        return `單一帳號最多可列出 ${max} 個受保護的雲端硬碟資料夾。`;
+      case "en-XA":
+        return `[Åţ ɱöšţ ${max} þŕöţéçţéð Ðŕîṽé ƒöļðéŕš çáñ ƀé ļîšţéð ƒöŕ öñé áççöûñţ. ~~~~~~~~~~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮At most ‬${max}‮ protected Drive folders can be listed for one account.‬`;
+    }
+    return `At most ${max} protected Drive folders can be listed for one account.`;
+  }
+  function integrationsGoogleProtectedDriveListLabel(input) {
+    const name = input.name;
+    switch (currentLanguage()) {
+      case "ar":
+        return `مجلدات Drive المحمية لحساب ${name}`;
+      case "cs":
+        return `Chráněné složky na Disku pro ${name}`;
+      case "de":
+        return `Geschützte Drive-Ordner für ${name}`;
+      case "es":
+        return `Carpetas de Drive protegidas para ${name}`;
+      case "fr":
+        return `Dossiers Drive protégés pour ${name}`;
+      case "ja":
+        return `${name} の保護されたドライブフォルダ`;
+      case "ko":
+        return `${name}의 보호된 드라이브 폴더`;
+      case "pl":
+        return `Chronione foldery na Dysku dla ${name}`;
+      case "pt-BR":
+        return `Pastas protegidas do Drive de ${name}`;
+      case "ru":
+        return `Защищённые папки на Диске для ${name}`;
+      case "vi":
+        return `Thư mục Drive được bảo vệ của ${name}`;
+      case "zh-Hans":
+        return `${name} 的受保护云端硬盘文件夹`;
+      case "zh-Hant":
+        return `${name} 的受保護雲端硬碟資料夾`;
+      case "en-XA":
+        return `[Þŕöţéçţéð Ðŕîṽé ƒöļðéŕš ƒöŕ ${name} ~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Protected Drive folders for ‬${name}`;
+    }
+    return `Protected Drive folders for ${name}`;
+  }
+  function integrationsGoogleProtectedDriveOpen() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `معرّف المجلد`;
+      case "cs":
+        return `ID složky`;
+      case "de":
+        return `Ordner-ID`;
+      case "es":
+        return `ID de carpeta`;
+      case "fr":
+        return `ID du dossier`;
+      case "ja":
+        return `フォルダ ID`;
+      case "ko":
+        return `폴더 ID`;
+      case "pl":
+        return `ID folderu`;
+      case "pt-BR":
+        return `ID da pasta`;
+      case "ru":
+        return `ID папки`;
+      case "vi":
+        return `ID thư mục`;
+      case "zh-Hans":
+        return `文件夹 ID`;
+      case "zh-Hant":
+        return `資料夾 ID`;
+      case "en-XA":
+        return `[Ƒöļðéŕ ÎÐ ~~~]`;
+      case "ar-XB":
+        return `‮Folder ID‬`;
+    }
+    return `Folder ID`;
+  }
+  function integrationsGoogleProtectedDriveOpenLabel() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `إضافة معرّف مجلد Drive محمي`;
+      case "cs":
+        return `Přidat ID chráněné složky na Disku`;
+      case "de":
+        return `Geschützte Drive-Ordner-ID hinzufügen`;
+      case "es":
+        return `Añadir un ID de carpeta de Drive protegida`;
+      case "fr":
+        return `Ajouter un ID de dossier Drive protégé`;
+      case "ja":
+        return `保護するドライブフォルダ ID を追加`;
+      case "ko":
+        return `보호할 드라이브 폴더 ID 추가`;
+      case "pl":
+        return `Dodaj identyfikator chronionego folderu na Dysku`;
+      case "pt-BR":
+        return `Adicionar um ID de pasta protegida do Drive`;
+      case "ru":
+        return `Добавить идентификатор защищённой папки на Диске`;
+      case "vi":
+        return `Thêm ID thư mục Drive được bảo vệ`;
+      case "zh-Hans":
+        return `添加受保护的云端硬盘文件夹 ID`;
+      case "zh-Hant":
+        return `新增受保護的雲端硬碟資料夾 ID`;
+      case "en-XA":
+        return `[Åðð á þŕöţéçţéð Ðŕîṽé ƒöļðéŕ ÎÐ ~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Add a protected Drive folder ID‬`;
+    }
+    return `Add a protected Drive folder ID`;
+  }
+  function integrationsGoogleProtectedDriveRemove() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `إزالة`;
+      case "cs":
+        return `Odebrat`;
+      case "de":
+        return `Entfernen`;
+      case "es":
+        return `Quitar`;
+      case "fr":
+        return `Retirer`;
+      case "ja":
+        return `削除`;
+      case "ko":
+        return `제거`;
+      case "pl":
+        return `Usuń`;
+      case "pt-BR":
+        return `Remover`;
+      case "ru":
+        return `Удалить`;
+      case "vi":
+        return `Xóa`;
+      case "zh-Hans":
+        return `移除`;
+      case "zh-Hant":
+        return `移除`;
+      case "en-XA":
+        return `[Ŕéɱöṽé ~~]`;
+      case "ar-XB":
+        return `‮Remove‬`;
+    }
+    return `Remove`;
+  }
+  function integrationsGoogleProtectedDriveRemoveLabel(input) {
+    const id = input.id;
+    switch (currentLanguage()) {
+      case "ar":
+        return `إزالة المجلد المحمي ${id}`;
+      case "cs":
+        return `Odebrat chráněnou složku ${id}`;
+      case "de":
+        return `Geschützten Ordner ${id} entfernen`;
+      case "es":
+        return `Quitar la carpeta protegida ${id}`;
+      case "fr":
+        return `Retirer le dossier protégé ${id}`;
+      case "ja":
+        return `保護されたフォルダ ${id} を削除`;
+      case "ko":
+        return `보호된 폴더 ${id} 제거`;
+      case "pl":
+        return `Usuń chroniony folder ${id}`;
+      case "pt-BR":
+        return `Remover pasta protegida ${id}`;
+      case "ru":
+        return `Удалить защищённую папку ${id}`;
+      case "vi":
+        return `Xóa thư mục được bảo vệ ${id}`;
+      case "zh-Hans":
+        return `移除受保护的文件夹 ${id}`;
+      case "zh-Hant":
+        return `移除受保護的資料夾 ${id}`;
+      case "en-XA":
+        return `[Ŕéɱöṽé þŕöţéçţéð ƒöļðéŕ ${id} ~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Remove protected folder ‬${id}`;
+    }
+    return `Remove protected folder ${id}`;
+  }
+  function integrationsGoogleProtectedDriveTitle() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `مجلدات Drive المحمية`;
+      case "cs":
+        return `Chráněné složky na Disku`;
+      case "de":
+        return `Geschützte Drive-Ordner`;
+      case "es":
+        return `Carpetas de Drive protegidas`;
+      case "fr":
+        return `Dossiers Drive protégés`;
+      case "ja":
+        return `保護されたドライブフォルダ`;
+      case "ko":
+        return `보호된 드라이브 폴더`;
+      case "pl":
+        return `Chronione foldery na Dysku`;
+      case "pt-BR":
+        return `Pastas protegidas do Drive`;
+      case "ru":
+        return `Защищённые папки на Диске`;
+      case "vi":
+        return `Thư mục Drive được bảo vệ`;
+      case "zh-Hans":
+        return `受保护的云端硬盘文件夹`;
+      case "zh-Hant":
+        return `受保護的雲端硬碟資料夾`;
+      case "en-XA":
+        return `[Þŕöţéçţéð Ðŕîṽé ƒöļðéŕš ~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Protected Drive folders‬`;
+    }
+    return `Protected Drive folders`;
+  }
+  function integrationsGoogleProtectedDriveUnread() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `تعذّرت قراءة مجلدات Drive المحمية، لذا أُوقفت تغييرات Drive لهذا الحساب مؤقتًا حتى تحفظ القائمة مرة أخرى.`;
+      case "cs":
+        return `Chráněné složky na Disku se nepodařilo přečíst, takže změny na Disku jsou pro tento účet pozastaveny, dokud seznam znovu neuložíte.`;
+      case "de":
+        return `Die geschützten Drive-Ordner konnten nicht gelesen werden, daher sind Drive-Änderungen für dieses Konto pausiert, bis du die Liste erneut speicherst.`;
+      case "es":
+        return `No se pudieron leer las carpetas de Drive protegidas, así que los cambios en Drive están pausados para esta cuenta hasta que guardes la lista de nuevo.`;
+      case "fr":
+        return `Les dossiers Drive protégés n’ont pas pu être lus ; les modifications Drive sont donc en pause pour ce compte jusqu’à ce que vous enregistriez de nouveau la liste.`;
+      case "ja":
+        return `保護されたドライブフォルダを読み込めなかったため、リストをもう一度保存するまでこのアカウントでのドライブ変更は一時停止されています。`;
+      case "ko":
+        return `보호된 드라이브 폴더를 읽지 못해 목록을 다시 저장할 때까지 이 계정의 드라이브 변경이 일시 중지되었어요.`;
+      case "pl":
+        return `Nie udało się odczytać chronionych folderów na Dysku, więc zmiany na Dysku są wstrzymane dla tego konta, dopóki ponownie nie zapiszesz listy.`;
+      case "pt-BR":
+        return `Não foi possível ler as pastas protegidas do Drive, então as alterações no Drive ficam pausadas para esta conta até você salvar a lista novamente.`;
+      case "ru":
+        return `Не удалось прочитать список защищённых папок на Диске, поэтому изменения на Диске для этого аккаунта приостановлены, пока вы снова не сохраните список.`;
+      case "vi":
+        return `Không thể đọc danh sách thư mục Drive được bảo vệ, nên các thay đổi trên Drive đang tạm dừng cho tài khoản này cho đến khi bạn lưu lại danh sách.`;
+      case "zh-Hans":
+        return `无法读取受保护的云端硬盘文件夹，因此在该账号重新保存列表之前，云端硬盘更改已暂停。`;
+      case "zh-Hant":
+        return `無法讀取受保護的雲端硬碟資料夾，因此在此帳號重新儲存清單之前，雲端硬碟更改已暫停。`;
+      case "en-XA":
+        return `[Þŕöţéçţéð Ðŕîṽé ƒöļðéŕš çöûļð ñöţ ƀé ŕéáð, šö Ðŕîṽé çĥáñĝéš áŕé þáûšéð ƒöŕ ţĥîš áççöûñţ ûñţîļ ýöû šáṽé ţĥé ļîšţ áĝáîñ. ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Protected Drive folders could not be read, so Drive changes are paused for this account until you save the list again.‬`;
+    }
+    return `Protected Drive folders could not be read, so Drive changes are paused for this account until you save the list again.`;
+  }
+  function integrationsGoogleProtectedDriveUnreadOpen() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `فتح`;
+      case "cs":
+        return `Otevřít`;
+      case "de":
+        return `Öffnen`;
+      case "es":
+        return `Abrir`;
+      case "fr":
+        return `Ouvrir`;
+      case "ja":
+        return `開く`;
+      case "ko":
+        return `열기`;
+      case "pl":
+        return `Otwórz`;
+      case "pt-BR":
+        return `Abrir`;
+      case "ru":
+        return `Открыть`;
+      case "vi":
+        return `Mở`;
+      case "zh-Hans":
+        return `打开`;
+      case "zh-Hant":
+        return `開啟`;
+      case "en-XA":
+        return `[Öþéñ ~~]`;
+      case "ar-XB":
+        return `‮Open‬`;
+    }
+    return `Open`;
   }
   function integrationsGoogleRemoveCancel() {
     switch (currentLanguage()) {
@@ -365873,8 +366437,24 @@ var PhoneCardCatalog = (function(exports) {
     integrationsGoogleOtherAccountGone,
     integrationsGoogleOtherAccountLead,
     integrationsGoogleOtherAccountNotNow,
+    integrationsGoogleProtectedDriveAdd,
+    integrationsGoogleProtectedDriveCancel,
+    integrationsGoogleProtectedDriveClearResume,
+    integrationsGoogleProtectedDriveDuplicate,
+    integrationsGoogleProtectedDriveField,
     integrationsGoogleProtectedDriveFolderInvalid,
     integrationsGoogleProtectedDriveFoldersGoogleOnly,
+    integrationsGoogleProtectedDriveHint,
+    integrationsGoogleProtectedDriveLead,
+    integrationsGoogleProtectedDriveLimit,
+    integrationsGoogleProtectedDriveListLabel,
+    integrationsGoogleProtectedDriveOpen,
+    integrationsGoogleProtectedDriveOpenLabel,
+    integrationsGoogleProtectedDriveRemove,
+    integrationsGoogleProtectedDriveRemoveLabel,
+    integrationsGoogleProtectedDriveTitle,
+    integrationsGoogleProtectedDriveUnread,
+    integrationsGoogleProtectedDriveUnreadOpen,
     integrationsGoogleRemoveCancel,
     integrationsGoogleRemoveOthers,
     integrationsGoogleServiceCalendar,
@@ -375331,8 +375911,24 @@ var PhoneCardCatalog = (function(exports) {
     "integrationsGoogleOtherAccountGone": [],
     "integrationsGoogleOtherAccountLead": ["account", "row"],
     "integrationsGoogleOtherAccountNotNow": [],
+    "integrationsGoogleProtectedDriveAdd": [],
+    "integrationsGoogleProtectedDriveCancel": [],
+    "integrationsGoogleProtectedDriveClearResume": [],
+    "integrationsGoogleProtectedDriveDuplicate": ["id"],
+    "integrationsGoogleProtectedDriveField": [],
     "integrationsGoogleProtectedDriveFolderInvalid": ["id"],
     "integrationsGoogleProtectedDriveFoldersGoogleOnly": ["name"],
+    "integrationsGoogleProtectedDriveHint": [],
+    "integrationsGoogleProtectedDriveLead": [],
+    "integrationsGoogleProtectedDriveLimit": ["max"],
+    "integrationsGoogleProtectedDriveListLabel": ["name"],
+    "integrationsGoogleProtectedDriveOpen": [],
+    "integrationsGoogleProtectedDriveOpenLabel": [],
+    "integrationsGoogleProtectedDriveRemove": [],
+    "integrationsGoogleProtectedDriveRemoveLabel": ["id"],
+    "integrationsGoogleProtectedDriveTitle": [],
+    "integrationsGoogleProtectedDriveUnread": [],
+    "integrationsGoogleProtectedDriveUnreadOpen": [],
     "integrationsGoogleRemoveCancel": [],
     "integrationsGoogleRemoveOthers": ["account"],
     "integrationsGoogleServiceCalendar": [],
@@ -384794,8 +385390,24 @@ var PhoneCardCatalog = (function(exports) {
     integrationsGoogleOtherAccountGone,
     integrationsGoogleOtherAccountLead,
     integrationsGoogleOtherAccountNotNow,
+    integrationsGoogleProtectedDriveAdd,
+    integrationsGoogleProtectedDriveCancel,
+    integrationsGoogleProtectedDriveClearResume,
+    integrationsGoogleProtectedDriveDuplicate,
+    integrationsGoogleProtectedDriveField,
     integrationsGoogleProtectedDriveFolderInvalid,
     integrationsGoogleProtectedDriveFoldersGoogleOnly,
+    integrationsGoogleProtectedDriveHint,
+    integrationsGoogleProtectedDriveLead,
+    integrationsGoogleProtectedDriveLimit,
+    integrationsGoogleProtectedDriveListLabel,
+    integrationsGoogleProtectedDriveOpen,
+    integrationsGoogleProtectedDriveOpenLabel,
+    integrationsGoogleProtectedDriveRemove,
+    integrationsGoogleProtectedDriveRemoveLabel,
+    integrationsGoogleProtectedDriveTitle,
+    integrationsGoogleProtectedDriveUnread,
+    integrationsGoogleProtectedDriveUnreadOpen,
     integrationsGoogleRemoveCancel,
     integrationsGoogleRemoveOthers,
     integrationsGoogleServiceCalendar,

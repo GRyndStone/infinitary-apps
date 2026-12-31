@@ -1608,6 +1608,7 @@ Do not repeat this call; read ${name} to check what happened first.`
       ...(row.binding.asksItself ? { asker: row.binding.asksItself.name } : {}),
       groupRules: [...(reads.groupRules()[row.ref]?.allow ?? [])],
       ...this.useOn.view(row),
+      ...this.protectedDrive.view(row),
       ...(row.shared ? { several: true as const } : {}),
       actions: row.connection.actions.map((spec) => {
         const enabled = !row.settings.off?.includes(spec.name);

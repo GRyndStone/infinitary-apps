@@ -262,6 +262,15 @@ export type GoogleMcpService = (typeof GOOGLE_MCP_SERVICES)[number];
  * own client (Google's, docs/integrations.md "Google"): typed
  * facts the row draws its state from, never the client's id or secret.
  */
+/** Google Drive file and folder ID pattern: letters, digits, hyphens and underscores. */
+export const GOOGLE_DRIVE_ID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
+export const googleDriveIdSchema = z.string().regex(GOOGLE_DRIVE_ID_PATTERN);
+/** Maximum protected Google Drive folder IDs kept per Google connection. */
+export const GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX = 256;
+export const googleProtectedDriveFoldersSchema = z
+  .array(googleDriveIdSchema)
+  .max(GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX);
+
 export const integrationClientViewSchema = z
   .object({
     /** The person keeps a client of their own here. */
@@ -577,6 +586,18 @@ export const integrationViewSchema = z
     useOnUnread: z.literal(true).optional(),
     /** Another row reaches the same service (docs/integrations.md, "Several accounts"). */
     several: z.literal(true).optional(),
+    /**
+     * Per-account protected Google Drive folder IDs (`google-protected-drive-folders`
+     * change): present (even empty) on Google rows from a home that supports
+     * protected Drive folders; absent on other kinds and from older homes.
+     */
+    protectedDriveFolders: googleProtectedDriveFoldersSchema.optional(),
+    /**
+     * The app could not read the protected Drive folders sidecar, so Drive
+     * write actions are paused fail-closed for this Google account until the
+     * list is saved again; absent otherwise.
+     */
+    protectedDriveFoldersUnread: z.literal(true).optional(),
   })
   .strict();
 export type IntegrationView = z.infer<typeof integrationViewSchema>;
@@ -1159,10 +1180,10 @@ const GOOGLE_NOTICE: IntegrationNotice = {
         {
           // i18n-exempt: a product name
           name: "Drive",
-          text: "The names, types, owners, sizes and links of your files, and the content of each file the crew reads. A crewmate can save a file into its task's folder, and make Google Docs and Sheets and change their text and cells. Infinitary asks for all of Drive, which could also move, share or delete files; no action of Infinitary's does any of that.",
+          text: "The names, types, owners, sizes, links and content of your files. Agents can save a Drive file into a task's folder, create folders, upload files (including local files up to 5 MB through Infinitary's file transfer router) and new file versions, copy, rename, move and update metadata on Drive files, move Drive files to reversible Trash, and create or edit Google Docs and Sheets. No action shares files, edits permissions or download restrictions, permanently deletes files or empties Trash. You can list protected Drive folders per Google account in Settings → Integrations so agents cannot write inside them; if that list cannot be read, Drive writes pause until you save it again. Google Drive automatically purges unpinned binary file revisions after 30 days or 100 revisions.",
         },
         {
-          text: "Infinitary uses them only to do what you ask and to run the rules you turn on. Each message it sends waits for your approval. Google asks you itself before Infinitary reads or changes what others own or see; labels, drafts and changes to your own events, docs and sheets go with no question, unless you set that action to Asks you in Settings → Integrations.",
+          text: "Infinitary uses them only to do what you ask and to run the rules you turn on. Each message it sends and each Drive file it moves to Trash waits for your approval on an Infinitary card (with no group Always allow or lasting Trash grant). Google asks you itself before Infinitary reads or changes what others own or see; labels, drafts and changes to your own events, Drive files, docs and sheets go with no question from Infinitary, unless you set that action to Asks you in Settings → Integrations. Google's Drive server decides when to ask on shared targets and which metadata fields a consumer account returns; keep sensitive folders in Protected Drive folders.",
         },
       ],
     },
@@ -1192,7 +1213,7 @@ const GOOGLE_NOTICE: IntegrationNotice = {
         },
         {
           name: "What it cannot stop",
-          text: "A message can still mislead an AI model. A crewmate can reach the internet without asking you, so a misled crewmate could send what it read elsewhere.",
+          text: "A message can still mislead an AI model. A crewmate can reach the internet without asking you, so a misled crewmate could send what it read elsewhere. Local files uploaded to Drive pass through Infinitary's file transfer guard, which blocks Infinitary's own stores, keychains and .credentials.json while relying on your operating system's file permissions for other same-user folders such as ~/.ssh and ~/.gnupg.",
         },
       ],
     },

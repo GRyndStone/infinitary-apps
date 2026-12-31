@@ -6,6 +6,7 @@ import { inLanguage } from "./i18n/current.ts";
 import { SOURCE_LANGUAGE } from "./i18n/languages.ts";
 import * as m from "./i18n/messages.generated.ts";
 import {
+  googleProtectedDriveFoldersSchema,
   INBOX_WORDS,
   INTEGRATION_KIND_NAMES,
   INTEGRATION_RULE_WORDS,
@@ -466,6 +467,50 @@ export const integrationLines = {
           ? INTEGRATION_RULE_WORDS[v.rule as IntegrationRule]
           : "mixed"
       }`,
+  },
+  "integration-protected-drive-folders": {
+    area: "integrations",
+    tier: "yours",
+    change: "inf:integrations:protected-drive-folders",
+    current: "inf:integrations:list",
+    value: z.strictObject({
+      id: integrationIdSchema,
+      folders: googleProtectedDriveFoldersSchema,
+    }),
+    // i18n-exempt: instructions served to the first mate.
+    line: "Only the captain changes a Google account's protected Drive folders, in Settings → Integrations.",
+    toRequest: (v) => [v.id, v.folders],
+    readValue: (c) => ({
+      integrations: (c as IntegrationsView).integrations
+        .filter((row) => row.kind === "google")
+        .map((row) => ({
+          id: row.id,
+          name: row.name,
+          ...(row.protectedDriveFolders !== undefined
+            ? { protectedDriveFolders: row.protectedDriveFolders }
+            : {}),
+          ...(row.protectedDriveFoldersUnread ? { protectedDriveFoldersUnread: true } : {}),
+        })),
+    }),
+    trailOf: ([id], result, before) => {
+      const rowOf = (view: unknown) =>
+        (view as IntegrationsView).integrations.find((row) => row.id === id);
+      const old = rowOf(before);
+      const next = rowOf(result);
+      if (!old || !next) return null;
+      const changed =
+        old.protectedDriveFoldersUnread !== next.protectedDriveFoldersUnread ||
+        JSON.stringify(old.protectedDriveFolders ?? null) !==
+          JSON.stringify(next.protectedDriveFolders ?? null);
+      return changed
+        ? { id, name: next.name, count: next.protectedDriveFolders?.length ?? 0 }
+        : null;
+    },
+    // i18n-exempt: a catalog action's Activity line without doneSaid stays English (docs/i18n.md, "Saved facts")
+    done: (v) =>
+      v.count === 0
+        ? `Cleared protected Drive folders for ${v.name}`
+        : `Updated protected Drive folders for ${v.name} (${v.count})`,
   },
   "forge-commit-identity": {
     area: "projects",

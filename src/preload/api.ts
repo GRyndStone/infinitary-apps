@@ -1227,6 +1227,10 @@ export function createApi(ipc: BridgeIpc, files: BridgeFiles): FirstmateApi {
           ? invoke("inf:integrations:group-rule", id, effect, allowed)
           : invoke("inf:integrations:group-rule", id, effect, allowed, expected),
       places: () => invoke("inf:integrations:places"),
+      setProtectedDriveFolders: (id, folders) =>
+        readableRequest("inf:integrations:protected-drive-folders", () =>
+          invoke("inf:integrations:protected-drive-folders", id, [...folders]),
+        ),
       forgetPlace: (id, action, scope) =>
         invoke("inf:integrations:forget-place", id, action, scope),
       remove: (id) => invoke("inf:integrations:remove", id),

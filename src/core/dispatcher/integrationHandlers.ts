@@ -59,6 +59,8 @@ export function integrationHandlers(
     "inf:integrations:group-rule": (id, effect, allowed, expected) =>
       services.integrations.setGroupRule(id, effect, allowed, expected),
     "inf:integrations:places": () => services.integrations.places(),
+    "inf:integrations:protected-drive-folders": (id, folders) =>
+      services.integrations.setProtectedDriveFolders(id, folders),
     "inf:integrations:forget-place": (id, action, scope) =>
       services.integrations.forgetPlace(id, action, scope),
     "inf:integrations:remove": (id) => services.integrations.remove(id),

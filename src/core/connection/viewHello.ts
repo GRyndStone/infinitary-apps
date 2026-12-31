@@ -31,6 +31,8 @@ import {
   FORGE_COMMIT_IDENTITY,
   GOOGLE_ACCOUNTS,
   GOOGLE_ACCOUNTS_UNREAD,
+  GOOGLE_PROTECTED_DRIVE_FOLDERS,
+  GOOGLE_PROTECTED_DRIVE_FOLDERS_FIELDS,
   HOME_ADDED_ADDRESSES,
   INTEGRATION_RUNS_AT,
   INTEGRATION_UNAVAILABLE_CAUSE,
@@ -200,6 +202,10 @@ export function unreadLook(hello: ViewHello): string[] {
     ...(listsChange(hello.changes, X_INTEGRATION) ? [] : ["outOfCredits"]),
     // Typed per-connection unavailable cause, which an older view's strict integrations view cannot read.
     ...(listsChange(hello.changes, INTEGRATION_UNAVAILABLE_CAUSE) ? [] : ["unavailableCause"]),
+    // Per-account protected Google Drive folders, which an older view's strict integrations view cannot read.
+    ...(listsChange(hello.changes, GOOGLE_PROTECTED_DRIVE_FOLDERS)
+      ? []
+      : GOOGLE_PROTECTED_DRIVE_FOLDERS_FIELDS),
     // Discord's rows and chip, a kind an older view's strict integrations view cannot read.
     ...(listsChange(hello.changes, DISCORD_INTEGRATION) ? [] : [DISCORD_UNREAD]),
     // An Android phone's system word, which an older view's strict device list cannot read.

@@ -1,5 +1,10 @@
 import * as m from "@shared/i18n/messages.generated";
-import { z } from "zod";
+import {
+  GOOGLE_DRIVE_ID_PATTERN,
+  GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX,
+  googleDriveIdSchema,
+  type IntegrationView,
+} from "@shared/integrations";
 import type { IntegrationRow as Row } from "./connectionNames";
 import { IntegrationRefusal } from "./serviceTypes";
 import type { IntegrationSettingsStore, SavedProtectedDriveFolders } from "./store";
@@ -12,9 +17,7 @@ import type { IntegrationSettingsStore, SavedProtectedDriveFolders } from "./sto
  * a single owner (`homeIntegrations.ts` / `IntegrationsService`).
  */
 
-export const GOOGLE_DRIVE_ID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
-
-export const googleDriveIdSchema = z.string().regex(GOOGLE_DRIVE_ID_PATTERN);
+export { GOOGLE_DRIVE_ID_PATTERN, GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX, googleDriveIdSchema };
 
 /** A Google connection's protected Drive folders list, or `"unread"` if the sidecar cannot be read. */
 export type ProtectedDriveFoldersState = readonly string[] | "unread";
@@ -67,6 +70,14 @@ export class ProtectedDriveFoldersGate {
       );
     }
     return readProtectedDriveFoldersFor(this.options.store, row.connection.id);
+  }
+
+  /** View fields for `IntegrationsService.viewOf`: present on Google rows only. */
+  view(row: Row): Pick<IntegrationView, "protectedDriveFolders" | "protectedDriveFoldersUnread"> {
+    if (row.binding.kind !== "google") return {};
+    const state = readProtectedDriveFoldersFor(this.options.store, row.connection.id);
+    if (state === "unread") return { protectedDriveFoldersUnread: true };
+    return { protectedDriveFolders: [...state] };
   }
 
   save(row: Row, folders: readonly string[]): readonly string[] {

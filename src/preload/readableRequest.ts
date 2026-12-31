@@ -304,6 +304,7 @@ export const REQUEST_COPY = {
   // The binding's own words already say why the server could not connect.
   "inf:integrations:add": { fallback: "Could not add this server. Please try again.", prefix: "" },
   "inf:integrations:configure": { fallback: m.settingsSaveFailed(), prefix: "" },
+  "inf:integrations:protected-drive-folders": { fallback: m.settingsSaveFailed(), prefix: "" },
   "inf:integrations:sign-in": INTEGRATION_SIGN_IN,
   "inf:integrations:other-account": INTEGRATION_SIGN_IN,
   "inf:integrations:sign-in-again": INTEGRATION_SIGN_IN,

@@ -274,6 +274,8 @@ export type SignInsApi = {
     ) => Promise<IntegrationsView>;
     /** Always allow here's saved places and open tasks' yeses (INF-7339 piece 2). */
     places: () => Promise<IntegrationPlacesView>;
+    /** Settings-only: save a Google connection's protected Drive folders list. */
+    setProtectedDriveFolders: (id: string, folders: readonly string[]) => Promise<IntegrationsView>;
     /** The captain's Remove on one saved place; the next call there asks. */
     forgetPlace: (id: string, action: string, scope: string) => Promise<IntegrationPlacesView>;
     remove: (id: string) => Promise<IntegrationsView>;

@@ -145,6 +145,13 @@ export const MCP_OWN_APP_TOKEN_HOST = contractChange("mcp-own-app-token-host");
 export const X_INTEGRATION = contractChange("x-integration");
 /** Typed per-connection cause when an integration row is unavailable (`integration-unavailable-cause.md`). */
 export const INTEGRATION_UNAVAILABLE_CAUSE = contractChange("integration-unavailable-cause");
+/** Per-account protected Google Drive folders (`google-protected-drive-folders.md`). */
+export const GOOGLE_PROTECTED_DRIVE_FOLDERS = contractChange("google-protected-drive-folders");
+/** The integrations row fields an older view or phone without `google-protected-drive-folders` cannot read. */
+export const GOOGLE_PROTECTED_DRIVE_FOLDERS_FIELDS = [
+  "protectedDriveFolders",
+  "protectedDriveFoldersUnread",
+] as const;
 /** Discord's kind, its rows and its setup's request (`discord-integration.md`). */
 export const DISCORD_INTEGRATION = contractChange("discord-integration");
 /** What `unreadLook` names for a view without `discord-integration`. */
@@ -553,6 +560,7 @@ export function lookFor(channel: string, value: unknown, unread: readonly string
         "outOfCredits",
         "unavailableCause",
         ...INTEGRATION_USE_ON_FIELDS,
+        ...GOOGLE_PROTECTED_DRIVE_FOLDERS_FIELDS,
       ].filter((field) => unread.includes(field));
       const stripClientRecovery = <T extends { client?: object }>(entry: T): T =>
         entry.client && ("unreadable" in entry.client || "recovery" in entry.client)
@@ -707,6 +715,7 @@ function integrationRowsRead(channel: string, unread: readonly string[]): boolea
       unread.includes("outOfCredits") ||
       unread.includes("unavailableCause") ||
       INTEGRATION_USE_ON_FIELDS.some((field) => unread.includes(field)) ||
+      GOOGLE_PROTECTED_DRIVE_FOLDERS_FIELDS.some((field) => unread.includes(field)) ||
       unread.includes("signInAttempt") ||
       unread.includes("signInTokenHost"))
   );

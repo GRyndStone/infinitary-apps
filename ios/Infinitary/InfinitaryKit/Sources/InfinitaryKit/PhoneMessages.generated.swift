@@ -3091,8 +3091,24 @@ public enum PhoneMessages {
     public static func `integrationsGoogleOtherAccountGone`() -> String { PhoneWords.format("integrationsGoogleOtherAccountGone", []) }
     public static func `integrationsGoogleOtherAccountLead`(`account`: String, `row`: String) -> String { PhoneWords.format("integrationsGoogleOtherAccountLead", [`account`, `row`]) }
     public static func `integrationsGoogleOtherAccountNotNow`() -> String { PhoneWords.format("integrationsGoogleOtherAccountNotNow", []) }
+    public static func `integrationsGoogleProtectedDriveAdd`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveAdd", []) }
+    public static func `integrationsGoogleProtectedDriveCancel`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveCancel", []) }
+    public static func `integrationsGoogleProtectedDriveClearResume`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveClearResume", []) }
+    public static func `integrationsGoogleProtectedDriveDuplicate`(`id`: String) -> String { PhoneWords.format("integrationsGoogleProtectedDriveDuplicate", [`id`]) }
+    public static func `integrationsGoogleProtectedDriveField`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveField", []) }
     public static func `integrationsGoogleProtectedDriveFolderInvalid`(`id`: String) -> String { PhoneWords.format("integrationsGoogleProtectedDriveFolderInvalid", [`id`]) }
     public static func `integrationsGoogleProtectedDriveFoldersGoogleOnly`(`name`: String) -> String { PhoneWords.format("integrationsGoogleProtectedDriveFoldersGoogleOnly", [`name`]) }
+    public static func `integrationsGoogleProtectedDriveHint`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveHint", []) }
+    public static func `integrationsGoogleProtectedDriveLead`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveLead", []) }
+    public static func `integrationsGoogleProtectedDriveLimit`(`max`: String) -> String { PhoneWords.format("integrationsGoogleProtectedDriveLimit", [`max`]) }
+    public static func `integrationsGoogleProtectedDriveListLabel`(`name`: String) -> String { PhoneWords.format("integrationsGoogleProtectedDriveListLabel", [`name`]) }
+    public static func `integrationsGoogleProtectedDriveOpen`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveOpen", []) }
+    public static func `integrationsGoogleProtectedDriveOpenLabel`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveOpenLabel", []) }
+    public static func `integrationsGoogleProtectedDriveRemove`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveRemove", []) }
+    public static func `integrationsGoogleProtectedDriveRemoveLabel`(`id`: String) -> String { PhoneWords.format("integrationsGoogleProtectedDriveRemoveLabel", [`id`]) }
+    public static func `integrationsGoogleProtectedDriveTitle`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveTitle", []) }
+    public static func `integrationsGoogleProtectedDriveUnread`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveUnread", []) }
+    public static func `integrationsGoogleProtectedDriveUnreadOpen`() -> String { PhoneWords.format("integrationsGoogleProtectedDriveUnreadOpen", []) }
     public static func `integrationsGoogleRemoveCancel`() -> String { PhoneWords.format("integrationsGoogleRemoveCancel", []) }
     public static func `integrationsGoogleRemoveOthers`(`account`: String) -> String { PhoneWords.format("integrationsGoogleRemoveOthers", [`account`]) }
     public static func `integrationsGoogleServiceCalendar`() -> String { PhoneWords.format("integrationsGoogleServiceCalendar", []) }
@@ -13950,8 +13966,24 @@ extension PhoneWords {
         "integrationsGoogleOtherAccountGone": [],
         "integrationsGoogleOtherAccountLead": ["account", "row"],
         "integrationsGoogleOtherAccountNotNow": [],
+        "integrationsGoogleProtectedDriveAdd": [],
+        "integrationsGoogleProtectedDriveCancel": [],
+        "integrationsGoogleProtectedDriveClearResume": [],
+        "integrationsGoogleProtectedDriveDuplicate": ["id"],
+        "integrationsGoogleProtectedDriveField": [],
         "integrationsGoogleProtectedDriveFolderInvalid": ["id"],
         "integrationsGoogleProtectedDriveFoldersGoogleOnly": ["name"],
+        "integrationsGoogleProtectedDriveHint": [],
+        "integrationsGoogleProtectedDriveLead": [],
+        "integrationsGoogleProtectedDriveLimit": ["max"],
+        "integrationsGoogleProtectedDriveListLabel": ["name"],
+        "integrationsGoogleProtectedDriveOpen": [],
+        "integrationsGoogleProtectedDriveOpenLabel": [],
+        "integrationsGoogleProtectedDriveRemove": [],
+        "integrationsGoogleProtectedDriveRemoveLabel": ["id"],
+        "integrationsGoogleProtectedDriveTitle": [],
+        "integrationsGoogleProtectedDriveUnread": [],
+        "integrationsGoogleProtectedDriveUnreadOpen": [],
         "integrationsGoogleRemoveCancel": [],
         "integrationsGoogleRemoveOthers": ["account"],
         "integrationsGoogleServiceCalendar": [],
