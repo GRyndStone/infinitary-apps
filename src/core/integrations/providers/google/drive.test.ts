@@ -671,7 +671,7 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
     expect(world.google.calls("drive")).toEqual([]);
   });
 
-  // INA-26 audit polish: surface optional etag in search_files and read_file when Drive MCP returns it.
+  // Surface optional etag in search_files and read_file when Drive MCP returns it (`docs/integrations.md`).
   it("surfaces optional etag in search_files and read_file when Drive MCP returns it and omits it when absent", async () => {
     const world = await signedIn();
     world.google.files.set("1EtAgTeXt", {

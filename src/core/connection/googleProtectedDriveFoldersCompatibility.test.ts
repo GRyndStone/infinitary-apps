@@ -14,8 +14,7 @@ import type { CoreDispatch } from "../dispatcher";
 
 /**
  * Bounded compatibility verification for `google-protected-drive-folders`
- * (Track 1 story `t1-drive-disclosures-and-compatibility` and standing rule
- * preserving existing installed iOS/Android apps with no phone rebuild):
+ * (`src/shared/contract-changes/google-protected-drive-folders.md`):
  *
  * Rule: For every integration list reply (`inf:integrations:list`) and push
  * (`inf:integrations`), across every combination of integration kind

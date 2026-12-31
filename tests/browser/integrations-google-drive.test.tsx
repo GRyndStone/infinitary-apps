@@ -6,8 +6,8 @@ import { freshHome } from "./freshHome";
 import { openSize, openWindow } from "./window";
 
 /**
- * Track 1 T1-2 Settings UI verification (`docs/integrations.md`, "Protected
- * Drive folders" and "Group rules"):
+ * Settings UI verification for Google Drive protected folders and Trash rules
+ * (`docs/integrations.md`, "Protected Drive folders" and "Group rules"):
  *
  * - Keyboard-only management of per-account protected Google Drive folder IDs
  *   (add multiple, reject invalid/duplicate IDs inline, Escape returns focus to

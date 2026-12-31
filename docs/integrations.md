@@ -889,7 +889,7 @@ Each changed event carries an id derived from its calendar, event id and revisio
 The summary carries title, event id, calendar and times, never its description or guests; a cancelled event does not fire.
 Another account or another calendar discards the old cursor and keeps now without firing; a failed or incomplete look never advances the cursor.
 Drive's actions (`drive.ts`,
-INF-7009 and Track 1 Drive writes) cover reads (`search_files`,
+INF-7009 and Google Drive file management) cover reads (`search_files`,
 `read_file`,
 `save_file`),
 file management (`create_folder`,
