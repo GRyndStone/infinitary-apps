@@ -123,16 +123,18 @@ With Google connected, your first mate and crew can search and read your mail, s
 From February 1, 2027, Google lets no AI agent fetch a file attached to a message, so from then on you save one from Gmail yourself.
 In Calendar they can list your calendars and events, read an event, find times when everyone is free, and create or update an event.
 No action deletes a calendar event.
-In Drive they can search your files, read a file as text, and save a file into a task's folder, a Google Doc, Sheet or Slides deck exported as PDF or as an Office file.
+In Drive they can search your files, read a file as text, save a file into a task's folder (with Google Docs, Sheets and Slides exported as PDF or Office files), create folders, upload text or local files up to 5 MB and new file versions, copy, rename, move and update metadata on Drive files, and move a Drive file or folder to reversible Trash.
 In Docs they can create a doc from text with headings, lists, bold and links, add text at a doc's end, and replace words in it.
 In Sheets they can read a sheet's tabs or cells, create a sheet with its tabs and first rows, set cells, and add rows after the last filled one.
-No action deletes, moves or shares a file.
+No action shares a file, edits sharing permissions or download restrictions, permanently deletes a file, or empties Trash.
+Inside an open Google row, **Protected Drive folders** lets you list Drive folder IDs that agents cannot create, upload, change, copy into, move into or trash inside; if that list cannot be read, Drive changes pause until you save it again.
+Google Drive automatically purges unpinned binary file revisions after 30 days or 100 revisions.
 
 Google asks you itself before your first mate or crew reads or changes what others own or see, such as mail from an outside sender, a shared doc, or an event with guests.
-So Google's reads and changes start at **Google asks**: Infinitary does not ask, and Google's question is the only one.
-Labels, drafts and changes to your own events, docs and sheets then go with no question.
-Sending a message still starts at **Asks you**, so Infinitary asks before each send.
-Set any action to **Asks you** to have Infinitary ask before it too; **Allow for this task** then covers one doc or one sheet.
+So Google's reads and non-destructive changes start at **Google asks**: Infinitary does not ask, and Google's question is the only one.
+Labels, drafts and changes to your own events, Drive files, docs and sheets outside protected folders then go with no question from Infinitary.
+Sending a message and moving a Drive file to Trash both start at **Asks you**, so Infinitary asks before each send or Trash action; moving a file to Trash is marked **Destructive**, keeps its own rule when you press the **Changes** group button, and offers no lasting Always allow grant.
+Set any other action to **Asks you** to have Infinitary ask before it too; **Allow for this task** then covers one file, doc or sheet, or new items in one folder.
 
 When Google asks, Infinitary shows the question on a card that names Gmail, Calendar, Drive, Docs or Sheets as asking, with the reason your first mate or crewmate gave, and each of Google's choices as its own button, in Google's words.
 Nothing runs until you press one, and your choice answers that one call.

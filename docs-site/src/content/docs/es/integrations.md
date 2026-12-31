@@ -123,16 +123,18 @@ Con Google conectado, tu primer oficial y tu tripulación pueden buscar y leer t
 A partir del 1 de febrero de 2027, Google no deja que ningún agente de IA obtenga un archivo adjunto a un mensaje, así que desde entonces lo guardas tú desde Gmail.
 En Calendar pueden enumerar tus calendarios y eventos, leer un evento, encontrar horarios en los que todos están libres, y crear o actualizar un evento.
 Ninguna acción elimina un evento del calendario.
-En Drive pueden buscar tus archivos, leer un archivo como texto y guardar un archivo en la carpeta de una tarea, con un documento, una hoja de cálculo o una presentación de Google exportados como PDF o como archivo de Office.
+En Drive pueden buscar tus archivos, leer un archivo como texto, guardar un archivo en la carpeta de una tarea (con Documentos, Hojas de cálculo y Presentaciones de Google exportados como PDF o archivos de Office), crear carpetas, subir texto o archivos locales de hasta 5 MB y nuevas versiones de archivos, copiar, renombrar, mover y actualizar metadatos en archivos de Drive, y mover un archivo o carpeta de Drive a la papelera reversible.
 En Documentos pueden crear un documento a partir de texto con títulos, listas, negrita y enlaces, agregar texto al final de un documento y reemplazar palabras en él.
 En Hojas de cálculo pueden leer las pestañas o las celdas de una hoja, crear una hoja con sus pestañas y primeras filas, establecer celdas y agregar filas después de la última con datos.
-Ninguna acción elimina, mueve ni comparte un archivo.
+Ninguna acción comparte un archivo, edita permisos de uso compartido o restricciones de descarga, elimina un archivo de forma permanente ni vacía la papelera.
+Dentro de una fila de Google abierta, **Carpetas de Drive protegidas** te permite enumerar ID de carpetas de Drive donde los agentes no pueden crear, subir, cambiar, copiar, mover ni enviar archivos a la papelera; si esa lista no se puede leer, los cambios en Drive se pausan hasta que la guardes de nuevo.
+Google Drive purga automáticamente las revisiones binarias no fijadas después de 30 días o 100 revisiones.
 
 Google te pregunta por su cuenta antes de que tu primer oficial o tu tripulación lean o cambien lo que otros poseen o ven, como un correo de un remitente externo, un documento compartido o un evento con invitados.
-Por eso las lecturas y los cambios de Google empiezan en **Pregunta Google**: Infinitary no pregunta, y la pregunta de Google es la única.
-Las etiquetas, los borradores y los cambios en tus propios eventos, documentos y hojas se hacen entonces sin preguntar.
-Enviar un mensaje sigue empezando en **Te pregunta**, así que Infinitary pregunta antes de cada envío.
-Pon cualquier acción en **Te pregunta** para que Infinitary también pregunte antes; entonces **Permitir para esta tarea** abarca un documento o una hoja.
+Por eso las lecturas y los cambios no destructivos de Google empiezan en **Pregunta Google**: Infinitary no pregunta, y la pregunta de Google es la única.
+Las etiquetas, los borradores y los cambios en tus propios eventos, archivos de Drive, documentos y hojas fuera de carpetas protegidas se hacen entonces sin pregunta de Infinitary.
+Enviar un mensaje y mover un archivo de Drive a la papelera empiezan ambos en **Te pregunta**, así que Infinitary pregunta antes de cada envío o envío a la papelera; mover a la papelera está marcado como **Destructiva**, conserva su propia regla cuando presionas el grupo **Cambios** y no ofrece un permiso duradero de Permitir siempre.
+Pon cualquier otra acción en **Te pregunta** para que Infinitary también pregunte antes; entonces **Permitir para esta tarea** abarca un archivo, documento u hoja, o nuevos elementos en una carpeta.
 
 Cuando Google pregunta, Infinitary muestra la pregunta en una tarjeta que nombra a Gmail, Calendar, Drive, Documentos u Hojas de cálculo como quien pregunta, con el motivo que dio tu primer oficial o tu tripulante, y con cada opción de Google como un botón propio, en las palabras de Google.
 No se ejecuta nada hasta que presionas uno, y lo que elijas responde solo a esa llamada.

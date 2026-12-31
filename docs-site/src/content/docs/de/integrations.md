@@ -123,16 +123,18 @@ Mit verbundenem Google können dein erster Offizier und deine Crew deine Mails d
 Ab dem 1. Februar 2027 lässt Google keinen KI-Agenten mehr eine an eine Nachricht angehängte Datei abrufen; von da an speicherst du sie selbst aus Gmail.
 Im Kalender können sie deine Kalender und Termine auflisten, einen Termin lesen, Zeiten finden, zu denen alle frei sind, und einen Termin anlegen oder ändern.
 Keine Aktion löscht einen Kalendertermin.
-In Drive können sie deine Dateien durchsuchen, eine Datei als Text lesen und eine Datei im Ordner einer Aufgabe speichern, ein Google-Dokument, eine Tabelle oder eine Präsentation als PDF oder als Office-Datei exportiert.
+In Drive können sie deine Dateien durchsuchen, eine Datei als Text lesen, eine Datei im Ordner einer Aufgabe speichern (Google-Dokumente, Tabellen und Präsentationen als PDF oder Office-Dateien exportiert), Ordner erstellen, Text oder lokale Dateien bis 5 MB sowie neue Dateiversionen hochladen, Drive-Dateien kopieren, umbenennen, verschieben und Metadaten aktualisieren sowie eine Drive-Datei oder einen Ordner in den wiederherstellbaren Papierkorb verschieben.
 In Docs können sie ein Dokument aus Text mit Überschriften, Listen, Fettdruck und Links erstellen, Text am Ende eines Dokuments anfügen und Wörter darin ersetzen.
 In Tabellen können sie die Tabellenblätter oder Zellen einer Tabelle lesen, eine Tabelle mit ihren Tabellenblättern und ersten Zeilen erstellen, Zellen setzen und Zeilen nach der letzten gefüllten anfügen.
-Keine Aktion löscht, verschiebt oder teilt eine Datei.
+Keine Aktion teilt eine Datei, ändert Freigaberechte oder Download-Beschränkungen, löscht eine Datei dauerhaft oder leert den Papierkorb.
+In einer geöffneten Google-Zeile kannst du unter **Geschützte Drive-Ordner** Drive-Ordner-IDs eintragen, in denen Agenten nichts erstellen, hochladen, ändern, hineinkopieren, verschieben oder in den Papierkorb verschieben dürfen; kann diese Liste nicht gelesen werden, pausieren Drive-Änderungen, bis du sie erneut speicherst.
+Google Drive bereinigt nicht angepinnte Binärversionen automatisch nach 30 Tagen oder 100 Versionen.
 
 Google fragt dich selbst, bevor dein erster Offizier oder deine Crew liest oder ändert, was anderen gehört oder was andere sehen, etwa eine Mail von einem externen Absender, ein geteiltes Dokument oder einen Termin mit Gästen.
-Deshalb beginnen die Lese- und Änderungsaktionen von Google bei **Google fragt**: Infinitary fragt nicht, und die Frage von Google ist die einzige.
-Labels, Entwürfe und Änderungen an deinen eigenen Terminen, Dokumenten und Tabellen laufen dann ohne Rückfrage.
-Eine Nachricht zu senden beginnt weiterhin bei **Fragt dich**, also fragt Infinitary vor jedem Senden.
-Stell eine Aktion auf **Fragt dich**, damit auch Infinitary vorher fragt; **Für diese Aufgabe erlauben** gilt dann für ein Dokument oder eine Tabelle.
+Deshalb beginnen Googles Lese- und nicht-destruktive Änderungsaktionen bei **Google fragt**: Infinitary fragt nicht, und die Frage von Google ist die einzige.
+Labels, Entwürfe und Änderungen an deinen eigenen Terminen, Drive-Dateien, Dokumenten und Tabellen außerhalb geschützter Ordner laufen dann ohne Rückfrage von Infinitary.
+Das Senden einer Nachricht und das Verschieben einer Drive-Datei in den Papierkorb beginnen beide bei **Fragt dich**, sodass Infinitary vor jedem Senden oder Verschieben in den Papierkorb fragt; das Verschieben in den Papierkorb trägt das Kennzeichen **Destruktiv**, behält beim Klick auf die Gruppe **Änderungen** seine eigene Regel und bietet keine dauerhafte Freigabe.
+Stell jede andere Aktion auf **Fragt dich**, damit auch Infinitary vorher fragt; **Für diese Aufgabe erlauben** gilt dann für eine Datei, ein Dokument oder eine Tabelle oder für neue Einträge in einem Ordner.
 
 Wenn Google fragt, zeigt Infinitary die Frage auf einer Karte, die Gmail, Kalender, Drive, Docs oder Tabellen als Fragenden nennt, mit dem Grund, den dein erster Offizier oder dein Crewmitglied angegeben hat, und mit jeder von Googles Antwortmöglichkeiten als eigener Schaltfläche, in Googles Worten.
 Nichts läuft, bis du eine drückst, und deine Auswahl beantwortet nur diesen einen Aufruf.

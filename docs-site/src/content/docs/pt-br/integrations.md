@@ -123,16 +123,18 @@ Com o Google conectado, seu imediato e sua tripulação podem buscar e ler seus 
 A partir de 1º de fevereiro de 2027, o Google não deixa nenhum agente de IA buscar um arquivo anexado a uma mensagem; a partir daí, você mesmo o salva pelo Gmail.
 Na Agenda, eles podem listar suas agendas e eventos, ler um evento, encontrar horários em que todos estão livres e criar ou atualizar um evento.
 Nenhuma ação exclui um evento da agenda.
-No Drive, eles podem buscar seus arquivos, ler um arquivo como texto e salvar um arquivo na pasta de uma tarefa, com um documento, uma planilha ou uma apresentação do Google exportados como PDF ou como arquivo do Office.
+No Drive, eles podem buscar seus arquivos, ler um arquivo como texto, salvar um arquivo na pasta de uma tarefa (com Documentos, Planilhas e Apresentações do Google exportados como PDF ou arquivos do Office), criar pastas, enviar texto ou arquivos locais de até 5 MB e novas versões de arquivos, copiar, renomear, mover e atualizar metadados de arquivos do Drive e mover um arquivo ou pasta do Drive para a lixeira reversível.
 No Documentos, eles podem criar um documento a partir de um texto com títulos, listas, negrito e links, adicionar texto no fim de um documento e substituir palavras nele.
 No Planilhas, eles podem ler as abas ou as células de uma planilha, criar uma planilha com suas abas e primeiras linhas, definir células e adicionar linhas depois da última preenchida.
-Nenhuma ação exclui, move ou compartilha um arquivo.
+Nenhuma ação compartilha um arquivo, edita permissões de compartilhamento ou restrições de download, exclui permanentemente um arquivo ou esvazia a lixeira.
+Dentro de uma linha do Google aberta, **Pastas protegidas do Drive** permite listar IDs de pastas do Drive onde os agentes não podem criar, enviar, alterar, copiar, mover ou enviar arquivos para a lixeira; se essa lista não puder ser lida, as alterações no Drive ficam pausadas até você salvá-la novamente.
+O Google Drive remove automaticamente revisões binárias não fixadas após 30 dias ou 100 revisões.
 
 O próprio Google pergunta a você antes que seu imediato ou sua tripulação leiam ou alterem o que outras pessoas possuem ou veem, como um e-mail de um remetente externo, um documento compartilhado ou um evento com convidados.
-Por isso as leituras e alterações do Google começam em **Google pergunta**: o Infinitary não pergunta, e a pergunta do Google é a única.
-Marcadores, rascunhos e alterações nos seus próprios eventos, documentos e planilhas então seguem sem pergunta.
-Enviar uma mensagem continua começando em **Pergunta a você**, então o Infinitary pergunta antes de cada envio.
-Coloque qualquer ação em **Pergunta a você** para o Infinitary perguntar antes também; aí **Permitir nesta tarefa** vale para um documento ou uma planilha.
+Por isso as leituras e alterações não destrutivas do Google começam em **Google pergunta**: o Infinitary não pergunta, e a pergunta do Google é a única.
+Marcadores, rascunhos e alterações nos seus próprios eventos, arquivos do Drive, documentos e planilhas fora das pastas protegidas então seguem sem pergunta do Infinitary.
+Enviar uma mensagem e mover um arquivo do Drive para a lixeira começam ambos em **Pergunta a você**, então o Infinitary pergunta antes de cada envio ou ação para a lixeira; mover para a lixeira é marcado como **Destrutiva**, mantém sua própria regra quando você pressiona o botão do grupo **Alterações** e não oferece concessão duradoura de Sempre permitir.
+Coloque qualquer outra ação em **Pergunta a você** para o Infinitary perguntar antes também; aí **Permitir nesta tarefa** vale para um arquivo, documento ou planilha, ou novos itens em uma pasta.
 
 Quando o Google pergunta, o Infinitary mostra a pergunta em um cartão que diz que é o Gmail, a Agenda, o Drive, o Documentos ou o Planilhas que pergunta, com o motivo que seu imediato ou tripulante deu, e com cada opção do Google como um botão próprio, nas palavras do Google.
 Nada é executado até você apertar um deles, e sua escolha responde só a essa chamada.

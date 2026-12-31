@@ -1,9 +1,0 @@
-{
-  "entries": [],
-  "exclusions": [
-    {
-      "id": "google-drive-write-core",
-      "reason": "Core vertical slice adding Google Drive write and reversible Trash actions, destructive-action default approval, bounded local upload reads, and per-account fail-closed protected Drive folders enforcement; Settings UI, contract change, notices, docs, and release note follow in the companion UI slice."
-    }
-  ]
-}

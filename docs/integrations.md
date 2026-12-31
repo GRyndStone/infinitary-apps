@@ -137,7 +137,8 @@ Every action of every new or existing connection starts at Asks you (`ask`), inc
 Always allowed (`allow`) runs it without a card; Off (`never`) refuses it.
 A binding whose place puts its own question to the person before reading or changing what others own or see declares it (`IntegrationBinding.asksItself`: the place's name and the effects it asks about); Google does, with reads and changes, and GitHub and MCP servers do not, since no MCP server's question is relayed (INF-10361, the captain's answer "Reads and changes: Infinitary asks only before sends").
 Those actions start at Always allowed on new and existing connections, drawn in Settings as Google asks, so Infinitary shows no card and Google's question ("Google") is the only one; there is no new rule value.
-The card that hands the captain to Settings to connect Google says Google asks before reads and changes and Infinitary before each send, where every other kind's says each action asks until Always allow.
+The card that hands the captain to Settings to connect Google says Google asks before reads and changes and Infinitary before each send or Drive Trash,
+where every other kind's says each action asks until Always allow.
 An action the person sets to Asks you stays there: `chosen-asks.json` keeps that choice by connection reference and action (`placeAsks.ts`), Always allowed drops it, a removed or replaced connection's choices go with it, and an unreadable file leaves every such action asking.
 A call to such a place carries the agent's reason whatever its rule, since the place's question shows it; a call with none is refused before anything is sent, except a panel's, whose reason is its manifest's.
 Agents see every action and its state, including Off actions.
@@ -887,12 +888,110 @@ Calendar's MCP server cannot list only what changed, so each look reads every pa
 Each changed event carries an id derived from its calendar, event id and revision, so two edits of the same event can both fire while a replay of one revision deduplicates.
 The summary carries title, event id, calendar and times, never its description or guests; a cancelled event does not fire.
 Another account or another calendar discards the old cursor and keeps now without firing; a failed or incomplete look never advances the cursor.
-Drive's actions (`drive.ts`, INF-7009) all read, and none deletes, trashes, moves or shares a file.
-`search_files` reads Drive's `search_files` with Drive's query words built from the input, never typed by an agent: `name`, `words` (a file's name or text), `folder` (anywhere inside it) and `type`, at least one, with trashed files left out, up to 100 files a page, each with its id, name, type, owner, last change, size and link, and `next_page`.
-`read_file` reads `read_file_content`, cut after 100,000 characters with `cut` and the whole length, and says so when Drive reads no text from a file.
+Drive's actions (`drive.ts`,
+INF-7009 and Track 1 Drive writes) cover reads (`search_files`,
+`read_file`,
+`save_file`),
+file management (`create_folder`,
+`upload_file`,
+`upload_file_revision`,
+`copy_file`,
+`update_file`),
+and reversible Trash (`trash_file`).
+No action shares a file, edits sharing permissions or download restrictions, permanently deletes a file, or empties Trash.
+`search_files` reads Drive's `search_files` with Drive's query words built from the input,
+never typed by an agent:
+`name`,
+`words` (a file's name or text),
+`folder` (anywhere inside it) and `type`,
+at least one,
+with trashed files left out,
+up to 100 files a page,
+each with its id,
+name,
+type,
+owner,
+last change,
+size,
+link and optional `etag`,
+and `next_page`.
+`read_file` reads `read_file_content`, cut after 100,000 characters with `cut` and the whole length, forwarding optional `etag` when Drive returns it, and says so when Drive reads no text from a file.
 `save_file` reads the file's facts first (`get_file_metadata`), then `download_file_content`: an ordinary file byte for byte, and a Google Doc, Sheet or Slides deck exported as PDF, or as Word, Excel or PowerPoint when `as` names it.
 It refuses a folder, another of Google's own types, and a file past 25 MB, Gmail's own attachment limit, before downloading it and again once an export arrives; like `save_attachment` it declares `delivers: "file"`, and the service saves it the same way.
-Docs' actions (`docs.ts`) and Sheets' (`sheets.ts`), INF-7010, make and change files, and none deletes, clears, moves or shares one; every change starts at Google asks, and on a card of Infinitary's, for an action set to Asks you, Allow for this task covers one doc or one spreadsheet by its id, or new ones in one folder (`googleFileScope`, `newGoogleFileScope`, `scopes.ts`).
+`create_folder` calls `create_file` with Drive's folder MIME type;
+`upload_file` calls `create_file` with `disableConversionToGoogleType: true` for raw UTF-8 text or a bounded local file (`source` `<computer>:<path>` read through `FileRouter.readBoundedFile`,
+up to `DRIVE_UPLOAD_BYTES` / 5 MB,
+refusing empty or oversized payloads before transfer);
+`upload_file_revision` uploads a new content revision for an existing blob file with optional optimistic-concurrency `etag` (Google Drive automatically purges unpinned binary revisions after 30 days or 100 revisions);
+`copy_file` calls `copy_file`;
+`update_file` renames,
+moves (`folder`),
+updates `description` or toggles `starred` with optional `etag` while rejecting sharing,
+permission,
+download-restriction and trash fields.
+Non-destructive Drive write actions start at Google asks (and can be set to Asks you, with `Allow for this task` scoping one file or new files in one folder).
+`trash_file` is marked `destructive: true` and starts at Asks you by default:
+pressing the Changes group switch leaves it at its own rule (`1 destructive keeps its own rule`),
+and its approval card offers no lasting Always allow grant (`driveTrashScope`,
+`NO_LASTING_YES`).
+
+### Protected Drive folders
+
+Each Google account keeps an optional list of protected Google Drive folder IDs (`protectedDriveFolders.ts`,
+`protectedDriveGuard.ts`),
+stored per connection id in `userData/integrations/protected-drive-folders.json` (0600,
+separate from `settings.json`;
+`docs/saved-data/protected-drive-folders.md`).
+Only the captain changes this list,
+in Settings -> Integrations inside the open Google row (`GoogleProtectedDriveFolders.tsx`,
+`inf:integrations:protected-drive-folders`,
+`tier: "yours"` in `integrationActions.ts`,
+denied to panels in `panelChanges.ts` and never writable through `app_change`);
+any paired desktop window edits it on the home computer without visiting that computer.
+Before any of the twelve Drive,
+Docs and Sheets write actions runs (`create_folder`,
+`upload_file`,
+`upload_file_revision`,
+`copy_file`,
+`update_file`,
+`trash_file`,
+`create_document`,
+`append_to_document`,
+`replace_in_document`,
+`create_spreadsheet`,
+`update_cells`,
+`append_rows`),
+the runtime guard checks every target and destination folder ID against the account's protected list by walking parent ancestry through `get_file_metadata` up to `PROTECTED_DRIVE_MAX_DEPTH` (64),
+checking both `parentId` and `sharedDriveId` as well as both source and destination on moves and copies.
+The guard fails closed:
+if `protected-drive-folders.json` cannot be read (`protectedDriveFoldersUnread: true`),
+if Drive metadata lookup fails,
+or if ancestry depth is exceeded,
+all Drive,
+Docs and Sheets write actions for that Google account are refused while reads stay available.
+When the sidecar is unreadable,
+the Google row surfaces a warning banner even while collapsed and offers keyboard-accessible recovery inside the open row (adding protected folder IDs or saving an empty list),
+leaving other Google accounts paused until they are saved again too.
+Under the `google-protected-drive-folders` minor contract change (`cardCompatibility.ts`,
+`viewHello.ts`),
+a newer home omits `protectedDriveFolders` and `protectedDriveFoldersUnread` for desktop views and phones whose hello does not list the change,
+keeping older strict desktop decoders and existing installed iOS and Android phone apps working with no phone rebuild;
+a newer view connected to an older home sees neither field and hides the editor.
+
+Docs' actions (`docs.ts`) and Sheets' (`sheets.ts`),
+INF-7010,
+make and change files,
+and none deletes,
+clears,
+moves or shares one;
+every change starts at Google asks,
+follows the account's protected Drive folders guard,
+and on a card of Infinitary's,
+for an action set to Asks you,
+Allow for this task covers one doc or one spreadsheet by its id,
+or new ones in one folder (`googleFileScope`,
+`newGoogleFileScope`,
+`scopes.ts`).
 `create_document` is Drive's `create_file` with the text as Markdown, which Drive imports into a Doc's own headings, lists, bold and links; `append_to_document` is Docs' `update_doc` inserting plain text at the body's end, and `replace_in_document` its `replaceAllText`, answering how many places changed.
 `read_sheet` reads Sheets' `get_spreadsheet` for the tabs and their sizes when no range is named, and `get_values` for a range in A1 notation, as the sheet shows the values, cut after 100,000 characters.
 `create_spreadsheet` is Drive's `create_file` for an empty Sheet, then Sheets' `update_spreadsheet` naming its tabs and `update_formulas` entering its first rows; once Drive made the file, a later step that fails is answered with the new sheet and `incomplete`, so the crew never makes a second.
@@ -929,8 +1028,28 @@ Google's [Workspace user data and developer policy](https://developers.google.co
 The notice's words are `INTEGRATION_NOTICES` in `src/shared/integrations.ts`: what Infinitary uses from Gmail, Calendar and Drive, Docs and Sheets included, and where it goes, which is the person's AI provider, another computer that runs the work, and the saved task records.
 For the saved task records it says how long what the agents read stays, 30 days, how to delete it sooner, here and on the computers that run the work, in Settings → Integrations under Data, and what stays until the task is deleted: what the agents wrote themselves.
 It says a crewmate can save an attachment or Drive file into its task's folder, that the file stays until the task closes or 30 days pass, and that words read inside it are unmarked and outlast the 30 days (INF-2466).
-It says a crewmate can make Google Docs and Sheets and change their text and cells, that Infinitary asks for all of Drive, which could also move, share or delete files, and that no action of Infinitary's does any of that; and that removing Google deletes what the agents read and saved, not what they wrote.
-Its summary says each message Infinitary sends waits for the person's approval, and that Google asks itself before Infinitary reads or changes what others own or see, while labels, drafts and changes to the person's own events, docs and sheets go with no question unless they set that action to Asks you (INF-10361).
+It says agents can create folders,
+upload files (including local files up to 5 MB through Infinitary's file transfer router) and new file versions,
+copy,
+rename,
+move and update metadata on Drive files,
+move Drive files to reversible Trash,
+and create or edit Google Docs and Sheets,
+while no action shares files,
+edits permissions or download restrictions,
+permanently deletes files or empties Trash;
+it discloses per-account fail-closed Protected Drive folders,
+Drive's 30-day/100-revision auto-purge for unpinned binary revisions,
+Drive MCP server elicitation and consumer-account metadata limits,
+and the file transfer guard boundary (`~/.ssh` and `~/.gnupg` relying on OS permissions);
+and that removing Google deletes what the agents read and saved,
+not what they wrote.
+Its summary says each message Infinitary sends and each Drive file it moves to Trash waits for the person's approval on an Infinitary card (with no group Always allow or lasting Trash grant),
+and that Google asks itself before Infinitary reads or changes what others own or see,
+while labels,
+drafts and changes to the person's own events,
+Drive files,
+docs and sheets go with no question from Infinitary unless they set that action to Asks you (INF-10361).
 People already signed in are not shown the notice again: an action added later starts at its rule, so its first card, Infinitary's or Google's, is where they meet it.
 Only the person's agreement and settings with their provider decide whether that provider trains on what it receives, while Google does not allow its data to train AI models, so the notice says both and asks the person to check their provider before connecting.
 The core holds the accept as a fact of the sign-in: `IntegrationsService.signIn` refuses a kind with a notice unless the request carries `{ noticeAccepted: true }`, before any browser opens, before a waiting sign-in ends and before anything is asked of Google.

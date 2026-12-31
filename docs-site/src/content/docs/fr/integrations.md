@@ -123,16 +123,18 @@ Une fois Google connecté, votre second et votre équipage peuvent chercher dans
 À partir du 1er février 2027, Google ne laisse plus aucun agent d’IA récupérer un fichier joint à un message ; vous l’enregistrez alors vous-même depuis Gmail.
 Dans Agenda, ils peuvent lister vos agendas et vos événements, lire un événement, trouver des créneaux où tout le monde est libre, et créer ou mettre à jour un événement.
 Aucune action ne supprime un événement d’agenda.
-Dans Drive, ils peuvent chercher dans vos fichiers, lire un fichier sous forme de texte et enregistrer un fichier dans le dossier d’une tâche, un document, une feuille de calcul ou une présentation Google étant exporté en PDF ou en fichier Office.
+Dans Drive, ils peuvent chercher dans vos fichiers, lire un fichier sous forme de texte, enregistrer un fichier dans le dossier d’une tâche (les documents, feuilles de calcul et présentations Google étant exportés en PDF ou en fichiers Office), créer des dossiers, importer du texte ou des fichiers locaux jusqu’à 5 Mo et de nouvelles versions de fichiers, copier, renommer, déplacer et modifier les métadonnées de fichiers Drive, ainsi que placer un fichier ou un dossier Drive dans la corbeille réversible.
 Dans Docs, ils peuvent créer un document à partir d’un texte avec des titres, des listes, du gras et des liens, ajouter du texte à la fin d’un document et y remplacer des mots.
 Dans Sheets, ils peuvent lire les onglets ou les cellules d’une feuille de calcul, créer une feuille de calcul avec ses onglets et ses premières lignes, définir des cellules et ajouter des lignes après la dernière remplie.
-Aucune action ne supprime, ne déplace ni ne partage un fichier.
+Aucune action ne partage un fichier, ne modifie les autorisations de partage ou les restrictions de téléchargement, ne supprime définitivement un fichier ni ne vide la corbeille.
+Dans une ligne Google ouverte, **Dossiers Drive protégés** vous permet de lister les ID de dossiers Drive dans lesquels les agents ne peuvent rien créer, importer, modifier, copier, déplacer ni placer dans la corbeille ; si cette liste ne peut pas être lue, les modifications Drive sont mises en pause jusqu’à ce que vous l’enregistriez de nouveau.
+Google Drive supprime automatiquement les révisions binaires non épinglées après 30 jours ou 100 révisions.
 
 Google vous demande lui-même avant que votre second ou votre équipage ne lise ou ne modifie ce que d’autres possèdent ou voient, comme un courrier d’un expéditeur extérieur, un document partagé ou un événement avec des invités.
-Les lectures et les modifications de Google commencent donc sur **Google demande** : Infinitary ne demande pas, et la question de Google est la seule.
-Les libellés, les brouillons et les modifications de vos propres événements, documents et feuilles de calcul passent alors sans question.
-Envoyer un message commence toujours sur **Vous demande**, donc Infinitary demande avant chaque envoi.
-Mettez n’importe quelle action sur **Vous demande** pour qu’Infinitary demande aussi avant ; **Autoriser pour cette tâche** couvre alors un document ou une feuille de calcul.
+Les lectures et les modifications non destructrices de Google commencent donc sur **Google demande** : Infinitary ne demande pas, et la question de Google est la seule.
+Les libellés, les brouillons et les modifications de vos propres événements, fichiers Drive, documents et feuilles de calcul en dehors des dossiers protégés passent alors sans question d’Infinitary.
+Envoyer un message et placer un fichier Drive dans la corbeille commencent tous deux sur **Vous demande**, donc Infinitary demande avant chaque envoi ou mise à la corbeille ; placer dans la corbeille est marqué **Destructive**, conserve sa propre règle quand vous appuyez sur le groupe **Modifications** et n’offre aucune autorisation permanente.
+Mettez toute autre action sur **Vous demande** pour qu’Infinitary demande aussi avant ; **Autoriser pour cette tâche** couvre alors un fichier, un document ou une feuille de calcul, ou les nouveaux éléments d’un dossier.
 
 Quand Google demande, Infinitary affiche la question sur une carte qui nomme Gmail, Agenda, Drive, Docs ou Sheets comme demandeur, avec la raison donnée par votre second ou votre équipier, et chaque choix de Google sous forme de bouton, dans les mots de Google.
 Rien ne s’exécute tant que vous n’avez pas appuyé sur l’un d’eux, et votre choix ne répond qu’à cet appel-là.

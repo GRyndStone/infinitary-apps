@@ -123,16 +123,18 @@ Khi Google đã kết nối, thuyền phó và thủy thủ đoàn của bạn c
 Từ ngày 1 tháng 2 năm 2027, Google không cho tác nhân AI nào lấy tệp đính kèm trong thư, nên từ đó trở đi bạn tự lưu tệp đính kèm từ Gmail.
 Trong Lịch, họ có thể liệt kê các lịch và sự kiện của bạn, đọc một sự kiện, tìm thời gian mọi người đều rảnh, và tạo hoặc cập nhật một sự kiện.
 Không thao tác nào xóa sự kiện lịch.
-Trong Drive, họ có thể tìm kiếm tệp của bạn, đọc một tệp dưới dạng văn bản, và lưu một tệp vào thư mục của một tác vụ, kể cả một tài liệu, trang tính hoặc bản trình bày Google được xuất thành PDF hoặc tệp Office.
+Trong Drive, họ có thể tìm kiếm tệp của bạn, đọc một tệp dưới dạng văn bản, lưu một tệp vào thư mục của một tác vụ (với Tài liệu, Trang tính và Trang trình bày Google được xuất thành PDF hoặc tệp Office), tạo thư mục, tải lên văn bản hoặc tệp cục bộ tối đa 5 MB và phiên bản tệp mới, sao chép, đổi tên, di chuyển và cập nhật siêu dữ liệu cho tệp Drive, cũng như chuyển tệp hoặc thư mục Drive vào thùng rác có thể khôi phục.
 Trong Tài liệu, họ có thể tạo một tài liệu từ văn bản có tiêu đề, danh sách, chữ đậm và liên kết, thêm văn bản vào cuối tài liệu, và thay thế từ ngữ trong đó.
 Trong Trang tính, họ có thể đọc các thẻ mục hoặc ô của một trang tính, tạo một trang tính với các thẻ mục và các hàng đầu tiên, đặt giá trị ô, và thêm hàng sau hàng cuối cùng đã có dữ liệu.
-Không thao tác nào xóa, di chuyển hoặc chia sẻ tệp.
+Không thao tác nào chia sẻ tệp, sửa quyền chia sẻ hoặc giới hạn tải xuống, xóa vĩnh viễn tệp hay dọn sạch thùng rác.
+Trong hàng Google đang mở, mục **Thư mục Drive được bảo vệ** cho phép bạn liệt kê các ID thư mục Drive mà các tác nhân không thể tạo, tải lên, thay đổi, sao chép vào, di chuyển vào hoặc chuyển tệp vào thùng rác bên trong; nếu không thể đọc danh sách đó, các thay đổi trên Drive sẽ tạm dừng cho đến khi bạn lưu lại.
+Google Drive tự động dọn các bản sửa đổi tệp nhị phân không được ghim sau 30 ngày hoặc 100 bản sửa đổi.
 
 Google tự hỏi bạn trước khi thuyền phó hoặc thủy thủ đoàn của bạn đọc hoặc thay đổi những gì người khác sở hữu hoặc nhìn thấy, chẳng hạn thư từ người gửi bên ngoài, một tài liệu được chia sẻ, hoặc một sự kiện có khách mời.
-Vì vậy các thao tác đọc và thay đổi của Google bắt đầu ở **Google hỏi**: Infinitary không hỏi, và câu hỏi của Google là câu hỏi duy nhất.
-Khi đó, nhãn, thư nháp và thay đổi trên sự kiện, tài liệu và trang tính của riêng bạn được thực hiện mà không hỏi.
-Gửi thư vẫn bắt đầu ở **Hỏi bạn**, nên Infinitary hỏi trước mỗi lần gửi.
-Đặt bất kỳ thao tác nào về **Hỏi bạn** để Infinitary cũng hỏi trước; khi đó **Cho phép trong tác vụ này** áp dụng cho một tài liệu hoặc một trang tính.
+Vì vậy các thao tác đọc và thay đổi không phá hủy của Google bắt đầu ở **Google hỏi**: Infinitary không hỏi, và câu hỏi của Google là câu hỏi duy nhất.
+Khi đó, nhãn, thư nháp và thay đổi trên sự kiện, tệp Drive, tài liệu và trang tính của riêng bạn ngoài các thư mục được bảo vệ được thực hiện mà Infinitary không hỏi.
+Gửi thư và chuyển tệp Drive vào thùng rác đều bắt đầu ở **Hỏi bạn**, nên Infinitary hỏi trước mỗi lần gửi hoặc chuyển vào thùng rác; chuyển vào thùng rác có nhãn **Phá hủy**, giữ nguyên quy tắc riêng khi bạn nhấn nút nhóm **Thay đổi**, và không có quyền Luôn cho phép lâu dài.
+Đặt bất kỳ thao tác nào khác về **Hỏi bạn** để Infinitary cũng hỏi trước; khi đó **Cho phép trong tác vụ này** áp dụng cho một tệp, tài liệu hoặc trang tính, hoặc các mục mới trong một thư mục.
 
 Khi Google hỏi, Infinitary hiển thị câu hỏi trên một thẻ ghi Gmail, Lịch, Drive, Tài liệu hoặc Trang tính là bên đang hỏi, kèm lý do thuyền phó hoặc thủy thủ của bạn đưa ra, mỗi lựa chọn của Google là một nút riêng, bằng lời của Google.
 Không gì chạy cho đến khi bạn nhấn một nút, và lựa chọn của bạn chỉ trả lời cho lệnh gọi đó.
