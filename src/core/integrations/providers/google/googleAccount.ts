@@ -22,10 +22,7 @@ import type {
   IntegrationLook,
 } from "../../binding";
 import { serverBlockedWords, toolDeniedWords } from "../../heldWords";
-import {
-  checkProtectedDriveFolders,
-  type ProtectedDriveFoldersState,
-} from "../../protectedDriveFolders";
+import type { ProtectedDriveFoldersState } from "../../protectedDriveFolders";
 import { type HiddenEntryIdentityResult, type IntegrationKeys, REDACTED } from "../../secrets";
 import {
   CALENDAR_ACTIONS,
@@ -56,6 +53,7 @@ import {
   googleRun,
 } from "./mcp";
 import { MovedGoogleKeys } from "./movedKeys";
+import { checkProtectedDriveFolders } from "./protectedDriveGuard";
 import { runSheetsAction, SHEETS_ACTIONS } from "./sheets";
 import {
   GOOGLE_REQUEST_TIMEOUT_MS,
@@ -1457,21 +1455,13 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         if (SHEETS_ACTIONS.some((spec) => spec.name === action))
           return runSheetsAction(driveTools, sheets.tools(run, caller), action, input);
         if (DRIVE_ACTIONS.some((spec) => spec.name === action)) {
-          const readLocalFile: DriveLocalFileReader | undefined = options.files
-            ? async (readOptions) => {
-                const router = options.files?.();
-                if (!router)
-                  return {
-                    ok: false,
-                    refused: "refused",
-                    // i18n-exempt: served to the crew, which stays English
-                    text: `Not run: local file uploads are not available here for ${readOptions.action}.`,
-                  };
-                return router.readBoundedFile({
+          const router = options.files?.();
+          const readLocalFile: DriveLocalFileReader | undefined = router
+            ? (readOptions) =>
+                router.readBoundedFile({
                   ...readOptions,
                   ...(caller.kind === "task" ? { taskId: caller.taskId } : {}),
-                });
-              }
+                })
             : undefined;
           return runDriveAction(driveTools, action, input, readLocalFile);
         }

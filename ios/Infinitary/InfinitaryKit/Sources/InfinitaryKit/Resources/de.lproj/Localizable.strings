@@ -2978,6 +2978,8 @@
 "integrationsGoogleOtherAccountGone" = "Diese Anmeldung ist abgelaufen. Melde dich erneut an, um das Konto hinzuzufügen.";
 "integrationsGoogleOtherAccountLead" = "Du hast dich auf der Google-Seite als %1$@ angemeldet, daher bleibt %2$@ unverändert. %1$@ als weiteres Google-Konto hinzufügen?";
 "integrationsGoogleOtherAccountNotNow" = "Nicht jetzt";
+"integrationsGoogleProtectedDriveFolderInvalid" = "„%1$@“ ist keine gültige Google-Drive-Ordner-ID. Verwende nur Buchstaben, Ziffern, Bindestriche oder Unterstriche.";
+"integrationsGoogleProtectedDriveFoldersGoogleOnly" = "%1$@ ist keine Google-Verbindung und hat keine geschützten Drive-Ordner.";
 "integrationsGoogleRemoveCancel" = "Abbrechen";
 "integrationsGoogleRemoveOthers" = "Wenn du %1$@ entfernst, werden auch die Google-Inhalte gelöscht, die dein erster Offizier und deine Crew über deine anderen Google-Konten gelesen haben.";
 "integrationsGoogleServiceCalendar" = "Kalender";

@@ -516,7 +516,6 @@ describe("the files command at the home", () => {
     const fromHome = await router.readBoundedFile({
       target: "home:~/Documents/logo.png",
       maxBytes: 1024,
-      action: "upload_file",
       taskId: "task-home",
     });
     expect(fromHome).toMatchObject({
@@ -534,7 +533,6 @@ describe("the files command at the home", () => {
     const fromMini = await router.readBoundedFile({
       target: "Kun's Mac mini:~/Documents/brief.pdf",
       maxBytes: 1024,
-      action: "upload_file",
       taskId: "task-mini",
     });
     expect(fromMini).toMatchObject({
@@ -564,39 +562,48 @@ describe("the files command at the home", () => {
     const emptyHome = await router.readBoundedFile({
       target: "home:~/Documents/empty.bin",
       maxBytes: 128,
-      action: "upload_file",
     });
-    expect(emptyHome).toMatchObject({ ok: false, refused: "invalid" });
-    if (!emptyHome.ok) expect(emptyHome.text).toContain("0 bytes");
+    expect(emptyHome).toMatchObject({
+      ok: false,
+      kind: "empty",
+      computer: "Kun's MacBook Pro",
+      path: join(home.home, "Documents", "empty.bin"),
+    });
 
     const bigHome = await router.readBoundedFile({
       target: "home:~/Documents/too-big.bin",
       maxBytes: 128,
-      action: "upload_file",
     });
-    expect(bigHome).toMatchObject({ ok: false, refused: "refused" });
-    if (!bigHome.ok) {
-      expect(bigHome.text).toContain("200 bytes");
-      expect(bigHome.text).toContain("128-byte");
-    }
+    expect(bigHome).toMatchObject({
+      ok: false,
+      kind: "too-large",
+      computer: "Kun's MacBook Pro",
+      path: join(home.home, "Documents", "too-big.bin"),
+      size: 200,
+      maxBytes: 128,
+    });
 
     const emptyMini = await router.readBoundedFile({
       target: "Kun's Mac mini:~/Documents/empty-mini.bin",
       maxBytes: 128,
-      action: "upload_file",
     });
-    expect(emptyMini).toMatchObject({ ok: false, refused: "invalid" });
+    expect(emptyMini).toMatchObject({
+      ok: false,
+      kind: "empty",
+      computer: "Kun's Mac mini",
+    });
 
     const bigMini = await router.readBoundedFile({
       target: "Kun's Mac mini:~/Documents/too-big-mini.bin",
       maxBytes: 128,
-      action: "upload_file_revision",
     });
-    expect(bigMini).toMatchObject({ ok: false, refused: "refused" });
-    if (!bigMini.ok) {
-      expect(bigMini.text).toContain("250 bytes");
-      expect(bigMini.text).toContain("128-byte");
-    }
+    expect(bigMini).toMatchObject({
+      ok: false,
+      kind: "too-large",
+      computer: "Kun's Mac mini",
+      size: 250,
+      maxBytes: 128,
+    });
 
     // Size checks happened immediately after snapshot(), so zero byte chunks crossed the wire.
     // empty-mini.bin was refused inside remote snapshot() (nothing staged), and too-big-mini.bin was released.
@@ -605,6 +612,39 @@ describe("the files command at the home", () => {
     expect(leftIn(home.stagingDir)).toEqual([]);
     expect(leftIn(mini.stagingDir)).toEqual([]);
     expect(leftIn(fetchedDir)).toEqual([]);
+
+    // A paired computer rejecting a >1 GB file during snapshot translates to typed `too-large` without reading bytes.
+    const hugeRemote = new FileRouter({
+      here: home.reach,
+      homeName: () => "Home",
+      computers: () => [
+        { id: MINI, name: "Kun's Mac mini", inReach: true, answers: true, onThisMac: false },
+      ],
+      ask: async () => {
+        throw new Error(
+          "~/Documents/giant.iso is larger than 1 GB, the most a hand-over folder takes.",
+        );
+      },
+      machineOf: () => LOCAL_MACHINE_ID,
+      refusal: () => undefined,
+      deliver: async () => {
+        throw new Error("unused");
+      },
+      note: () => undefined,
+      stagingDir: fetchedDir,
+    });
+    expect(
+      await hugeRemote.readBoundedFile({
+        target: "Kun's Mac mini:~/Documents/giant.iso",
+        maxBytes: 128,
+      }),
+    ).toMatchObject({
+      ok: false,
+      kind: "too-large",
+      computer: "Kun's Mac mini",
+      path: "~/Documents/giant.iso",
+      maxBytes: 128,
+    });
   });
 
   it("enforces FileReach protections, closedToAnotherUser, permissions, and sha256 on bounded reads", async () => {
@@ -622,9 +662,16 @@ describe("the files command at the home", () => {
     linkSync(join(home.userData, "grant.key"), join(home.home, "Documents", "hardlink-escape.key"));
     writeFileSync(join(home.home, "Documents", "private.txt"), "captain private");
     writeFileSync(join(mini.home, "Documents", ".credentials.json"), '{"token":"mini-secret"}');
+    // Unreadable files (including 0-byte and oversized) must fail on OS permissions BEFORE leaking size/emptiness.
     const unreadable = join(home.home, "Documents", "locked.txt");
+    const unreadableEmpty = join(home.home, "Documents", "locked-empty.txt");
+    const unreadableHuge = join(home.home, "Documents", "locked-huge.txt");
     writeFileSync(unreadable, "locked");
+    writeFileSync(unreadableEmpty, Buffer.alloc(0));
+    writeFileSync(unreadableHuge, Buffer.alloc(2048, 0x41));
     chmodSync(unreadable, 0o000);
+    chmodSync(unreadableEmpty, 0o000);
+    chmodSync(unreadableHuge, 0o000);
     closedToBuilder.push(join(home.home, "Documents"));
 
     try {
@@ -635,32 +682,34 @@ describe("the files command at the home", () => {
         "home:~/Documents/escape.json",
         "home:~/Documents/hardlink-escape.key",
         "home:~/Documents/locked.txt",
+        "home:~/Documents/locked-empty.txt",
+        "home:~/Documents/locked-huge.txt",
         "Kun's Mac mini:~/Documents/.credentials.json",
         "Studio:~/Documents/note.txt",
       ]) {
-        const res = await router.readBoundedFile({ target, maxBytes: 1024, action: "upload_file" });
+        const res = await router.readBoundedFile({ target, maxBytes: 1024 });
         expect(res.ok, target).toBe(false);
-        if (!res.ok) expect(res.refused, target).toBe("refused");
+        if (!res.ok) expect(res.kind, target).toBe("refused");
       }
 
-      // Another macOS user on this Mac cannot read the primary user's Documents via Drive upload.
+      // Another macOS user on this Mac cannot read the primary user's Documents via bounded read.
       const asBuilder = await router.readBoundedFile({
         target: "home:~/Documents/private.txt",
         maxBytes: 1024,
-        action: "upload_file",
         taskId: "task-builder",
       });
-      expect(asBuilder).toMatchObject({ ok: false, refused: "refused" });
+      expect(asBuilder).toMatchObject({ ok: false, kind: "refused" });
 
       // Malformed target is refused as invalid.
       const malformed = await router.readBoundedFile({
         target: "~/Documents/private.txt",
         maxBytes: 1024,
-        action: "upload_file",
       });
-      expect(malformed).toMatchObject({ ok: false, refused: "invalid" });
+      expect(malformed).toMatchObject({ ok: false, kind: "invalid" });
     } finally {
       chmodSync(unreadable, 0o600);
+      chmodSync(unreadableEmpty, 0o600);
+      chmodSync(unreadableHuge, 0o600);
     }
 
     // Tampered sha256 on paired computer transfer is refused and staging is removed.
@@ -669,9 +718,8 @@ describe("the files command at the home", () => {
     const badHash = await tampered.router.readBoundedFile({
       target: "Kun's Mac mini:~/Documents/good.bin",
       maxBytes: 1024,
-      action: "upload_file",
     });
-    expect(badHash).toMatchObject({ ok: false, refused: "refused" });
+    expect(badHash).toMatchObject({ ok: false, kind: "refused" });
     expect(leftIn(tampered.fetchedDir)).toEqual([]);
     expect(leftIn(fetchedDir)).toEqual([]);
   });

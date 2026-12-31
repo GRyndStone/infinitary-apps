@@ -2978,6 +2978,8 @@
 "integrationsGoogleOtherAccountGone" = "Esse login expirou. Entre novamente para adicionar a conta.";
 "integrationsGoogleOtherAccountLead" = "Você entrou como %1$@ na página do Google, então %2$@ continua como estava. Adicionar %1$@ como outra conta do Google?";
 "integrationsGoogleOtherAccountNotNow" = "Agora não";
+"integrationsGoogleProtectedDriveFolderInvalid" = "\"%1$@\" não é um ID de pasta do Google Drive válido. Use apenas letras, dígitos, hifens ou sublinhados.";
+"integrationsGoogleProtectedDriveFoldersGoogleOnly" = "%1$@ não é uma conexão Google e não tem pastas protegidas do Drive.";
 "integrationsGoogleRemoveCancel" = "Cancelar";
 "integrationsGoogleRemoveOthers" = "Remover %1$@ também exclui o conteúdo do Google que seu imediato e sua tripulação leram pelas suas outras contas do Google.";
 "integrationsGoogleServiceCalendar" = "Agenda";

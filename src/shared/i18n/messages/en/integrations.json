@@ -149,6 +149,8 @@
   "integrationsGoogleOtherAccountGone": "That sign-in has ended. Sign in again to add the account.",
   "integrationsGoogleOtherAccountLead": "You signed in as {account} on Google's page, so {row} stays as it was. Add {account} as another Google account?",
   "integrationsGoogleOtherAccountNotNow": "Not now",
+  "integrationsGoogleProtectedDriveFolderInvalid": "\"{id}\" is not a valid Google Drive folder ID. Use letters, digits, hyphens or underscores only.",
+  "integrationsGoogleProtectedDriveFoldersGoogleOnly": "{name} is not a Google connection and has no protected Drive folders.",
   "integrationsGoogleRemoveCancel": "Cancel",
   "integrationsGoogleRemoveOthers": "Removing {account} also deletes the Google content your first mate and crew read through your other Google accounts.",
   "integrationsGoogleServiceCalendar": "Calendar",

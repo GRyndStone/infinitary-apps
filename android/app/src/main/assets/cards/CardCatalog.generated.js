@@ -110765,7 +110765,7 @@ var PhoneCardCatalog = (function(exports) {
   function integrationsGoogleDriveActionUploadFileRevision() {
     switch (currentLanguage()) {
       case "ar":
-        return `رفع إصدار جديد من ملف على Drive`;
+        return `رفع نسخة جديدة من ملف على Drive`;
       case "cs":
         return `Nahrát novou verzi souboru na Disku`;
       case "de":
@@ -110785,7 +110785,7 @@ var PhoneCardCatalog = (function(exports) {
       case "ru":
         return `Загрузить новую версию файла на Диске`;
       case "vi":
-        return `Tải phiên bản mới của tệp Drive`;
+        return `Tải lên phiên bản mới của tệp Drive`;
       case "zh-Hans":
         return `上传云端硬盘文件的新版本`;
       case "zh-Hant":
@@ -111211,6 +111211,78 @@ var PhoneCardCatalog = (function(exports) {
         return `‮Not now‬`;
     }
     return `Not now`;
+  }
+  function integrationsGoogleProtectedDriveFolderInvalid(input) {
+    const id = input.id;
+    switch (currentLanguage()) {
+      case "ar":
+        return `«${id}» ليس معرّف مجلد Google Drive صالحًا. استخدم الأحرف والأرقام والشرطات والشرطات السفلية فقط.`;
+      case "cs":
+        return `„${id}“ není platné ID složky na Disku Google. Použijte pouze písmena, číslice, pomlčky nebo podtržítka.`;
+      case "de":
+        return `„${id}“ ist keine gültige Google-Drive-Ordner-ID. Verwende nur Buchstaben, Ziffern, Bindestriche oder Unterstriche.`;
+      case "es":
+        return `«${id}» no es un ID de carpeta de Google Drive válido. Usa solo letras, dígitos, guiones o guiones bajos.`;
+      case "fr":
+        return `« ${id} » n’est pas un identifiant de dossier Google Drive valide. Utilisez uniquement des lettres, chiffres, tirets ou traits de soulignement.`;
+      case "ja":
+        return `「${id}」は有効な Google ドライブのフォルダ ID ではありません。英数字、ハイフン、アンダースコアのみ使用してください。`;
+      case "ko":
+        return `"${id}"은(는) 올바른 Google 드라이브 폴더 ID가 아니에요. 영문자, 숫자, 하이픈, 밑줄만 사용하세요.`;
+      case "pl":
+        return `„${id}” nie jest prawidłowym identyfikatorem folderu Dysku Google. Użyj wyłącznie liter, cyfr, myślników lub podkreśleń.`;
+      case "pt-BR":
+        return `"${id}" não é um ID de pasta do Google Drive válido. Use apenas letras, dígitos, hifens ou sublinhados.`;
+      case "ru":
+        return `«${id}» не является допустимым идентификатором папки Google Диска. Используйте только буквы, цифры, дефисы и подчёркивания.`;
+      case "vi":
+        return `"${id}" không phải là ID thư mục Google Drive hợp lệ. Chỉ dùng chữ cái, chữ số, dấu gạch nối hoặc dấu gạch dưới.`;
+      case "zh-Hans":
+        return `“${id}”不是有效的 Google 云端硬盘文件夹 ID。请仅使用字母、数字、连字符或下划线。`;
+      case "zh-Hant":
+        return `「${id}」不是有效的 Google 雲端硬碟資料夾 ID。請僅使用字母、數字、連字號或底線。`;
+      case "en-XA":
+        return `["${id}" îš ñöţ á ṽáļîð Ĝööĝļé Ðŕîṽé ƒöļðéŕ ÎÐ. Ûšé ļéţţéŕš, ðîĝîţš, ĥýþĥéñš öŕ ûñðéŕšçöŕéš öñļý. ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮"‬${id}‮" is not a valid Google Drive folder ID. Use letters, digits, hyphens or underscores only.‬`;
+    }
+    return `"${id}" is not a valid Google Drive folder ID. Use letters, digits, hyphens or underscores only.`;
+  }
+  function integrationsGoogleProtectedDriveFoldersGoogleOnly(input) {
+    const name = input.name;
+    switch (currentLanguage()) {
+      case "ar":
+        return `${name} ليس اتصال Google ولا يحتوي على مجلدات Drive محمية.`;
+      case "cs":
+        return `${name} není připojení Google a nemá žádné chráněné složky na Disku.`;
+      case "de":
+        return `${name} ist keine Google-Verbindung und hat keine geschützten Drive-Ordner.`;
+      case "es":
+        return `${name} no es una conexión de Google y no tiene carpetas de Drive protegidas.`;
+      case "fr":
+        return `${name} n’est pas une connexion Google et n’a aucun dossier Drive protégé.`;
+      case "ja":
+        return `${name} は Google 接続ではないため、保護されたドライブフォルダはありません。`;
+      case "ko":
+        return `${name}은(는) Google 연결이 아니므로 보호된 드라이브 폴더가 없어요.`;
+      case "pl":
+        return `${name} nie jest połączeniem Google i nie ma chronionych folderów na Dysku.`;
+      case "pt-BR":
+        return `${name} não é uma conexão Google e não tem pastas protegidas do Drive.`;
+      case "ru":
+        return `${name} не является подключением Google и не имеет защищённых папок на Диске.`;
+      case "vi":
+        return `${name} không phải là kết nối Google và không có thư mục Drive được bảo vệ.`;
+      case "zh-Hans":
+        return `${name} 不是 Google 连接，没有受保护的云端硬盘文件夹。`;
+      case "zh-Hant":
+        return `${name} 不是 Google 連線，沒有受保護的雲端硬碟資料夾。`;
+      case "en-XA":
+        return `[${name} îš ñöţ á Ĝööĝļé çöññéçţîöñ áñð ĥáš ñö þŕöţéçţéð Ðŕîṽé ƒöļðéŕš. ~~~~~~~~~~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `${name}‮ is not a Google connection and has no protected Drive folders.‬`;
+    }
+    return `${name} is not a Google connection and has no protected Drive folders.`;
   }
   function integrationsGoogleRemoveCancel() {
     switch (currentLanguage()) {
@@ -365801,6 +365873,8 @@ var PhoneCardCatalog = (function(exports) {
     integrationsGoogleOtherAccountGone,
     integrationsGoogleOtherAccountLead,
     integrationsGoogleOtherAccountNotNow,
+    integrationsGoogleProtectedDriveFolderInvalid,
+    integrationsGoogleProtectedDriveFoldersGoogleOnly,
     integrationsGoogleRemoveCancel,
     integrationsGoogleRemoveOthers,
     integrationsGoogleServiceCalendar,
@@ -375257,6 +375331,8 @@ var PhoneCardCatalog = (function(exports) {
     "integrationsGoogleOtherAccountGone": [],
     "integrationsGoogleOtherAccountLead": ["account", "row"],
     "integrationsGoogleOtherAccountNotNow": [],
+    "integrationsGoogleProtectedDriveFolderInvalid": ["id"],
+    "integrationsGoogleProtectedDriveFoldersGoogleOnly": ["name"],
     "integrationsGoogleRemoveCancel": [],
     "integrationsGoogleRemoveOthers": ["account"],
     "integrationsGoogleServiceCalendar": [],
@@ -384718,6 +384794,8 @@ var PhoneCardCatalog = (function(exports) {
     integrationsGoogleOtherAccountGone,
     integrationsGoogleOtherAccountLead,
     integrationsGoogleOtherAccountNotNow,
+    integrationsGoogleProtectedDriveFolderInvalid,
+    integrationsGoogleProtectedDriveFoldersGoogleOnly,
     integrationsGoogleRemoveCancel,
     integrationsGoogleRemoveOthers,
     integrationsGoogleServiceCalendar,

@@ -3629,6 +3629,8 @@
     <string name="integrationsGoogleOtherAccountGone">Этот вход истёк. Войдите снова, чтобы добавить аккаунт.</string>
     <string name="integrationsGoogleOtherAccountLead">Вы вошли на странице Google как %1$s, поэтому %2$s остаётся без изменений. Добавить %1$s как ещё один аккаунт Google?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Не сейчас</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">«%1$s» не является допустимым идентификатором папки Google Диска. Используйте только буквы, цифры, дефисы и подчёркивания.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s не является подключением Google и не имеет защищённых папок на Диске.</string>
     <string name="integrationsGoogleRemoveCancel">Отмена</string>
     <string name="integrationsGoogleRemoveOthers">При удалении %1$s также удаляется содержимое Google, которое ваш старпом и команда прочитали через другие ваши аккаунты Google.</string>
     <string name="integrationsGoogleServiceCalendar">Календарь</string>

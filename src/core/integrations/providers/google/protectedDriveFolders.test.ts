@@ -2,13 +2,11 @@ import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { googleWorld, probeArrived } from "../../../../../tests/helpers/googleWorld";
-import {
-  checkProtectedDriveFolders,
-  PROTECTED_DRIVE_WRITE_ACTIONS,
-  ProtectedDriveFoldersGate,
-} from "../../protectedDriveFolders";
+import { ProtectedDriveFoldersGate } from "../../protectedDriveFolders";
 import { IntegrationSettingsStore } from "../../store";
+import { DRIVE_WIDE_ACTIONS } from "./googleAccount";
 import { GoogleAsksToConfirm, type GoogleTool, GoogleToolRefused } from "./mcp";
+import { checkProtectedDriveFolders, PROTECTED_DRIVE_WRITE_ACTIONS } from "./protectedDriveGuard";
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -43,7 +41,9 @@ function seedTree(world: Awaited<ReturnType<typeof signedInWorld>>) {
   const DOC = "application/vnd.google-apps.document";
   const SHEET = "application/vnd.google-apps.spreadsheet";
 
-  add("protRootA", "Protected Root A", FOLDER);
+  add("outerParent", "Outer Parent", FOLDER);
+  add("protRootA", "Protected Root A", FOLDER, { parentId: "outerParent" });
+  add("siblingOutside", "Sibling Outside", FOLDER, { parentId: "outerParent" });
   add("protSubA", "Nested Subfolder", FOLDER, { parentId: "protRootA" });
   add("protLeafA", "Deep Folder", FOLDER, { parentId: "protSubA" });
   add("protBlobA", "archive.bin", "application/octet-stream", {
@@ -215,7 +215,10 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       ["append_rows", { id: "protSheetA", tab: "Sheet1", rows: [["3", "4"]] }],
     ];
 
-    // Confirm all 12 write actions are covered.
+    // Confirm all 12 Drive/Docs/Sheets write actions are covered and match DRIVE_WIDE_ACTIONS.
+    expect(new Set(PROTECTED_DRIVE_WRITE_ACTIONS)).toEqual(
+      new Set(DRIVE_WIDE_ACTIONS.filter((a) => a.effect !== "reads").map((a) => a.name)),
+    );
     expect(new Set(blockedCalls.map(([action]) => action))).toEqual(
       new Set(PROTECTED_DRIVE_WRITE_ACTIONS),
     );
@@ -276,7 +279,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     );
     expect(copyOut.refused).toBeUndefined();
 
-    // Writes outside protected folders succeed.
+    // Writes outside protected folders succeed, including siblings under outerParent.
     const openUpload = await task.call(
       "Google",
       "upload_file",
@@ -285,6 +288,47 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       "Write into open folder",
     );
     expect(openUpload.refused).toBeUndefined();
+
+    const siblingUpload = await task.call(
+      "Google",
+      "upload_file",
+      { title: "sib.txt", text: "sibling ok", folder: "siblingOutside" },
+      undefined,
+      "Write into sibling folder beside protected folder",
+    );
+    expect(siblingUpload.refused).toBeUndefined();
+
+    // Trashing or moving an ancestor folder ABOVE a protected folder is refused fail-closed,
+    // while trashing an unrelated sibling folder succeeds.
+    world.integrations.setProtectedDriveFolders("google", ["protRootA", "protRootB"]);
+    const trashParent = await task.call(
+      "Google",
+      "trash_file",
+      { id: "outerParent" },
+      undefined,
+      "Attempt trashing ancestor above protected folder",
+    );
+    expect(trashParent.refused).toBe("refused");
+    expect(trashParent.text).toMatch(/contains protected Drive folder protRootA/i);
+
+    const moveParent = await task.call(
+      "Google",
+      "update_file",
+      { id: "outerParent", folder: "openRoot" },
+      undefined,
+      "Attempt moving ancestor above protected folder",
+    );
+    expect(moveParent.refused).toBe("refused");
+    expect(moveParent.text).toMatch(/contains protected Drive folder protRootA/i);
+
+    const trashSibling = await task.call(
+      "Google",
+      "trash_file",
+      { id: "siblingOutside" },
+      undefined,
+      "Trash unrelated sibling folder",
+    );
+    expect(trashSibling.refused).toBeUndefined();
   });
 
   it("fails closed on cycles, depth > 64, metadata errors, and corrupt/unreadable protected-drive-folders.json", async () => {
@@ -474,6 +518,29 @@ describe("per-account fail-closed protected Drive folders guard", () => {
       title: "X",
     });
     expect(refused?.refused).toBe("refused");
+
+    // Empty `{}` or mismatched-id metadata response fails closed instead of terminating as root.
+    const emptyMetaDrive = stubDrive(async () => ({}));
+    const emptyRefused = await checkProtectedDriveFolders(
+      emptyMetaDrive,
+      ["prot1"],
+      "update_file",
+      {
+        id: "f1",
+        title: "X",
+      },
+    );
+    expect(emptyRefused?.refused).toBe("refused");
+    expect(emptyRefused?.text).toMatch(/unexpected metadata response/i);
+
+    const mismatchedIdDrive = stubDrive(async () => ({ id: "other-id" }));
+    const mismatchRefused = await checkProtectedDriveFolders(
+      mismatchedIdDrive,
+      ["prot1"],
+      "update_file",
+      { id: "f1", title: "X" },
+    );
+    expect(mismatchRefused?.refused).toBe("refused");
   });
 
   // Formal verification property test: 250 deterministic generated Drive folder graphs.
@@ -545,6 +612,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
         if (!node || node.fail) throw new GoogleToolRefused(`cannot read ${fid}`);
         return {
           id: fid,
+          mimeType: "text/plain",
           ...(node.parentId ? { parentId: node.parentId } : {}),
           ...(node.sharedDriveId ? { sharedDriveId: node.sharedDriveId } : {}),
         };

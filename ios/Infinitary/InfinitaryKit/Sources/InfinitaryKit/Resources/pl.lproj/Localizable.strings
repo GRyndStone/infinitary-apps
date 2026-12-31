@@ -2978,6 +2978,8 @@
 "integrationsGoogleOtherAccountGone" = "To logowanie wygasło. Zaloguj się ponownie, aby dodać konto.";
 "integrationsGoogleOtherAccountLead" = "Zalogowano się na stronie Google jako %1$@, więc %2$@ pozostaje bez zmian. Dodać %1$@ jako kolejne konto Google?";
 "integrationsGoogleOtherAccountNotNow" = "Nie teraz";
+"integrationsGoogleProtectedDriveFolderInvalid" = "„%1$@” nie jest prawidłowym identyfikatorem folderu Dysku Google. Użyj wyłącznie liter, cyfr, myślników lub podkreśleń.";
+"integrationsGoogleProtectedDriveFoldersGoogleOnly" = "%1$@ nie jest połączeniem Google i nie ma chronionych folderów na Dysku.";
 "integrationsGoogleRemoveCancel" = "Anuluj";
 "integrationsGoogleRemoveOthers" = "Usunięcie %1$@ usuwa też treści Google, które Twój pierwszy oficer i załoga przeczytali przez Twoje inne konta Google.";
 "integrationsGoogleServiceCalendar" = "Kalendarz";

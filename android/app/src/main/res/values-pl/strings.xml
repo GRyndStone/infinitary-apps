@@ -3629,6 +3629,8 @@
     <string name="integrationsGoogleOtherAccountGone">To logowanie wygasło. Zaloguj się ponownie, aby dodać konto.</string>
     <string name="integrationsGoogleOtherAccountLead">Zalogowano się na stronie Google jako %1$s, więc %2$s pozostaje bez zmian. Dodać %1$s jako kolejne konto Google?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Nie teraz</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">„%1$s” nie jest prawidłowym identyfikatorem folderu Dysku Google. Użyj wyłącznie liter, cyfr, myślników lub podkreśleń.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s nie jest połączeniem Google i nie ma chronionych folderów na Dysku.</string>
     <string name="integrationsGoogleRemoveCancel">Anuluj</string>
     <string name="integrationsGoogleRemoveOthers">Usunięcie %1$s usuwa też treści Google, które Twój pierwszy oficer i załoga przeczytali przez Twoje inne konta Google.</string>
     <string name="integrationsGoogleServiceCalendar">Kalendarz</string>

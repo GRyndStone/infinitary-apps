@@ -11,6 +11,7 @@ import {
 } from "@shared/integrations";
 import type { IntegrationPlaceGrant } from "@shared/writeAsk";
 import { z } from "zod";
+import { googleDriveIdSchema } from "./protectedDriveFolders";
 import { RuleReads } from "./ruleReads";
 
 /**
@@ -52,8 +53,6 @@ const PROTECTED_DRIVE_FOLDERS_FILE = "protected-drive-folders.json";
 
 /** A connection's saved Use on: its projects, or `unread` (`useOn`). */
 export type SavedUseOn = UseOn | "unread";
-
-const protectedDriveFolderIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
 
 /** A Google connection's saved protected Drive folder IDs, or `unread` after recovery from corruption. */
 export type SavedProtectedDriveFolders = string[] | "unread";
@@ -470,7 +469,7 @@ export class IntegrationSettingsStore {
       return z
         .record(
           z.string().min(1).max(64),
-          z.union([z.array(protectedDriveFolderIdSchema), z.literal("unread")]),
+          z.union([z.array(googleDriveIdSchema), z.literal("unread")]),
         )
         .parse(JSON.parse(file.text));
     } catch {

@@ -3085,6 +3085,8 @@ integrationsGoogleOtherAccountAdd	account
 integrationsGoogleOtherAccountGone		
 integrationsGoogleOtherAccountLead	account,row	
 integrationsGoogleOtherAccountNotNow		
+integrationsGoogleProtectedDriveFolderInvalid	id	
+integrationsGoogleProtectedDriveFoldersGoogleOnly	name	
 integrationsGoogleRemoveCancel		
 integrationsGoogleRemoveOthers	account	
 integrationsGoogleServiceCalendar		

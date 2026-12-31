@@ -17,6 +17,7 @@ import { pathRulesOf } from "../folderMove/pathRules";
 import { LOCAL_MACHINE_ID } from "../session/session";
 import { FileEmptyError, type FileReach, FileTooLargeError } from "./fileReach";
 import type { FilePiece } from "./pieces";
+import { EMPTY_FILE_SUFFIX, HANDOVER_OVERSIZE_SUFFIX } from "./setAside";
 import type { TaskFiles } from "./taskFiles";
 
 /**
@@ -83,7 +84,11 @@ type Reader = { machine: string; path: string; asAnotherUser: boolean };
 /** Words a crewmate reads as the command's refusal. */
 class Refused extends Error {}
 
-/** Result of a bounded inbound file read from home or an in-reach paired computer. */
+/**
+ * Result of a bounded inbound file read from home or an in-reach paired computer.
+ * Generic across callers: size/emptiness refusals return typed facts so each caller
+ * formats its own surface wording without coupling `FileRouter` to any integration.
+ */
 export type BoundedFileRead =
   | {
       ok: true;
@@ -95,7 +100,16 @@ export type BoundedFileRead =
         bytes: Buffer;
       };
     }
-  | { ok: false; refused: "invalid" | "refused"; text: string };
+  | { ok: false; kind: "empty"; computer: string; path: string }
+  | {
+      ok: false;
+      kind: "too-large";
+      computer: string;
+      path: string;
+      size?: number;
+      maxBytes: number;
+    }
+  | { ok: false; kind: "invalid" | "refused"; text: string };
 
 /** A copy set aside on another computer: its size and sha256. */
 export type CopyToRead = { size: number; sha256: string };
@@ -243,14 +257,13 @@ export class FileRouter {
   async readBoundedFile(options: {
     target: string;
     maxBytes: number;
-    action: string;
     taskId?: string;
   }): Promise<BoundedFileRead> {
     const split = splitTarget(options.target);
     if (!split)
       return {
         ok: false,
-        refused: "invalid",
+        kind: "invalid",
         // i18n-exempt: served to the crew, which stays English
         text: `Name a computer and a path, such as ${HOME_ALIAS}:~/Documents/file.pdf; run ${FILES_COMMAND} for the computers' names.`,
       };
@@ -262,21 +275,23 @@ export class FileRouter {
     } catch (error) {
       return {
         ok: false,
-        refused: "refused",
+        kind: "refused",
         text: error instanceof Error ? error.message : String(error),
       };
     }
-    const oversize = (path: string, size: number): BoundedFileRead => ({
+    const oversize = (path: string, size?: number): BoundedFileRead => ({
       ok: false,
-      refused: "refused",
-      // i18n-exempt: served to the crew, which stays English
-      text: `File ${source.name}:${path} is ${size} bytes, past the ${options.maxBytes}-byte limit ${options.action} accepts over Drive MCP, so nothing was read or uploaded. Upload larger files directly in Google Drive on the web or through a non-MCP transfer path.`,
+      kind: "too-large",
+      computer: source.name,
+      path,
+      ...(size !== undefined ? { size } : {}),
+      maxBytes: options.maxBytes,
     });
     const empty = (path: string): BoundedFileRead => ({
       ok: false,
-      refused: "invalid",
-      // i18n-exempt: served to the crew, which stays English
-      text: `File ${source.name}:${path} is empty (0 bytes), so ${options.action} did not upload it. Provide a non-empty file.`,
+      kind: "empty",
+      computer: source.name,
+      path,
     });
     try {
       return await this.withSnapshot(
@@ -306,14 +321,14 @@ export class FileRouter {
         { maxBytes: options.maxBytes },
       );
     } catch (error) {
-      if (error instanceof FileEmptyError) return empty(error.path);
-      if (error instanceof FileTooLargeError) return oversize(error.path, error.size);
+      if (error instanceof FileEmptyError) return empty(error.file);
+      if (error instanceof FileTooLargeError) return oversize(error.file, error.size);
       const message = error instanceof Error ? error.message : String(error);
-      // i18n-exempt: matching setAsideFile's own English empty-file refusal
-      if (message.includes("is empty, so there is nothing to copy.")) return empty(split.path);
+      if (message.includes(EMPTY_FILE_SUFFIX)) return empty(split.path);
+      if (message.includes(HANDOVER_OVERSIZE_SUFFIX)) return oversize(split.path);
       return {
         ok: false,
-        refused: "refused",
+        kind: "refused",
         text: message,
       };
     }

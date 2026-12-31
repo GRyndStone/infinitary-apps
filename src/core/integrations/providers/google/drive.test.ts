@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { servedNumber } from "@shared/i18n/format";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
 import { fencedSpans } from "@shared/outsideData";
 import { afterEach, describe, expect, it } from "vitest";
@@ -15,12 +16,12 @@ import { GOOGLE_SCOPES } from "./client";
 import { DRIVE_UPLOAD_BYTES } from "./drive";
 
 /**
- * INF-7012's approved plan, piece 2: Drive joins the Google row through
- * Google's Drive MCP server, with the captain's answers on INF-6447 - "All
- * of Drive, including folders", and "Keep Gmail and Calendar; Drive waits
- * for a new sign-in" for a sign-in that leaves Drive out. Its three actions
- * only read: search, read a file's text, and save one file into the task's
- * hand-over folder; none deletes, moves or shares.
+ * Drive on the Google row through Google's Drive MCP server: read actions
+ * (`search_files`, `read_file`, `save_file`) and file-management plus
+ * reversible Trash actions (`create_folder`, `upload_file`,
+ * `upload_file_revision`, `copy_file`, `update_file`, `trash_file`), never
+ * exposing sharing, permissions, download restrictions, permanent deletion,
+ * or emptying Trash.
  *
  * Google is the stand-in (`tests/helpers/googleStandIn.ts`, its Drive
  * server in `tests/helpers/driveMcpStandIn.ts`), answering in the shapes
@@ -610,8 +611,8 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
     ] as const) {
       const res = await call(world, action, input);
       expect(res.refused, action).toBe("refused");
-      expect(res.text).toContain(String(overBytes));
-      expect(res.text).toContain(String(DRIVE_UPLOAD_BYTES));
+      expect(res.text).toContain(servedNumber(overBytes));
+      expect(res.text).toContain(servedNumber(DRIVE_UPLOAD_BYTES));
       expect(res.text.toLowerCase()).toContain("google drive");
     }
 

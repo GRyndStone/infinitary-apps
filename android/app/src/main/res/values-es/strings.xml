@@ -3521,6 +3521,8 @@
     <string name="integrationsGoogleOtherAccountGone">Ese inicio de sesión ha terminado. Vuelve a iniciar sesión para añadir la cuenta.</string>
     <string name="integrationsGoogleOtherAccountLead">Iniciaste sesión como %1$s en la página de Google, así que %2$s sigue igual. ¿Añadir %1$s como otra cuenta de Google?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Ahora no</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">«%1$s» no es un ID de carpeta de Google Drive válido. Usa solo letras, dígitos, guiones o guiones bajos.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s no es una conexión de Google y no tiene carpetas de Drive protegidas.</string>
     <string name="integrationsGoogleRemoveCancel">Cancelar</string>
     <string name="integrationsGoogleRemoveOthers">Quitar %1$s también elimina el contenido de Google que tu primer oficial y tu tripulación leyeron a través de tus otras cuentas de Google.</string>
     <string name="integrationsGoogleServiceCalendar">Calendar</string>

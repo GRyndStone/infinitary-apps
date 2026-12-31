@@ -3413,6 +3413,8 @@
     <string name="integrationsGoogleOtherAccountGone">That sign-in has ended. Sign in again to add the account.</string>
     <string name="integrationsGoogleOtherAccountLead">You signed in as %1$s on Google\'s page, so %2$s stays as it was. Add %1$s as another Google account?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Not now</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">\"%1$s\" is not a valid Google Drive folder ID. Use letters, digits, hyphens or underscores only.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s is not a Google connection and has no protected Drive folders.</string>
     <string name="integrationsGoogleRemoveCancel">Cancel</string>
     <string name="integrationsGoogleRemoveOthers">Removing %1$s also deletes the Google content your first mate and crew read through your other Google accounts.</string>
     <string name="integrationsGoogleServiceCalendar">Calendar</string>

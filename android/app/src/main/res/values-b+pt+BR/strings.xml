@@ -3521,6 +3521,8 @@
     <string name="integrationsGoogleOtherAccountGone">Esse login expirou. Entre novamente para adicionar a conta.</string>
     <string name="integrationsGoogleOtherAccountLead">Você entrou como %1$s na página do Google, então %2$s continua como estava. Adicionar %1$s como outra conta do Google?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Agora não</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">\"%1$s\" não é um ID de pasta do Google Drive válido. Use apenas letras, dígitos, hifens ou sublinhados.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s não é uma conexão Google e não tem pastas protegidas do Drive.</string>
     <string name="integrationsGoogleRemoveCancel">Cancelar</string>
     <string name="integrationsGoogleRemoveOthers">Remover %1$s também exclui o conteúdo do Google que seu imediato e sua tripulação leram pelas suas outras contas do Google.</string>
     <string name="integrationsGoogleServiceCalendar">Agenda</string>

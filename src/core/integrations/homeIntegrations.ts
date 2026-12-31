@@ -32,6 +32,7 @@ import { keptWriteHand } from "./keptWriteHand";
 import type { KeysReady } from "./keysReady";
 import { OutsideReads } from "./outsideReads";
 import { PanelAsks } from "./panelAsks";
+import { readProtectedDriveFoldersFor } from "./protectedDriveFolders";
 import { type DiscordBinding, discordIntegration } from "./providers/discord/discordIntegration";
 import { forgeHostIntegration } from "./providers/forgeHosts";
 import { githubIntegration } from "./providers/github";
@@ -162,6 +163,7 @@ export function startHomeIntegrations(options: {
     changed: () => integrationsChanged(),
     now,
   });
+  const integrationSettings = new IntegrationSettingsStore(paths.integrationsDir);
   const googleBinding = google
     ? googleIntegration({
         root: paths.integrationsDir,
@@ -176,6 +178,7 @@ export function startHomeIntegrations(options: {
         changed: () => integrationsChanged(),
         version: host.app.version,
         mcpPolicy,
+        protectedDriveFolders: (id) => readProtectedDriveFoldersFor(integrationSettings, id),
         ...(options.files ? { files: options.files } : {}),
       })
     : undefined;
@@ -212,7 +215,6 @@ export function startHomeIntegrations(options: {
     void mcpBinding.policyChanged();
     integrationsChanged();
   });
-  const integrationSettings = new IntegrationSettingsStore(paths.integrationsDir);
   // The inbox's switch is its connection's pause (INF-1567): off, its door refuses.
   integrationInbox.pausedThrough(() => integrationSettings.read()[INBOX_ID]?.paused === true);
   const panelAsks = new PanelAsks(paths.integrationsDir);

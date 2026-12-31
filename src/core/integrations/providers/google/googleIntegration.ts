@@ -17,7 +17,6 @@ import type {
 } from "../../binding";
 import type { ProtectedDriveFoldersState } from "../../protectedDriveFolders";
 import { type IntegrationKeys, REDACTED } from "../../secrets";
-import { IntegrationSettingsStore } from "../../store";
 import type { GoogleClient, GoogleEndpoints } from "./client";
 import { isGoogleClientId, readGoogleClientFile } from "./clientFile";
 import {
@@ -134,7 +133,7 @@ export type GoogleIntegrationOptions = {
   mcpPolicy?: (caller?: IntegrationCaller) => McpPolicy;
   /** Lazy local-file transfer router for bounded Drive uploads from home and paired computers. */
   files?: () => Pick<FileRouter, "readBoundedFile"> | undefined;
-  /** Per-account protected Drive folders reader; defaults to reading the sidecar under `root`. */
+  /** Per-account protected Drive folders reader from the single `IntegrationSettingsStore` owner. */
   protectedDriveFolders?: (id: string) => ProtectedDriveFoldersState;
 };
 
@@ -168,13 +167,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
   keepClient: (client: GoogleOwnClient, target?: IntegrationSignInTarget) => Promise<void>;
 } {
   const fetchImpl = options.fetch ?? fetch;
-  const fallbackSettings = new IntegrationSettingsStore(options.root);
-  const protectedDriveFolders =
-    options.protectedDriveFolders ??
-    ((id: string): ProtectedDriveFoldersState => {
-      const all = fallbackSettings.readProtectedDriveFolders();
-      return all === undefined ? "unread" : (all[id] ?? []);
-    });
+  const protectedDriveFolders = options.protectedDriveFolders ?? (() => []);
   const runClient = options.client
     ? {
         client_id: options.client.id,

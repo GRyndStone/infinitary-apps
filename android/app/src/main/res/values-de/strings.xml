@@ -3413,6 +3413,8 @@
     <string name="integrationsGoogleOtherAccountGone">Diese Anmeldung ist abgelaufen. Melde dich erneut an, um das Konto hinzuzufügen.</string>
     <string name="integrationsGoogleOtherAccountLead">Du hast dich auf der Google-Seite als %1$s angemeldet, daher bleibt %2$s unverändert. %1$s als weiteres Google-Konto hinzufügen?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Nicht jetzt</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">„%1$s“ ist keine gültige Google-Drive-Ordner-ID. Verwende nur Buchstaben, Ziffern, Bindestriche oder Unterstriche.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s ist keine Google-Verbindung und hat keine geschützten Drive-Ordner.</string>
     <string name="integrationsGoogleRemoveCancel">Abbrechen</string>
     <string name="integrationsGoogleRemoveOthers">Wenn du %1$s entfernst, werden auch die Google-Inhalte gelöscht, die dein erster Offizier und deine Crew über deine anderen Google-Konten gelesen haben.</string>
     <string name="integrationsGoogleServiceCalendar">Kalender</string>

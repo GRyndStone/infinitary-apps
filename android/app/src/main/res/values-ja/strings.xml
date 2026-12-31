@@ -3305,6 +3305,8 @@
     <string name="integrationsGoogleOtherAccountGone">そのサインインは終了しました。アカウントを追加するにはもう一度サインインしてください。</string>
     <string name="integrationsGoogleOtherAccountLead">Google のページで %1$s としてサインインしたため、%2$s はそのままです。%1$s を別の Google アカウントとして追加しますか？</string>
     <string name="integrationsGoogleOtherAccountNotNow">今はしない</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">「%1$s」は有効な Google ドライブのフォルダ ID ではありません。英数字、ハイフン、アンダースコアのみ使用してください。</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s は Google 接続ではないため、保護されたドライブフォルダはありません。</string>
     <string name="integrationsGoogleRemoveCancel">キャンセル</string>
     <string name="integrationsGoogleRemoveOthers">%1$s を削除すると、一等航海士と乗組員がほかの Google アカウントを通して読んだ Google のコンテンツも削除されます。</string>
     <string name="integrationsGoogleServiceCalendar">カレンダー</string>

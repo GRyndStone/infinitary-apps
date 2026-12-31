@@ -151,6 +151,8 @@
   "integrationsGoogleOtherAccountGone": "Этот вход истёк. Войдите снова, чтобы добавить аккаунт.",
   "integrationsGoogleOtherAccountLead": "Вы вошли на странице Google как {account}, поэтому {row} остаётся без изменений. Добавить {account} как ещё один аккаунт Google?",
   "integrationsGoogleOtherAccountNotNow": "Не сейчас",
+  "integrationsGoogleProtectedDriveFolderInvalid": "«{id}» не является допустимым идентификатором папки Google Диска. Используйте только буквы, цифры, дефисы и подчёркивания.",
+  "integrationsGoogleProtectedDriveFoldersGoogleOnly": "{name} не является подключением Google и не имеет защищённых папок на Диске.",
   "integrationsGoogleRemoveCancel": "Отмена",
   "integrationsGoogleRemoveOthers": "При удалении {account} также удаляется содержимое Google, которое ваш старпом и команда прочитали через другие ваши аккаунты Google.",
   "integrationsGoogleServiceCalendar": "Календарь",

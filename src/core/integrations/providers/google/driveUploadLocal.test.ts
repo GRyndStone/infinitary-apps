@@ -9,6 +9,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { FileOrderChannel } from "@shared/files";
+import { servedNumber } from "@shared/i18n/format";
+import { fencedSpans } from "@shared/outsideData";
 import { afterEach, describe, expect, it } from "vitest";
 import { googleWorld, probeArrived } from "../../../../../tests/helpers/googleWorld";
 import { scratchDir } from "../../../../../tests/helpers/scratchDirs";
@@ -99,6 +101,12 @@ async function signedInWorld() {
   return { world, files };
 }
 
+function parsed<T = Record<string, unknown>>(answer: string): T {
+  const [span] = fencedSpans(answer);
+  if (!span) throw new Error(`Not fenced as data from outside: ${answer.slice(0, 120)}`);
+  return JSON.parse(span.words) as T;
+}
+
 describe("Google Drive local-file uploads through FileRouter", () => {
   it("uploads binary files from home and paired computers byte-for-byte without exposing bytes", async () => {
     const { world, files } = await signedInWorld();
@@ -121,12 +129,12 @@ describe("Google Drive local-file uploads through FileRouter", () => {
       );
     expect(homeUpload.refused).toBeUndefined();
     expect(homeUpload.text).not.toContain(pngBytes.toString("base64"));
-    const homeData = JSON.parse(homeUpload.text.match(/\{.*\}/s)?.[0] ?? "{}") as {
+    const homeData = parsed<{
       id: string;
       name: string;
       type: string;
       size: number;
-    };
+    }>(homeUpload.text);
     expect(homeData).toMatchObject({ name: "chart.png", type: "image/png", size: pngBytes.length });
     expect(world.google.files.get(homeData.id)?.bytes?.equals(pngBytes)).toBe(true);
 
@@ -140,27 +148,27 @@ describe("Google Drive local-file uploads through FileRouter", () => {
         "Create upload destination",
       );
     expect(folderRes.refused).toBeUndefined();
-    const folderId = (JSON.parse(folderRes.text.match(/\{.*\}/s)?.[0] ?? "{}") as { id: string })
-      .id;
+    const folderId = parsed<{ id: string }>(folderRes.text).id;
 
+    // An extensionless explicit title preserves the source file's inferred MIME type.
     const miniUpload = await world.integrations
       .forTask("task-mini")
       .call(
         "Google",
         "upload_file",
-        { source: "Kun's Mac mini:~/Documents/deck.pdf", folder: folderId },
+        { source: "Kun's Mac mini:~/Documents/deck.pdf", title: "Q4 Deck", folder: folderId },
         undefined,
         "Upload deck PDF from Mac mini",
       );
     expect(miniUpload.refused).toBeUndefined();
     expect(miniUpload.text).not.toContain(pdfV1.toString("base64"));
-    const miniData = JSON.parse(miniUpload.text.match(/\{.*\}/s)?.[0] ?? "{}") as {
+    const miniData = parsed<{
       id: string;
       name: string;
       type: string;
       etag: string;
-    };
-    expect(miniData).toMatchObject({ name: "deck.pdf", type: "application/pdf" });
+    }>(miniUpload.text);
+    expect(miniData).toMatchObject({ name: "Q4 Deck", type: "application/pdf" });
     expect(world.google.files.get(miniData.id)?.bytes?.equals(pdfV1)).toBe(true);
 
     writeFileSync(join(files.mini.home, "Documents", "deck.pdf"), pdfV2);
@@ -209,8 +217,8 @@ describe("Google Drive local-file uploads through FileRouter", () => {
         "Upload oversized binary",
       );
     expect(tooBig.refused).toBe("refused");
-    expect(tooBig.text).toContain(`${DRIVE_UPLOAD_BYTES + 1} bytes`);
-    expect(tooBig.text).toContain(`${DRIVE_UPLOAD_BYTES}-byte`);
+    expect(tooBig.text).toContain(`${servedNumber(DRIVE_UPLOAD_BYTES + 1)} bytes`);
+    expect(tooBig.text).toContain(`${servedNumber(DRIVE_UPLOAD_BYTES)}-byte`);
     expect(files.asked.filter((c) => c === "inf:files:read")).toEqual([]);
 
     const empty = await world.integrations
@@ -280,8 +288,8 @@ describe("Google Drive local-file uploads through FileRouter", () => {
     const askId = kept[0]?.id ?? "";
     const decided = await world.integrations.sendAsk("task-1", askId, "once", "ALLOW_ONCE");
     expect(decided.outcome).toEqual({ kind: "ran" });
-    const parsed = JSON.parse(decided.answer?.match(/\{.*\}/s)?.[0] ?? "{}") as { id: string };
-    expect(world.google.files.get(parsed.id)?.bytes?.equals(secretBin)).toBe(true);
+    const uploaded = parsed<{ id: string }>(decided.answer ?? "");
+    expect(world.google.files.get(uploaded.id)?.bytes?.equals(secretBin)).toBe(true);
 
     // 2) Drive MCP failure still cleans staging directories.
     world.google.knobs.confirm.delete("create_file");

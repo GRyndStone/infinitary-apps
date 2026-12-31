@@ -2,7 +2,9 @@ import { extname } from "node:path";
 import { servedNumber } from "@shared/i18n/format";
 import * as m from "@shared/i18n/messages.generated";
 import { z } from "zod";
+import type { BoundedFileRead } from "../../../files/fileRouter";
 import type { IntegrationActionSpec, IntegrationAnswer } from "../../binding";
+import { GOOGLE_DRIVE_ID_PATTERN } from "../../protectedDriveFolders";
 import {
   driveTrashScope,
   googleCopyScope,
@@ -40,7 +42,7 @@ type DriveFile = {
 // i18n-exempt: served to the crew, which stays English
 export const fileIdSchema = z
   .string()
-  .regex(/^[A-Za-z0-9_-]{1,256}$/, "a Drive file's id, as search_files answers it");
+  .regex(GOOGLE_DRIVE_ID_PATTERN, "a Drive file's id, as search_files answers it");
 /** A quoted value in Drive's search words: one line. */
 // i18n-exempt: served to the crew, which stays English
 const searchWordsSchema = z
@@ -164,14 +166,7 @@ export const DRIVE_UPLOAD_BYTES = 5 * 1024 * 1024;
 export type DriveLocalFileReader = (options: {
   target: string;
   maxBytes: number;
-  action: string;
-}) => Promise<
-  | {
-      ok: true;
-      file: { computer: string; path: string; name: string; size: number; bytes: Buffer };
-    }
-  | { ok: false; refused: "invalid" | "refused"; text: string }
->;
+}) => Promise<BoundedFileRead>;
 
 export const DRIVE_ACTIONS: readonly IntegrationActionSpec[] = [
   {
@@ -370,8 +365,8 @@ export const answer = (value: unknown): IntegrationAnswer => ({ text: JSON.strin
 
 const driveLink = (id: string) => `https://drive.google.com/file/d/${id}/view`;
 
-function mimeTypeForName(name: string): string {
-  return MIME_BY_EXT[extname(name).toLowerCase()] ?? "application/octet-stream";
+function knownMimeTypeForName(name: string): string | undefined {
+  return MIME_BY_EXT[extname(name).toLowerCase()];
 }
 
 function listed(file: DriveFile) {
@@ -405,18 +400,31 @@ function writtenFile(file: DriveFile, fallback: { id?: string; title?: string; f
   };
 }
 
-function oversizeRefusal(action: string, size: number): IntegrationAnswer {
+function oversizeRefusal(
+  action: string,
+  size: number | undefined,
+  source?: { computer: string; path: string },
+): IntegrationAnswer {
+  // i18n-exempt: served to the crew, which stays English
+  const subject = source ? `File ${source.computer}:${source.path}` : "Payload";
+  // i18n-exempt: served to the crew, which stays English
+  const measured = size !== undefined ? `is ${servedNumber(size)} bytes, past` : "exceeds";
   return {
     // i18n-exempt: served to the crew, which stays English
-    text: `Payload is ${size} bytes, past the ${DRIVE_UPLOAD_BYTES}-byte limit ${action} accepts over Drive MCP, so nothing was uploaded. Upload larger files directly in Google Drive on the web or through a non-MCP transfer path.`,
+    text: `${subject} ${measured} the ${servedNumber(DRIVE_UPLOAD_BYTES)}-byte limit ${action} accepts over Drive MCP, so nothing was uploaded. Upload larger files directly in Google Drive on the web or through a non-MCP transfer path.`,
     refused: "refused",
   };
 }
 
-function emptyPayloadRefusal(action: string): IntegrationAnswer {
+function emptyPayloadRefusal(
+  action: string,
+  source?: { computer: string; path: string },
+): IntegrationAnswer {
+  // i18n-exempt: served to the crew, which stays English
+  const subject = source ? `File ${source.computer}:${source.path}` : "Payload";
   return {
     // i18n-exempt: served to the crew, which stays English
-    text: `Payload is empty (0 bytes), so ${action} did not upload it. Provide non-empty content.`,
+    text: `${subject} is empty (0 bytes), so ${action} did not upload it. Provide non-empty content.`,
     refused: "invalid",
   };
 }
@@ -458,17 +466,43 @@ async function resolveUploadPayload(
   const read = await readLocalFile({
     target: input.source ?? "",
     maxBytes: DRIVE_UPLOAD_BYTES,
-    action,
   });
-  if (!read.ok) return { ok: false, answer: { text: read.text, refused: read.refused } };
-  if (read.file.bytes.length === 0) return { ok: false, answer: emptyPayloadRefusal(action) };
+  if (!read.ok) {
+    if (read.kind === "empty")
+      return {
+        ok: false,
+        answer: emptyPayloadRefusal(action, { computer: read.computer, path: read.path }),
+      };
+    if (read.kind === "too-large")
+      return {
+        ok: false,
+        answer: oversizeRefusal(action, read.size, { computer: read.computer, path: read.path }),
+      };
+    return { ok: false, answer: { text: read.text, refused: read.kind } };
+  }
+  if (read.file.bytes.length === 0)
+    return {
+      ok: false,
+      answer: emptyPayloadRefusal(action, { computer: read.file.computer, path: read.file.path }),
+    };
   if (read.file.bytes.length > DRIVE_UPLOAD_BYTES)
-    return { ok: false, answer: oversizeRefusal(action, read.file.bytes.length) };
+    return {
+      ok: false,
+      answer: oversizeRefusal(action, read.file.bytes.length, {
+        computer: read.file.computer,
+        path: read.file.path,
+      }),
+    };
   const title = input.title ?? read.file.name;
+  // When an explicit title has no known extension (e.g. "Q4 Report"), preserve the source file's MIME type.
+  const inferredMime =
+    (input.title ? knownMimeTypeForName(input.title) : undefined) ??
+    knownMimeTypeForName(read.file.name) ??
+    "application/octet-stream";
   return {
     ok: true,
     title,
-    contentMimeType: input.mime_type ?? mimeTypeForName(title),
+    contentMimeType: input.mime_type ?? inferredMime,
     payload: { base64Content: read.file.bytes.toString("base64") },
   };
 }

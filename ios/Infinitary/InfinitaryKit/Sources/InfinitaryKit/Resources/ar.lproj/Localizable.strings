@@ -2969,7 +2969,7 @@
 "integrationsGoogleDriveActionTrashFile" = "نقل ملف Drive إلى المهملات";
 "integrationsGoogleDriveActionUpdateFile" = "تحديث ملف على Drive";
 "integrationsGoogleDriveActionUploadFile" = "رفع ملف إلى Drive";
-"integrationsGoogleDriveActionUploadFileRevision" = "رفع إصدار جديد من ملف على Drive";
+"integrationsGoogleDriveActionUploadFileRevision" = "رفع نسخة جديدة من ملف على Drive";
 "integrationsGoogleExchangeOperation" = "إكمال تسجيل الدخول إلى Google باستخدام عميل Google الخاص بك";
 "integrationsGoogleExchangeReason" = "يكمل Infinitary تسجيل دخولك إلى Google باستخدام عميل Google الخاص بك.";
 "integrationsGoogleExchangeResult" = "تسجيل دخول جديد إلى Google، محفوظ في الأسرار وذاكرة التطبيق";
@@ -2978,6 +2978,8 @@
 "integrationsGoogleOtherAccountGone" = "انتهى تسجيل الدخول هذا. سجّل الدخول مرة أخرى لإضافة الحساب.";
 "integrationsGoogleOtherAccountLead" = "سجّلت الدخول باسم %1$@ في صفحة Google، لذا يبقى %2$@ كما هو. هل تريد إضافة %1$@ كحساب Google آخر؟";
 "integrationsGoogleOtherAccountNotNow" = "ليس الآن";
+"integrationsGoogleProtectedDriveFolderInvalid" = "«%1$@» ليس معرّف مجلد Google Drive صالحًا. استخدم الأحرف والأرقام والشرطات والشرطات السفلية فقط.";
+"integrationsGoogleProtectedDriveFoldersGoogleOnly" = "%1$@ ليس اتصال Google ولا يحتوي على مجلدات Drive محمية.";
 "integrationsGoogleRemoveCancel" = "إلغاء";
 "integrationsGoogleRemoveOthers" = "إزالة %1$@ تحذف أيضًا محتوى Google الذي قرأه نائب القبطان والطاقم عبر حسابات Google الأخرى لديك.";
 "integrationsGoogleServiceCalendar" = "التقويم";

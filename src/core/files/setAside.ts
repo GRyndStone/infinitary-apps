@@ -22,6 +22,34 @@ import { HANDOVER_FILE_BYTES } from "../tasks/handoverFiles";
 /** A refusal in words that say what to do, never an error code. */
 export class FileRefusal extends Error {}
 
+/** Shared empty-file suffix so bounded readers classify remote empty refusals without duplicating prose. */
+export const EMPTY_FILE_SUFFIX = "is empty, so there is nothing to copy.";
+/** Shared handover ceiling suffix so bounded readers translate remote >1 GB refusals cleanly. */
+export const HANDOVER_OVERSIZE_SUFFIX = "is larger than 1 GB, the most a hand-over folder takes.";
+
+/** Thrown after `openChecked` confirms OS read permissions and sees a 0-byte file. */
+export class FileEmptyError extends FileRefusal {
+  constructor(
+    path: string,
+    readonly file: string,
+  ) {
+    // i18n-exempt: served to the crew, which stays English
+    super(`${path} ${EMPTY_FILE_SUFFIX}`);
+  }
+}
+
+/** Thrown after `openChecked` confirms OS read permissions and sees a file exceeding `maxBytes`. */
+export class FileTooLargeError extends FileRefusal {
+  constructor(
+    readonly file: string,
+    readonly size: number,
+    readonly maxBytes: number,
+  ) {
+    // i18n-exempt: served to the crew, which stays English
+    super(`File ${file} is ${size} bytes, past the ${maxBytes}-byte limit.`);
+  }
+}
+
 export type FileIdentity = { dev: number; ino: number };
 
 export type SetAsideOrder = {
@@ -33,6 +61,8 @@ export type SetAsideOrder = {
   checked: FileIdentity;
   /** Where the copy goes, in the app's own folder for copies. */
   to: string;
+  /** Optional tighter raw-byte ceiling enforced after OS read permission checks, before copying. */
+  maxBytes?: number;
 };
 
 /** What a set-aside said: whether the file was a database, copied through its backup. */
@@ -42,7 +72,14 @@ export type SetAsideAnswer = { database: boolean };
 export type SetAsideParentMessage = { type: "set-aside"; order: SetAsideOrder };
 export type SetAsideChildMessage =
   | { type: "set"; database: boolean }
-  | { type: "refused"; words: string }
+  | {
+      type: "refused";
+      words: string;
+      reason?: "empty" | "too-large";
+      file?: string;
+      size?: number;
+      maxBytes?: number;
+    }
   | { type: "failed"; message: string };
 
 const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "binary");
@@ -65,9 +102,11 @@ export async function setAsideFile(order: SetAsideOrder): Promise<SetAsideAnswer
   const { path, file, checked, to } = order;
   const { handle, info } = await openChecked(path, file, checked);
   try {
-    if (info.size === 0) throw new FileRefusal(`${path} is empty, so there is nothing to copy.`);
+    if (info.size === 0) throw new FileEmptyError(path, file);
+    if (order.maxBytes !== undefined && info.size > order.maxBytes)
+      throw new FileTooLargeError(file, info.size, order.maxBytes);
     if (info.size > HANDOVER_FILE_BYTES)
-      throw new FileRefusal(`${path} is larger than 1 GB, the most a hand-over folder takes.`);
+      throw new FileRefusal(`${path} ${HANDOVER_OVERSIZE_SUFFIX}`);
     try {
       const database = await isDatabase(handle);
       if (database) await backUp(path, file, info, to);

@@ -151,6 +151,8 @@
   "integrationsGoogleOtherAccountGone": "To logowanie wygasło. Zaloguj się ponownie, aby dodać konto.",
   "integrationsGoogleOtherAccountLead": "Zalogowano się na stronie Google jako {account}, więc {row} pozostaje bez zmian. Dodać {account} jako kolejne konto Google?",
   "integrationsGoogleOtherAccountNotNow": "Nie teraz",
+  "integrationsGoogleProtectedDriveFolderInvalid": "„{id}” nie jest prawidłowym identyfikatorem folderu Dysku Google. Użyj wyłącznie liter, cyfr, myślników lub podkreśleń.",
+  "integrationsGoogleProtectedDriveFoldersGoogleOnly": "{name} nie jest połączeniem Google i nie ma chronionych folderów na Dysku.",
   "integrationsGoogleRemoveCancel": "Anuluj",
   "integrationsGoogleRemoveOthers": "Usunięcie {account} usuwa też treści Google, które Twój pierwszy oficer i załoga przeczytali przez Twoje inne konta Google.",
   "integrationsGoogleServiceCalendar": "Kalendarz",

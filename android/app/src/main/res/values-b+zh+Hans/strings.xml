@@ -3305,6 +3305,8 @@
     <string name="integrationsGoogleOtherAccountGone">该登录已结束。请重新登录以添加账号。</string>
     <string name="integrationsGoogleOtherAccountLead">你在 Google 页面上以 %1$s 登录，因此 %2$s 保持不变。要将 %1$s 添加为另一个 Google 账号吗？</string>
     <string name="integrationsGoogleOtherAccountNotNow">暂不</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">“%1$s”不是有效的 Google 云端硬盘文件夹 ID。请仅使用字母、数字、连字符或下划线。</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s 不是 Google 连接，没有受保护的云端硬盘文件夹。</string>
     <string name="integrationsGoogleRemoveCancel">取消</string>
     <string name="integrationsGoogleRemoveOthers">移除 %1$s 也会删除你的大副和船员通过你的其他 Google 账号读取的 Google 内容。</string>
     <string name="integrationsGoogleServiceCalendar">日历</string>

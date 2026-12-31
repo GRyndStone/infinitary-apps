@@ -22,7 +22,9 @@ import { locateProject } from "../workspace/projectLocator";
 import { bundleFolder, lookFolder } from "./folderBundle";
 import {
   changedRefusal,
+  FileEmptyError,
   FileRefusal,
+  FileTooLargeError,
   reasonOf,
   type SetAsideAnswer,
   type SetAsideChildMessage,
@@ -33,33 +35,7 @@ import {
   unreadable,
 } from "./setAside";
 
-export { FileRefusal } from "./setAside";
-
-/**
- * Thrown by `FileReach.snapshot` when a local bounded read exceeds `maxBytes`
- * after protected-place and file-type checks, before staging any bytes on disk.
- */
-export class FileTooLargeError extends FileRefusal {
-  constructor(
-    readonly path: string,
-    readonly size: number,
-    readonly maxBytes: number,
-  ) {
-    // i18n-exempt: served to the crew, which stays English
-    super(`File ${path} is ${size} bytes, past the ${maxBytes}-byte limit.`);
-  }
-}
-
-/**
- * Thrown by `FileReach.snapshot` when a local bounded read targets a 0-byte file
- * after protected-place and file-type checks, before staging on disk.
- */
-export class FileEmptyError extends FileRefusal {
-  constructor(readonly path: string) {
-    // i18n-exempt: served to the crew, which stays English
-    super(`File ${path} is empty (0 bytes).`);
-  }
-}
+export { FileEmptyError, FileRefusal, FileTooLargeError } from "./setAside";
 
 /**
  * One computer's own files, as the files command reads them (docs/files.md):
@@ -268,19 +244,17 @@ export class FileReach {
     const { real: file, checked } = await this.resolve(path);
     if (checked.isDirectory()) throw new FileRefusal(`${path} is a folder: list it with ls.`);
     if (!checked.isFile()) throw new FileRefusal(`${path} is not a file the command can copy.`);
-    if (limits?.maxBytes !== undefined) {
-      if (checked.size === 0) throw new FileEmptyError(file);
-      if (checked.size > limits.maxBytes)
-        throw new FileTooLargeError(file, checked.size, limits.maxBytes);
-    }
     await this.sweep();
     const id = randomUUID();
     const staged = join(await this.staging(), id);
+    // `maxBytes` is checked inside `setAside` AFTER `openChecked` enforces OS read
+    // permissions and TOCTOU identity, so unreadable files never leak size/emptiness.
     const { database } = await this.setAside({
       path,
       file,
       checked: { dev: checked.dev, ino: checked.ino },
       to: staged,
+      ...(limits?.maxBytes !== undefined ? { maxBytes: limits.maxBytes } : {}),
     }).catch(async (error: unknown) => {
       await rm(staged, { force: true });
       if (error instanceof FileRefusal) throw error;
@@ -548,8 +522,18 @@ export function setAsideThrough(
       child.kill();
       const message = raw as SetAsideChildMessage;
       if (message.type === "set") resolve({ database: message.database });
-      else if (message.type === "refused") reject(new FileRefusal(message.words));
-      else reject(new Error(message.message));
+      else if (message.type === "refused") {
+        if (message.reason === "empty" && message.file)
+          reject(new FileEmptyError(order.path, message.file));
+        else if (
+          message.reason === "too-large" &&
+          message.file &&
+          message.size !== undefined &&
+          message.maxBytes !== undefined
+        )
+          reject(new FileTooLargeError(message.file, message.size, message.maxBytes));
+        else reject(new FileRefusal(message.words));
+      } else reject(new Error(message.message));
     });
     child.onExit(() => {
       if (answered) return;

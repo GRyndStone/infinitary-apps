@@ -149,6 +149,8 @@
   "integrationsGoogleOtherAccountGone": "Diese Anmeldung ist abgelaufen. Melde dich erneut an, um das Konto hinzuzufügen.",
   "integrationsGoogleOtherAccountLead": "Du hast dich auf der Google-Seite als {account} angemeldet, daher bleibt {row} unverändert. {account} als weiteres Google-Konto hinzufügen?",
   "integrationsGoogleOtherAccountNotNow": "Nicht jetzt",
+  "integrationsGoogleProtectedDriveFolderInvalid": "„{id}“ ist keine gültige Google-Drive-Ordner-ID. Verwende nur Buchstaben, Ziffern, Bindestriche oder Unterstriche.",
+  "integrationsGoogleProtectedDriveFoldersGoogleOnly": "{name} ist keine Google-Verbindung und hat keine geschützten Drive-Ordner.",
   "integrationsGoogleRemoveCancel": "Abbrechen",
   "integrationsGoogleRemoveOthers": "Wenn du {account} entfernst, werden auch die Google-Inhalte gelöscht, die dein erster Offizier und deine Crew über deine anderen Google-Konten gelesen haben.",
   "integrationsGoogleServiceCalendar": "Kalender",

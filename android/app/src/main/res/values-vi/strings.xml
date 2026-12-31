@@ -3293,7 +3293,7 @@
     <string name="integrationsGoogleDriveActionTrashFile">Chuyển tệp Drive vào thùng rác</string>
     <string name="integrationsGoogleDriveActionUpdateFile">Cập nhật tệp Drive</string>
     <string name="integrationsGoogleDriveActionUploadFile">Tải tệp lên Drive</string>
-    <string name="integrationsGoogleDriveActionUploadFileRevision">Tải phiên bản mới của tệp Drive</string>
+    <string name="integrationsGoogleDriveActionUploadFileRevision">Tải lên phiên bản mới của tệp Drive</string>
     <string name="integrationsGoogleExchangeOperation">Hoàn tất đăng nhập Google bằng ứng dụng khách Google của riêng bạn</string>
     <string name="integrationsGoogleExchangeReason">Infinitary hoàn tất đăng nhập Google của bạn bằng ứng dụng khách Google của riêng bạn.</string>
     <string name="integrationsGoogleExchangeResult">Một đăng nhập Google mới, được giữ trong Bí mật và bộ nhớ của ứng dụng</string>
@@ -3305,6 +3305,8 @@
     <string name="integrationsGoogleOtherAccountGone">Lần đăng nhập đó đã hết hạn. Hãy đăng nhập lại để thêm tài khoản.</string>
     <string name="integrationsGoogleOtherAccountLead">Bạn đã đăng nhập bằng %1$s trên trang của Google, nên %2$s vẫn giữ nguyên. Thêm %1$s làm một tài khoản Google khác?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Để sau</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">\"%1$s\" không phải là ID thư mục Google Drive hợp lệ. Chỉ dùng chữ cái, chữ số, dấu gạch nối hoặc dấu gạch dưới.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s không phải là kết nối Google và không có thư mục Drive được bảo vệ.</string>
     <string name="integrationsGoogleRemoveCancel">Hủy</string>
     <string name="integrationsGoogleRemoveOthers">Gỡ %1$s cũng xóa nội dung Google mà thuyền phó và thủy thủ đoàn của bạn đã đọc qua các tài khoản Google khác của bạn.</string>
     <string name="integrationsGoogleServiceCalendar">Lịch</string>

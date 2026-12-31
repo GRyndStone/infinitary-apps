@@ -3091,6 +3091,8 @@ object PhoneMessages {
     fun `integrationsGoogleOtherAccountGone`(): String = PhoneWords.format("integrationsGoogleOtherAccountGone", listOf())
     fun `integrationsGoogleOtherAccountLead`(`account`: String, `row`: String): String = PhoneWords.format("integrationsGoogleOtherAccountLead", listOf(`account`, `row`))
     fun `integrationsGoogleOtherAccountNotNow`(): String = PhoneWords.format("integrationsGoogleOtherAccountNotNow", listOf())
+    fun `integrationsGoogleProtectedDriveFolderInvalid`(`id`: String): String = PhoneWords.format("integrationsGoogleProtectedDriveFolderInvalid", listOf(`id`))
+    fun `integrationsGoogleProtectedDriveFoldersGoogleOnly`(`name`: String): String = PhoneWords.format("integrationsGoogleProtectedDriveFoldersGoogleOnly", listOf(`name`))
     fun `integrationsGoogleRemoveCancel`(): String = PhoneWords.format("integrationsGoogleRemoveCancel", listOf())
     fun `integrationsGoogleRemoveOthers`(`account`: String): String = PhoneWords.format("integrationsGoogleRemoveOthers", listOf(`account`))
     fun `integrationsGoogleServiceCalendar`(): String = PhoneWords.format("integrationsGoogleServiceCalendar", listOf())

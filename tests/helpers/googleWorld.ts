@@ -15,6 +15,7 @@ import {
   mcpIntegration,
   OutsideReads,
 } from "../../src/core/integrations";
+import { readProtectedDriveFoldersFor } from "../../src/core/integrations/protectedDriveFolders";
 import { DRIVE_SCOPE } from "../../src/core/integrations/providers/google/client";
 import { handoverFileName } from "../../src/core/tasks/handoverFiles";
 import { seedTask } from "../../src/core/tasks/seedTask";
@@ -132,6 +133,7 @@ export async function googleWorld(
   const panelAsks: IntegrationAsk[] = [];
   const policy: { mcp: McpPolicy } = { mcp: NO_MCP_POLICY };
   const files: { current?: Pick<FileRouter, "readBoundedFile"> } = {};
+  const store = new IntegrationSettingsStore(dir);
   const binding = googleIntegration({
     root: dir,
     keys: keys.keys,
@@ -148,6 +150,7 @@ export async function googleWorld(
     changed: () => integrations?.changed(),
     mcpPolicy: () => policy.mcp,
     files: () => files.current,
+    protectedDriveFolders: (id) => readProtectedDriveFoldersFor(store, id),
     schedule: (run, ms) => {
       const timer = {
         ms,
@@ -178,7 +181,7 @@ export async function googleWorld(
           ]
         : []),
     ],
-    store: new IntegrationSettingsStore(dir),
+    store,
     readers: { is: (taskId) => readers.has(taskId), holds: () => undefined },
     asks: {
       keep: (taskId, ask) => tasks.delivery.keepWriteAsk(taskId, ask),

@@ -1,5 +1,7 @@
 import {
+  FileEmptyError,
   FileRefusal,
+  FileTooLargeError,
   reasonOf,
   type SetAsideChildMessage,
   type SetAsideParentMessage,
@@ -61,9 +63,20 @@ port.listen((message) => {
     ({ database }) => port.send({ type: "set", database }),
     (error: unknown) =>
       port.send(
-        error instanceof FileRefusal
-          ? { type: "refused", words: error.message }
-          : { type: "failed", message: reasonOf(error) },
+        error instanceof FileEmptyError
+          ? { type: "refused", words: error.message, reason: "empty", file: error.file }
+          : error instanceof FileTooLargeError
+            ? {
+                type: "refused",
+                words: error.message,
+                reason: "too-large",
+                file: error.file,
+                size: error.size,
+                maxBytes: error.maxBytes,
+              }
+            : error instanceof FileRefusal
+              ? { type: "refused", words: error.message }
+              : { type: "failed", message: reasonOf(error) },
       ),
   );
 });

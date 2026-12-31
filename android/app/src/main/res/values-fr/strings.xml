@@ -3521,6 +3521,8 @@
     <string name="integrationsGoogleOtherAccountGone">Cette connexion a expiré. Connectez-vous à nouveau pour ajouter le compte.</string>
     <string name="integrationsGoogleOtherAccountLead">Vous vous êtes connecté en tant que %1$s sur la page de Google, donc %2$s reste inchangé. Ajouter %1$s comme autre compte Google ?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Pas maintenant</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">« %1$s » n’est pas un identifiant de dossier Google Drive valide. Utilisez uniquement des lettres, chiffres, tirets ou traits de soulignement.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s n’est pas une connexion Google et n’a aucun dossier Drive protégé.</string>
     <string name="integrationsGoogleRemoveCancel">Annuler</string>
     <string name="integrationsGoogleRemoveOthers">Retirer %1$s supprime aussi le contenu Google que votre second et votre équipage ont lu via vos autres comptes Google.</string>
     <string name="integrationsGoogleServiceCalendar">Agenda</string>

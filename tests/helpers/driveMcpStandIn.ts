@@ -113,6 +113,9 @@ const refused = (words: string): CallToolResult => ({
   isError: true,
 });
 
+const isTextMimeType = (mimeType: string) =>
+  mimeType.startsWith("text/") || mimeType === "application/json";
+
 const sizeOf = (file: StandInDriveFile) =>
   file.bytes
     ? String(file.bytes.length)
@@ -375,11 +378,9 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       } else if (base64Content !== undefined) {
         if (!contentMimeType) return refused("contentMimeType is required with content.");
         const bytes = Buffer.from(base64Content, "base64");
-        const isText =
-          contentMimeType.startsWith("text/") || contentMimeType === "application/json";
         file = made(contentMimeType, {
           bytes,
-          ...(isText ? { text: bytes.toString("utf8") } : {}),
+          ...(isTextMimeType(contentMimeType) ? { text: bytes.toString("utf8") } : {}),
         });
       } else if (contentMimeType === FOLDER) file = made(FOLDER, {});
       else if (contentMimeType === DOCUMENT) file = made(DOCUMENT, { text: "" });
@@ -434,7 +435,7 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       file.text =
         textContent !== undefined
           ? textContent
-          : contentMimeType.startsWith("text/") || contentMimeType === "application/json"
+          : isTextMimeType(contentMimeType)
             ? bytes.toString("utf8")
             : undefined;
       file.modifiedTime = modifiedTime;

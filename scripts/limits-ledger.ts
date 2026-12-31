@@ -1794,4 +1794,7 @@ export const LIMITS: Record<string, Record<string, LimitEntry>> = {
       "the oldest wake or restart Activity was never told of leaves the file; guard.log keeps its line",
     ),
   },
+  "src/core/integrations/providers/google/protectedDriveGuard.ts": {
+    PROTECTED_DRIVE_ANCESTRY_MAX: physical("past 64 hops fails closed; pick shallower"),
+  },
 };

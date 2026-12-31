@@ -2978,6 +2978,8 @@
 "integrationsGoogleOtherAccountGone" = "該登入已結束。請重新登入以新增帳號。";
 "integrationsGoogleOtherAccountLead" = "你在 Google 頁面上以 %1$@ 登入，因此 %2$@ 保持不變。要將 %1$@ 新增為另一個 Google 帳號嗎？";
 "integrationsGoogleOtherAccountNotNow" = "暫時不要";
+"integrationsGoogleProtectedDriveFolderInvalid" = "「%1$@」不是有效的 Google 雲端硬碟資料夾 ID。請僅使用字母、數字、連字號或底線。";
+"integrationsGoogleProtectedDriveFoldersGoogleOnly" = "%1$@ 不是 Google 連線，沒有受保護的雲端硬碟資料夾。";
 "integrationsGoogleRemoveCancel" = "取消";
 "integrationsGoogleRemoveOthers" = "移除 %1$@ 也會刪除你的大副和船員透過你的其他 Google 帳號讀取的 Google 內容。";
 "integrationsGoogleServiceCalendar" = "日曆";

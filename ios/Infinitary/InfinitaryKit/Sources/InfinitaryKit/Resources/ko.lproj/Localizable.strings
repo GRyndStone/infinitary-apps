@@ -2978,6 +2978,8 @@
 "integrationsGoogleOtherAccountGone" = "해당 로그인이 만료되었습니다. 계정을 추가하려면 다시 로그인하세요.";
 "integrationsGoogleOtherAccountLead" = "Google 페이지에서 %1$@(으)로 로그인했으므로 %2$@은(는) 그대로 유지됩니다. %1$@을(를) 다른 Google 계정으로 추가할까요?";
 "integrationsGoogleOtherAccountNotNow" = "나중에";
+"integrationsGoogleProtectedDriveFolderInvalid" = "\"%1$@\"은(는) 올바른 Google 드라이브 폴더 ID가 아니에요. 영문자, 숫자, 하이픈, 밑줄만 사용하세요.";
+"integrationsGoogleProtectedDriveFoldersGoogleOnly" = "%1$@은(는) Google 연결이 아니므로 보호된 드라이브 폴더가 없어요.";
 "integrationsGoogleRemoveCancel" = "취소";
 "integrationsGoogleRemoveOthers" = "%1$@을(를) 제거하면 일등항해사와 선원들이 다른 Google 계정을 통해 읽은 Google 콘텐츠도 삭제됩니다.";
 "integrationsGoogleServiceCalendar" = "캘린더";

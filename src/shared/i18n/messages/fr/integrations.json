@@ -150,6 +150,8 @@
   "integrationsGoogleOtherAccountGone": "Cette connexion a expiré. Connectez-vous à nouveau pour ajouter le compte.",
   "integrationsGoogleOtherAccountLead": "Vous vous êtes connecté en tant que {account} sur la page de Google, donc {row} reste inchangé. Ajouter {account} comme autre compte Google ?",
   "integrationsGoogleOtherAccountNotNow": "Pas maintenant",
+  "integrationsGoogleProtectedDriveFolderInvalid": "« {id} » n’est pas un identifiant de dossier Google Drive valide. Utilisez uniquement des lettres, chiffres, tirets ou traits de soulignement.",
+  "integrationsGoogleProtectedDriveFoldersGoogleOnly": "{name} n’est pas une connexion Google et n’a aucun dossier Drive protégé.",
   "integrationsGoogleRemoveCancel": "Annuler",
   "integrationsGoogleRemoveOthers": "Retirer {account} supprime aussi le contenu Google que votre second et votre équipage ont lu via vos autres comptes Google.",
   "integrationsGoogleServiceCalendar": "Agenda",

@@ -3091,6 +3091,8 @@ public enum PhoneMessages {
     public static func `integrationsGoogleOtherAccountGone`() -> String { PhoneWords.format("integrationsGoogleOtherAccountGone", []) }
     public static func `integrationsGoogleOtherAccountLead`(`account`: String, `row`: String) -> String { PhoneWords.format("integrationsGoogleOtherAccountLead", [`account`, `row`]) }
     public static func `integrationsGoogleOtherAccountNotNow`() -> String { PhoneWords.format("integrationsGoogleOtherAccountNotNow", []) }
+    public static func `integrationsGoogleProtectedDriveFolderInvalid`(`id`: String) -> String { PhoneWords.format("integrationsGoogleProtectedDriveFolderInvalid", [`id`]) }
+    public static func `integrationsGoogleProtectedDriveFoldersGoogleOnly`(`name`: String) -> String { PhoneWords.format("integrationsGoogleProtectedDriveFoldersGoogleOnly", [`name`]) }
     public static func `integrationsGoogleRemoveCancel`() -> String { PhoneWords.format("integrationsGoogleRemoveCancel", []) }
     public static func `integrationsGoogleRemoveOthers`(`account`: String) -> String { PhoneWords.format("integrationsGoogleRemoveOthers", [`account`]) }
     public static func `integrationsGoogleServiceCalendar`() -> String { PhoneWords.format("integrationsGoogleServiceCalendar", []) }
@@ -13948,6 +13950,8 @@ extension PhoneWords {
         "integrationsGoogleOtherAccountGone": [],
         "integrationsGoogleOtherAccountLead": ["account", "row"],
         "integrationsGoogleOtherAccountNotNow": [],
+        "integrationsGoogleProtectedDriveFolderInvalid": ["id"],
+        "integrationsGoogleProtectedDriveFoldersGoogleOnly": ["name"],
         "integrationsGoogleRemoveCancel": [],
         "integrationsGoogleRemoveOthers": ["account"],
         "integrationsGoogleServiceCalendar": [],

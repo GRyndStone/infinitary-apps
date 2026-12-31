@@ -3629,6 +3629,8 @@
     <string name="integrationsGoogleOtherAccountGone">Toto přihlášení skončilo. Pro přidání účtu se přihlaste znovu.</string>
     <string name="integrationsGoogleOtherAccountLead">Na stránce Google proběhlo přihlášení jako %1$s, takže účet %2$s zůstává beze změny. Přidat %1$s jako další účet Google?</string>
     <string name="integrationsGoogleOtherAccountNotNow">Teď ne</string>
+    <string name="integrationsGoogleProtectedDriveFolderInvalid">„%1$s“ není platné ID složky na Disku Google. Použijte pouze písmena, číslice, pomlčky nebo podtržítka.</string>
+    <string name="integrationsGoogleProtectedDriveFoldersGoogleOnly">%1$s není připojení Google a nemá žádné chráněné složky na Disku.</string>
     <string name="integrationsGoogleRemoveCancel">Zrušit</string>
     <string name="integrationsGoogleRemoveOthers">Odebráním účtu %1$s se smaže i obsah Google, který váš první důstojník a posádka načetli přes vaše ostatní účty Google.</string>
     <string name="integrationsGoogleServiceCalendar">Kalendář</string>

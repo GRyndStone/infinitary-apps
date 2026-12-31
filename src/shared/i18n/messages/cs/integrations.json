@@ -151,6 +151,8 @@
   "integrationsGoogleOtherAccountGone": "Toto přihlášení skončilo. Pro přidání účtu se přihlaste znovu.",
   "integrationsGoogleOtherAccountLead": "Na stránce Google proběhlo přihlášení jako {account}, takže účet {row} zůstává beze změny. Přidat {account} jako další účet Google?",
   "integrationsGoogleOtherAccountNotNow": "Teď ne",
+  "integrationsGoogleProtectedDriveFolderInvalid": "„{id}“ není platné ID složky na Disku Google. Použijte pouze písmena, číslice, pomlčky nebo podtržítka.",
+  "integrationsGoogleProtectedDriveFoldersGoogleOnly": "{name} není připojení Google a nemá žádné chráněné složky na Disku.",
   "integrationsGoogleRemoveCancel": "Zrušit",
   "integrationsGoogleRemoveOthers": "Odebráním účtu {account} se smaže i obsah Google, který váš první důstojník a posádka načetli přes vaše ostatní účty Google.",
   "integrationsGoogleServiceCalendar": "Kalendář",
