@@ -11,6 +11,7 @@ export type StandInSecret = {
   type: "shared" | "personal";
   secretKey: string;
   secretValue: string;
+  secretValueHidden: boolean;
   secretComment: string | null;
   secretPath: string;
   secretMetadata: Array<{ key: string; value: string; isEncrypted?: boolean }>;
@@ -31,7 +32,9 @@ export type StandInFault =
   | { kind: "redirect"; location: string }
   | { kind: "drop" }
   | { kind: "malformed-json" }
-  | { kind: "override-value"; secretValue: string };
+  | { kind: "override-value"; secretValue: string }
+  | { kind: "delete-approval"; approvalId?: string }
+  | { kind: "hide-secret-value" };
 
 export type InfisicalStandInOptions = {
   projectId?: string;
@@ -129,6 +132,7 @@ export class InfisicalStandIn {
       type: "shared",
       secretKey,
       secretValue,
+      secretValueHidden: false,
       secretComment: comment,
       secretPath,
       secretMetadata: [],
@@ -226,6 +230,10 @@ export class InfisicalStandIn {
     }
 
     if (method === "GET" && pathname === "/api/v4/secrets") {
+      if (query.type !== undefined) {
+        sendJson(res, 400, { statusCode: 400, message: "Unrecognized query parameter: type" });
+        return;
+      }
       const projectId = query.projectId;
       const environment = query.environment;
       const secretPath = query.secretPath ?? "/";
@@ -233,23 +241,24 @@ export class InfisicalStandIn {
         sendJson(res, 403, { statusCode: 403, message: "Forbidden project or environment" });
         return;
       }
+      const includePersonal = query.includePersonalOverrides !== "false";
       const matched = [...this.secrets.values()]
         .filter(
           (item) =>
             item.workspace === projectId &&
             item.environment === environment &&
             item.secretPath === secretPath &&
-            (!query.type || item.type === query.type),
+            (includePersonal || item.type === "shared"),
         )
         .map((item) => {
-          if (query.viewSecretValue !== "true") {
+          if (fault?.kind === "hide-secret-value" || query.viewSecretValue !== "true") {
             return { ...item, secretValue: "", secretValueHidden: true };
           }
           const secretValue =
             query.expandSecretReferences === "false"
               ? item.secretValue
               : item.secretValue.replace(/\$\{[^}]+\}/g, "[EXPANDED]");
-          return { ...item, secretValue };
+          return { ...item, secretValue, secretValueHidden: false };
         });
       sendJson(res, 200, { secrets: matched, imports: [] });
       return;
@@ -276,17 +285,20 @@ export class InfisicalStandIn {
           return;
         }
         const secret =
-          fault?.kind === "override-value"
-            ? { ...found, secretValue: fault.secretValue }
-            : query.viewSecretValue === "true"
-              ? {
-                  ...found,
-                  secretValue:
-                    query.expandSecretReferences === "false"
-                      ? found.secretValue
-                      : found.secretValue.replace(/\$\{[^}]+\}/g, "[EXPANDED]"),
-                }
-              : { ...found, secretValue: "", secretValueHidden: true };
+          fault?.kind === "hide-secret-value"
+            ? { ...found, secretValue: "", secretValueHidden: true }
+            : fault?.kind === "override-value"
+              ? { ...found, secretValue: fault.secretValue, secretValueHidden: false }
+              : query.viewSecretValue === "true"
+                ? {
+                    ...found,
+                    secretValue:
+                      query.expandSecretReferences === "false"
+                        ? found.secretValue
+                        : found.secretValue.replace(/\$\{[^}]+\}/g, "[EXPANDED]"),
+                    secretValueHidden: false,
+                  }
+                : { ...found, secretValue: "", secretValueHidden: true };
         sendJson(res, 200, { secret });
         return;
       }
@@ -318,6 +330,7 @@ export class InfisicalStandIn {
             type: body?.type === "personal" ? "personal" : "shared",
             secretKey: secretName,
             secretValue: body.secretValue,
+            secretValueHidden: false,
             secretComment: typeof body?.secretComment === "string" ? body.secretComment : null,
             secretPath,
             secretMetadata: Array.isArray(body?.secretMetadata)
@@ -327,7 +340,11 @@ export class InfisicalStandIn {
             updatedAt: now,
           };
           this.secrets.set(key, created);
-          sendJson(res, 200, { secret: created });
+          const reply =
+            fault?.kind === "hide-secret-value"
+              ? { ...created, secretValue: "", secretValueHidden: true }
+              : created;
+          sendJson(res, 200, { secret: reply });
           return;
         }
         if (method === "PATCH") {
@@ -343,6 +360,7 @@ export class InfisicalStandIn {
             ...existing,
             version: existing.version + 1,
             secretValue: body.secretValue,
+            secretValueHidden: false,
             ...(typeof body?.secretComment === "string"
               ? { secretComment: body.secretComment }
               : {}),
@@ -352,15 +370,32 @@ export class InfisicalStandIn {
             updatedAt: new Date().toISOString(),
           };
           this.secrets.set(key, updated);
-          sendJson(res, 200, { secret: updated });
+          const reply =
+            fault?.kind === "hide-secret-value"
+              ? { ...updated, secretValue: "", secretValueHidden: true }
+              : updated;
+          sendJson(res, 200, { secret: reply });
           return;
         }
         if (!existing) {
           sendJson(res, 404, { statusCode: 404, message: "Secret not found" });
           return;
         }
+        if (fault?.kind === "delete-approval") {
+          sendJson(res, 200, {
+            approval: {
+              id: fault.approvalId ?? "apr-1",
+              status: "open",
+            },
+          });
+          return;
+        }
         this.secrets.delete(key);
-        sendJson(res, 200, { secret: existing });
+        const reply =
+          fault?.kind === "hide-secret-value"
+            ? { ...existing, secretValue: "", secretValueHidden: true }
+            : existing;
+        sendJson(res, 200, { secret: reply });
         return;
       }
     }

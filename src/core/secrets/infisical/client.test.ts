@@ -67,15 +67,21 @@ describe("InfisicalClient", () => {
       }),
     });
 
-    // Verify expandSecretReferences=false, viewSecretValue=true, type=shared on GET requests.
-    const getReqs = standIn.requests.filter(
-      (r) => r.method === "GET" && r.pathname.startsWith("/api/v4/secrets"),
+    // Verify exact v4 OpenAPI query parameters on single-secret GET requests.
+    const singleGetReqs = standIn.requests.filter(
+      (r) => r.method === "GET" && r.pathname.startsWith("/api/v4/secrets/"),
     );
-    expect(getReqs.length).toBeGreaterThan(0);
-    for (const req of getReqs) {
-      expect(req.query.expandSecretReferences).toBe("false");
-      expect(req.query.viewSecretValue).toBe("true");
-      expect(req.query.type).toBe("shared");
+    expect(singleGetReqs.length).toBeGreaterThan(0);
+    for (const req of singleGetReqs) {
+      expect(req.query).toEqual({
+        projectId: standIn.projectId,
+        environment: standIn.environment,
+        secretPath: path,
+        type: "shared",
+        includeImports: "false",
+        viewSecretValue: "true",
+        expandSecretReferences: "false",
+      });
     }
 
     // Update existing secret via upsertSecret (PATCH 200).
@@ -87,6 +93,26 @@ describe("InfisicalClient", () => {
       expect(listed.secrets.find((s) => s.secretKey === "INF_V1_TEST")?.secretValue).toBe(
         "updated-payload",
       );
+      expect(listed.secrets.every((s) => s.secretValueHidden === false)).toBe(true);
+    }
+
+    // Verify exact v4 OpenAPI query parameters on listSecrets (no `type`, sends `includePersonalOverrides=false`).
+    const listReqs = standIn.requests.filter(
+      (r) => r.method === "GET" && r.pathname === "/api/v4/secrets",
+    );
+    expect(listReqs.length).toBeGreaterThan(0);
+    for (const req of listReqs) {
+      expect(req.query).toEqual({
+        projectId: standIn.projectId,
+        environment: standIn.environment,
+        secretPath: path,
+        includePersonalOverrides: "false",
+        includeImports: "false",
+        recursive: "false",
+        viewSecretValue: "true",
+        expandSecretReferences: "false",
+      });
+      expect(req.query.type).toBeUndefined();
     }
 
     // Expire token server-side and fire concurrent requests -> client re-authenticates once without wiping the fresh token.
@@ -189,6 +215,82 @@ describe("InfisicalClient", () => {
         kind: "unavailable",
       });
       expect(await badClient.listSecrets(path), field).toEqual({ kind: "unavailable" });
+      expect(await badClient.deleteSecret(path, "INF_V1_SCOPE"), field).toBe("unavailable");
+      // Stand-in deleted on the first call; re-seed so the second field checks a live 200 response too.
+      standIn.putStored(path, "INF_V1_SCOPE", "scoped-val");
     }
+  });
+
+  it("refuses DELETE 200 approval/malformed/mismatched responses while accepting confirmed secret or 204", async () => {
+    const path = "/apps/infinitary/release/vault";
+    const client = makeClient();
+    expect(await client.upsertSecret(path, "INF_V1_PROTECTED", "protected-val")).toBe("stored");
+
+    // Protection policy returning HTTP 200 { approval } must fail closed as unavailable, not removed.
+    standIn.beforeRequest = (req) =>
+      req.method === "DELETE" ? { kind: "delete-approval", approvalId: "apr-42" } : undefined;
+    expect(await client.deleteSecret(path, "INF_V1_PROTECTED")).toBe("unavailable");
+    expect(standIn.getStored(path, "INF_V1_PROTECTED")?.secretValue).toBe("protected-val");
+
+    // Malformed HTTP 200 body on DELETE fails closed as unavailable.
+    standIn.beforeRequest = (req) =>
+      req.method === "DELETE" ? { kind: "status", status: 200, body: { ok: true } } : undefined;
+    expect(await client.deleteSecret(path, "INF_V1_PROTECTED")).toBe("unavailable");
+
+    // HTTP 200 returning a different secretKey fails closed as unavailable.
+    standIn.beforeRequest = (req) =>
+      req.method === "DELETE"
+        ? {
+            kind: "status",
+            status: 200,
+            body: {
+              secret: {
+                secretKey: "OTHER_KEY",
+                secretValue: "protected-val",
+                secretValueHidden: false,
+                workspace: standIn.projectId,
+                environment: standIn.environment,
+                secretPath: path,
+              },
+            },
+          }
+        : undefined;
+    expect(await client.deleteSecret(path, "INF_V1_PROTECTED")).toBe("unavailable");
+
+    // HTTP 204 (empty body) still counts as removed.
+    const client204 = new InfisicalClient({
+      apiUrl: standIn.apiUrl,
+      projectId: standIn.projectId,
+      environment: standIn.environment,
+      loadCredentials: async () => ({
+        clientId: standIn.clientId,
+        clientSecret: Buffer.from(standIn.clientSecret, "utf8"),
+      }),
+      fetch: async (input, init) => {
+        if (init?.method === "DELETE") return new Response(null, { status: 204 });
+        return fetch(input, init);
+      },
+    });
+    standIn.beforeRequest = undefined;
+    expect(await client204.deleteSecret(path, "INF_V1_PROTECTED")).toBe("removed");
+
+    // Confirmed HTTP 200 { secret } matching key and scope removes normally.
+    expect(await client.deleteSecret(path, "INF_V1_PROTECTED")).toBe("removed");
+    expect(standIn.getStored(path, "INF_V1_PROTECTED")).toBeUndefined();
+  });
+
+  it("fails closed on secretValueHidden=true across getSecret, listSecrets, upsertSecret, and deleteSecret", async () => {
+    const path = "/apps/infinitary/release/vault";
+    const client = makeClient();
+    expect(await client.upsertSecret(path, "INF_V1_HIDDEN", "real-value")).toBe("stored");
+
+    standIn.beforeRequest = (req) =>
+      req.pathname.startsWith("/api/v4/secrets") ? { kind: "hide-secret-value" } : undefined;
+
+    expect(await client.getSecret(path, "INF_V1_HIDDEN")).toEqual({ kind: "unavailable" });
+    expect(await client.listSecrets(path)).toEqual({ kind: "unavailable" });
+    expect(await client.upsertSecret(path, "INF_V1_HIDDEN", "updated")).toBe("uncertain");
+    expect(await client.upsertSecret(path, "INF_V1_HIDDEN_NEW", "fresh")).toBe("uncertain");
+    expect(await client.deleteSecret(path, "INF_V1_HIDDEN")).toBe("unavailable");
   });
 });

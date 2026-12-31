@@ -22,6 +22,7 @@ const loginResponseSchema = z.object({
 const secretItemSchema = z.object({
   secretKey: z.string().min(1),
   secretValue: z.string(),
+  secretValueHidden: z.boolean().optional(),
   version: z.number().int().nonnegative().optional(),
   secretComment: z.string().nullable().optional(),
   secretPath: z.string().optional(),
@@ -108,6 +109,7 @@ export class InfisicalClient {
   }
 
   private itemMatchesScope(item: InfisicalSecretItem, secretPath: string): boolean {
+    if (item.secretValueHidden === true) return false;
     if (item.workspace !== undefined && item.workspace !== this.options.projectId) return false;
     if (item.projectId !== undefined && item.projectId !== this.options.projectId) return false;
     if (item.environment !== undefined && item.environment !== this.options.environment) {
@@ -122,13 +124,25 @@ export class InfisicalClient {
     return true;
   }
 
+  private parseScopedSecret(
+    json: unknown,
+    secretPath: string,
+    secretName: string,
+  ): InfisicalSecretItem | undefined {
+    const parsed = singleSecretResponseSchema.safeParse(json);
+    if (!parsed.success) return undefined;
+    if (parsed.data.secret.secretKey !== secretName) return undefined;
+    if (!this.itemMatchesScope(parsed.data.secret, secretPath)) return undefined;
+    return parsed.data.secret;
+  }
+
   async listSecrets(secretPath: string): Promise<InfisicalSecretList> {
     if (!isValidSecretPath(secretPath)) return { kind: "unavailable" };
     const query = new URLSearchParams({
       projectId: this.options.projectId,
       environment: this.options.environment,
       secretPath,
-      type: "shared",
+      includePersonalOverrides: "false",
       includeImports: "false",
       recursive: "false",
       viewSecretValue: "true",
@@ -155,6 +169,7 @@ export class InfisicalClient {
       environment: this.options.environment,
       secretPath,
       type: "shared",
+      includeImports: "false",
       viewSecretValue: "true",
       expandSecretReferences: "false",
     });
@@ -163,15 +178,9 @@ export class InfisicalClient {
     if (outcome.kind !== "response") return { kind: "unavailable" };
     if (outcome.status === 404) return { kind: "absent" };
     if (outcome.status !== 200) return { kind: "unavailable" };
-    const parsed = singleSecretResponseSchema.safeParse(outcome.json);
-    if (
-      !parsed.success ||
-      parsed.data.secret.secretKey !== secretName ||
-      !this.itemMatchesScope(parsed.data.secret, secretPath)
-    ) {
-      return { kind: "unavailable" };
-    }
-    return { kind: "value", secret: parsed.data.secret };
+    const secret = this.parseScopedSecret(outcome.json, secretPath, secretName);
+    if (!secret) return { kind: "unavailable" };
+    return { kind: "value", secret };
   }
 
   async upsertSecret(
@@ -195,7 +204,7 @@ export class InfisicalClient {
     if (patched.kind === "no-auth") return "unavailable";
     if (patched.kind === "transport-error") return "uncertain";
     if (patched.status === 200) {
-      return singleSecretResponseSchema.safeParse(patched.json).success ? "stored" : "uncertain";
+      return this.parseScopedSecret(patched.json, secretPath, secretName) ? "stored" : "uncertain";
     }
     if (patched.status >= 500) return "uncertain";
     if (patched.status !== 404) return "unavailable";
@@ -204,7 +213,7 @@ export class InfisicalClient {
     if (created.kind === "no-auth") return "unavailable";
     if (created.kind === "transport-error") return "uncertain";
     if (created.status === 200 || created.status === 201) {
-      return singleSecretResponseSchema.safeParse(created.json).success ? "stored" : "uncertain";
+      return this.parseScopedSecret(created.json, secretPath, secretName) ? "stored" : "uncertain";
     }
     // Handle a concurrent creator racing between PATCH 404 and POST.
     if (created.status === 400 || created.status === 409) {
@@ -212,7 +221,9 @@ export class InfisicalClient {
       if (retried.kind === "no-auth") return "unavailable";
       if (retried.kind === "transport-error") return "uncertain";
       if (retried.status === 200) {
-        return singleSecretResponseSchema.safeParse(retried.json).success ? "stored" : "uncertain";
+        return this.parseScopedSecret(retried.json, secretPath, secretName)
+          ? "stored"
+          : "uncertain";
       }
       return retried.status >= 500 ? "uncertain" : "unavailable";
     }
@@ -231,7 +242,14 @@ export class InfisicalClient {
     const outcome = await this.authorizedFetch(url, { method: "DELETE", body });
     if (outcome.kind !== "response") return "unavailable";
     if (outcome.status === 404) return "absent";
-    if (outcome.status === 200 || outcome.status === 204) return "removed";
+    if (outcome.status === 204) return "removed";
+    if (outcome.status === 200) {
+      // HTTP 200 returns `{ approval }` when a protection policy intercepts deletion;
+      // treat only a confirmed `{ secret }` matching this key and scope as removed.
+      return this.parseScopedSecret(outcome.json, secretPath, secretName)
+        ? "removed"
+        : "unavailable";
+    }
     return "unavailable";
   }
 
