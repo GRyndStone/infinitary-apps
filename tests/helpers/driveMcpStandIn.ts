@@ -277,7 +277,11 @@ export function driveMcpServer(world: DriveWorld): McpServer {
       if (scope) return scope;
       const file = find(fileId);
       if (!file) return refused(`File not found: ${fileId}.`);
-      const view = { title: file.title, viewUrl: described(file).viewUrl };
+      const view = {
+        title: file.title,
+        viewUrl: described(file).viewUrl,
+        ...(file.etag ? { etag: file.etag } : {}),
+      };
       return text(
         file.text === undefined
           ? { ...view, textFormattingNotSupported: true }

@@ -175,7 +175,7 @@ export const DRIVE_ACTIONS: readonly IntegrationActionSpec[] = [
     effect: "reads",
     // i18n-exempt: served to the crew, which stays English
     description:
-      "Search the captain's Google Drive. name finds files whose name contains the words; words finds them in a file's name or text; folder, a folder's id, keeps files anywhere inside it; type is document, spreadsheet, presentation, folder, pdf or image. Give at least one. max is how many files to list (at most 100 at a time); page continues from an answer's next_page, given with the same name, words, folder and type as the search that answered it. Each file comes with its id, name, type, owner, last change, size and link. read_file reads one; save_file saves one.",
+      "Search the captain's Google Drive. name finds files whose name contains the words; words finds them in a file's name or text; folder, a folder's id, keeps files anywhere inside it; type is document, spreadsheet, presentation, folder, pdf or image. Give at least one. max is how many files to list (at most 100 at a time); page continues from an answer's next_page, given with the same name, words, folder and type as the search that answered it. Each file comes with its id, name, type, owner, last change, size, link and optional etag. read_file reads one; save_file saves one.",
     input: z
       .strictObject({
         name: searchWordsSchema.optional(),
@@ -199,7 +199,7 @@ export const DRIVE_ACTIONS: readonly IntegrationActionSpec[] = [
     label: "Read a Drive file",
     effect: "reads",
     // i18n-exempt: served to the crew, which stays English
-    description: `Read one Drive file as text by its id: a Google Doc, Sheet or Slides deck, a PDF, an Office file, a text file or an image Google can read. The answer names the file and its link, and its text, cut after ${servedNumber(DRIVE_READ_CHARS)} characters, when cut says so. A file Google reads no text from answers so; save_file saves it whole.`,
+    description: `Read one Drive file as text by its id: a Google Doc, Sheet or Slides deck, a PDF, an Office file, a text file or an image Google can read. The answer names the file, its link and optional etag, and its text, cut after ${servedNumber(DRIVE_READ_CHARS)} characters, when cut says so. A file Google reads no text from answers so; save_file saves it whole.`,
     input: z.strictObject({ id: fileIdSchema }),
   },
   {
@@ -378,6 +378,7 @@ function listed(file: DriveFile) {
     ...(file.modifiedTime ? { modified: file.modifiedTime } : {}),
     ...(file.fileSize ? { size: Number(file.fileSize) } : {}),
     ...(file.viewUrl ? { link: file.viewUrl } : {}),
+    ...(typeof file.etag === "string" && file.etag ? { etag: file.etag } : {}),
     ...(file.sharedDriveId ? { shared_drive: file.sharedDriveId } : {}),
   };
 }
@@ -553,6 +554,7 @@ export async function runDriveAction(
         id,
         ...(typeof body.title === "string" ? { name: body.title } : {}),
         ...(typeof body.viewUrl === "string" ? { link: body.viewUrl } : {}),
+        ...(typeof body.etag === "string" && body.etag ? { etag: body.etag } : {}),
       };
       if (body.textFormattingNotSupported === true || !text)
         return answer({

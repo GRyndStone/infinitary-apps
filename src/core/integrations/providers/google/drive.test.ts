@@ -670,4 +670,66 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
     expect(world.tasks.get("task-1")?.delivery?.writeAsks ?? []).toEqual([]);
     expect(world.google.calls("drive")).toEqual([]);
   });
+
+  // INA-26 audit polish: surface optional etag in search_files and read_file when Drive MCP returns it.
+  it("surfaces optional etag in search_files and read_file when Drive MCP returns it and omits it when absent", async () => {
+    const world = await signedIn();
+    world.google.files.set("1EtAgTeXt", {
+      id: "1EtAgTeXt",
+      title: "Tagged notes.txt",
+      mimeType: "text/plain",
+      owner: "ada.park@gmail.com",
+      modifiedTime: "2026-10-22T10:00:00.000Z",
+      etag: "etag-text-01",
+      text: "Hello with etag",
+      bytes: Buffer.from("Hello with etag"),
+    });
+    world.google.files.set("1EtAgBiN", {
+      id: "1EtAgBiN",
+      title: "Tagged photo.jpg",
+      mimeType: "image/jpeg",
+      owner: "ada.park@gmail.com",
+      modifiedTime: "2026-10-22T10:05:00.000Z",
+      etag: "etag-bin-02",
+      bytes: Buffer.from([0xff, 0xd8, 0xff]),
+    });
+
+    const foundTagged = parsed(
+      (await call(world, "search_files", { name: "Tagged", max: 10 })).text,
+    );
+    expect(foundTagged.files).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "1EtAgTeXt", etag: "etag-text-01" }),
+        expect.objectContaining({ id: "1EtAgBiN", etag: "etag-bin-02" }),
+      ]),
+    );
+
+    const foundUntagged = parsed(
+      (await call(world, "search_files", { name: "October shoot shot list", max: 5 })).text,
+    );
+    const untaggedFile = (foundUntagged.files as Record<string, unknown>[])[0];
+    expect(untaggedFile?.id).toBe("1DoCsHoTlIsT");
+    expect("etag" in (untaggedFile ?? {})).toBe(false);
+
+    const readTagged = parsed((await call(world, "read_file", { id: "1EtAgTeXt" })).text);
+    expect(readTagged).toEqual({
+      id: "1EtAgTeXt",
+      name: "Tagged notes.txt",
+      link: "https://drive.google.com/file/d/1EtAgTeXt/view",
+      etag: "etag-text-01",
+      content: "Hello with etag",
+    });
+
+    const readBinTagged = parsed((await call(world, "read_file", { id: "1EtAgBiN" })).text);
+    expect(readBinTagged).toEqual({
+      id: "1EtAgBiN",
+      name: "Tagged photo.jpg",
+      link: "https://drive.google.com/file/d/1EtAgBiN/view",
+      etag: "etag-bin-02",
+      note: "Drive reads no text from this file. save_file saves it whole.",
+    });
+
+    const readUntagged = parsed((await call(world, "read_file", { id: "1DoCsHoTlIsT" })).text);
+    expect("etag" in readUntagged).toBe(false);
+  });
 });
