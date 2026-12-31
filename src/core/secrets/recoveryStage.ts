@@ -12,7 +12,7 @@ import {
   hasSecretHomeRecords,
   openSecretHome,
 } from "./recoveryHome";
-import { SecretVault } from "./vault";
+import { SecretVault, type VaultStorageFactory, vaultStorageKey } from "./vault";
 
 /** A private staging capability, never serialized or supplied by a caller's data. */
 export type StagedRecovery = {
@@ -35,10 +35,13 @@ export async function stageRecovery(
   history: JournalSnapshot,
   now: number,
   devices: ApprovalDevice[] = [],
+  vaultStorage?: VaultStorageFactory,
 ): Promise<StagedRecovery> {
   const generation = randomUUID();
   const parent = join(base, "recovered");
   const dir = join(parent, generation);
+  const storage = vaultStorage?.(dir, generation);
+  const stagedKeys: string[] = [];
   const slots = new Map<CustodySlot, Buffer>();
   const staging: SecretCustody = {
     read: async (slot) => {
@@ -60,7 +63,12 @@ export async function stageRecovery(
     for (const bytes of slots.values()) bytes.fill(0);
     slots.clear();
     // After any native attempt, retain the stage: an unknown response may have committed it.
-    if (created && !attempted) await rm(dir, { recursive: true, force: true });
+    if (created && !attempted) {
+      if (storage) {
+        for (const key of stagedKeys) await storage.remove(key).catch(() => {});
+      }
+      await rm(dir, { recursive: true, force: true });
+    }
   };
   try {
     await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -76,10 +84,11 @@ export async function stageRecovery(
       (await authority.save(authority.proposal({ rules: [], devices }).authority)) !== "stored"
     )
       throw new Error("Recovery staging unavailable.");
-    const vault = new SecretVault(dir, keys, () => now);
+    const vault = new SecretVault(dir, keys, () => now, storage);
     for (const entry of contents?.values ?? []) {
       const bytes = Buffer.from(entry.value, "base64");
       try {
+        stagedKeys.push(vaultStorageKey(entry.ref));
         await vault.put(entry.ref, entry.label, bytes, {
           discoverable: entry.discoverable,
           environment: entry.environment,
@@ -116,7 +125,10 @@ export async function stageRecovery(
         })),
       },
     );
-    if ((contents?.values.length ?? 0) > 0) await syncDirectory(join(dir, "values"), "required");
+    if ((contents?.values.length ?? 0) > 0) {
+      if (storage) await storage.syncDirectory?.();
+      else await syncDirectory(join(dir, "values"), "required");
+    }
     await syncDirectory(dir, "required");
     await syncDirectory(parent, "required");
     await syncDirectory(base, "required");
@@ -145,12 +157,13 @@ export async function openRecoveryHistory(
   dir: string,
   custody: SecretCustody,
   now: () => number,
+  vaultStorage?: VaultStorageFactory,
 ): Promise<JournalSnapshot | "locked" | "unavailable"> {
   const home = await openSecretHome(dir, custody);
   if (typeof home === "string") return home === "lost" ? { entries: [], recovered: [] } : home;
   const keys = await RootKeys.open(home.custody, {
     initialize: false,
-    hasRecords: await hasSecretHomeRecords(dir),
+    hasRecords: await hasSecretHomeRecords(dir, vaultStorage),
   });
   if (typeof keys === "string")
     return keys === "lost" || keys === "uninitialized" ? { entries: [], recovered: [] } : keys;

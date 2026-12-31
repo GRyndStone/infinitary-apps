@@ -21,6 +21,8 @@ import {
   recoveryDigest,
 } from "./recoveryWindow";
 
+import type { VaultStorageFactory } from "./vault";
+
 export type Replacement =
   | { operation: "standby"; files: StandbyFiles; replaceOwn: boolean }
   | { operation: "restore-recovery"; files: RecoveryFiles }
@@ -34,6 +36,7 @@ export async function replaceSecretHome(
   host: {
     dir: string;
     custody: SecretCustody;
+    vaultStorage?: VaultStorageFactory;
     authentication?: FreshAuthentication;
     ready?: { authority: ProtectedAuthority; journal: UseJournal };
     now: () => number;
@@ -115,9 +118,9 @@ export async function replaceSecretHome(
         ? { entries: [], recovered: [] }
         : ready
           ? await ready.journal.snapshot()
-          : await openRecoveryHistory(dir, custody, now);
+          : await openRecoveryHistory(dir, custody, now, host.vaultStorage);
     if (typeof history === "string") return history;
-    stage = await stageRecovery(dir, contents, history, now(), standby?.devices);
+    stage = await stageRecovery(dir, contents, history, now(), standby?.devices, host.vaultStorage);
     if (window && !window.active()) return "refused";
     const result = await stage.commit(custody, expected);
     if (result === "committed" || result === "unknown") host.retire();

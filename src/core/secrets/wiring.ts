@@ -162,6 +162,8 @@ export function startSecrets(options: {
             ProtectedSecrets.open({
               dir: join(userData, "secrets"),
               custody: host.custody,
+              ...(host.prepareStore ? { prepareStore: host.prepareStore } : {}),
+              ...(host.vaultStorage ? { vaultStorage: host.vaultStorage } : {}),
               ...(host.authentication ? { authentication: host.authentication } : {}),
               environment: hostEnv,
               workingCopy: (task) => workingCopyOf(tasks.get(task), options.worktreesDir),
