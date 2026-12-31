@@ -1,3 +1,4 @@
+import { formatNumber } from "@shared/i18n/format";
 import * as m from "@shared/i18n/messages.generated";
 import {
   GOOGLE_DRIVE_ID_PATTERN,
@@ -102,7 +103,7 @@ export function GoogleProtectedDriveFolders({
     if (next.length > GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX) {
       setError(
         m.integrationsGoogleProtectedDriveLimit({
-          max: String(GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX),
+          max: formatNumber(GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX),
         }),
       );
       return;
