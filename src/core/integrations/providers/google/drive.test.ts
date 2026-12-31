@@ -12,6 +12,7 @@ import {
 } from "../../../../../tests/helpers/googleWorld";
 import { allowIntegrationReads } from "../../../../../tests/helpers/integrationApprovals";
 import { GOOGLE_SCOPES } from "./client";
+import { DRIVE_UPLOAD_BYTES } from "./drive";
 
 /**
  * INF-7012's approved plan, piece 2: Drive joins the Google row through
@@ -315,5 +316,357 @@ describe("Drive on the Google row", () => {
       link: `https://console.cloud.google.com/flows/enableapi?apiid=drivemcp.googleapis.com&project=${STAND_IN_PROJECT}&authuser=ada.park%40gmail.com`,
     });
     expect(mcp).not.toHaveProperty("services");
+  });
+});
+
+describe("Drive write and reversible Trash actions on the Google row", () => {
+  it("creates folders, uploads raw text files without Docs conversion, uploads revisions with etag, copies, updates metadata, and reversibly trashes after Infinitary approval", async () => {
+    const world = await signedIn();
+    const row = () => world.integrations.view().integrations.find((entry) => entry.id === "google");
+    for (const action of [
+      "create_folder",
+      "upload_file",
+      "upload_file_revision",
+      "copy_file",
+      "update_file",
+    ])
+      expect(row()?.actions.find((a) => a.name === action)).toMatchObject({
+        effect: "changes",
+        rule: "allow",
+      });
+    expect(row()?.actions.find((a) => a.name === "trash_file")).toMatchObject({
+      effect: "changes",
+      destructive: true,
+      rule: "ask",
+    });
+
+    // 1. create_folder at root and nested inside it.
+    const folder = parsed(
+      (await call(world, "create_folder", { title: "Deliverables", folder: "1FoLdEr0rtiz" })).text,
+    );
+    const folderId = String(folder.id);
+    expect(folder).toMatchObject({
+      id: folderId,
+      name: "Deliverables",
+      type: "application/vnd.google-apps.folder",
+      folder: "1FoLdEr0rtiz",
+      link: `https://drive.google.com/file/d/${folderId}/view`,
+    });
+    expect(world.google.calls("drive").at(-1)).toMatchObject({
+      tool: "create_file",
+      args: {
+        title: "Deliverables",
+        contentMimeType: "application/vnd.google-apps.folder",
+        parentId: "1FoLdEr0rtiz",
+      },
+    });
+
+    // 2. upload_file (inline text) preserves raw MIME type via disableConversionToGoogleType: true.
+    const uploaded = parsed(
+      (
+        await call(world, "upload_file", {
+          title: "manifest.json",
+          text: '{"version":1}',
+          mime_type: "application/json",
+          folder: folderId,
+        })
+      ).text,
+    );
+    const fileId = String(uploaded.id);
+    expect(uploaded).toMatchObject({
+      id: fileId,
+      name: "manifest.json",
+      type: "application/json",
+      folder: folderId,
+      link: `https://drive.google.com/file/d/${fileId}/view`,
+    });
+    expect(typeof uploaded.etag).toBe("string");
+    expect(world.google.calls("drive").at(-1)).toMatchObject({
+      tool: "create_file",
+      args: {
+        title: "manifest.json",
+        contentMimeType: "application/json",
+        textContent: '{"version":1}',
+        disableConversionToGoogleType: true,
+        parentId: folderId,
+      },
+    });
+    expect(world.google.files.get(fileId)).toMatchObject({
+      mimeType: "application/json",
+      text: '{"version":1}',
+    });
+
+    // 3. upload_file_revision propagates optional etag and refuses stale etag.
+    const firstEtag = String(uploaded.etag);
+    const rev = parsed(
+      (
+        await call(world, "upload_file_revision", {
+          id: fileId,
+          text: '{"version":2}',
+          mime_type: "application/json",
+          etag: firstEtag,
+        })
+      ).text,
+    );
+    expect(rev).toMatchObject({
+      id: fileId,
+      type: "application/json",
+      link: `https://drive.google.com/file/d/${fileId}/view`,
+    });
+    expect(typeof rev.revision).toBe("string");
+    expect(typeof rev.etag).toBe("string");
+    expect(rev.etag).not.toBe(firstEtag);
+    expect(world.google.calls("drive").at(-1)).toMatchObject({
+      tool: "upload_file_revision",
+      args: {
+        fileId,
+        contentMimeType: "application/json",
+        textContent: '{"version":2}',
+        etag: firstEtag,
+      },
+    });
+    const staleRev = await call(world, "upload_file_revision", {
+      id: fileId,
+      text: '{"version":3}',
+      mime_type: "application/json",
+      etag: firstEtag,
+    });
+    expect(staleRev.refused).toBe("refused");
+    expect(staleRev.text).toContain("FAILED_PRECONDITION");
+
+    // 4. copy_file with new title and folder.
+    const copied = parsed(
+      (
+        await call(world, "copy_file", {
+          id: fileId,
+          title: "manifest-copy.json",
+          folder: "1FoLdEr0rtiz",
+        })
+      ).text,
+    );
+    const copyId = String(copied.id);
+    expect(copied).toMatchObject({
+      id: copyId,
+      name: "manifest-copy.json",
+      type: "application/json",
+      folder: "1FoLdEr0rtiz",
+    });
+    expect(world.google.calls("drive").at(-1)).toMatchObject({
+      tool: "copy_file",
+      args: { fileId, title: "manifest-copy.json", parentId: "1FoLdEr0rtiz" },
+    });
+
+    // 5. update_file renames, moves, sets description and starred, and enforces etag.
+    const currentEtag = String(rev.etag);
+    const updated = parsed(
+      (
+        await call(world, "update_file", {
+          id: fileId,
+          title: "manifest-v2.json",
+          folder: "1FoLdEr0rtiz",
+          description: "Current release manifest",
+          starred: true,
+          etag: currentEtag,
+        })
+      ).text,
+    );
+    expect(updated).toMatchObject({
+      id: fileId,
+      name: "manifest-v2.json",
+      folder: "1FoLdEr0rtiz",
+      description: "Current release manifest",
+      starred: true,
+    });
+    expect(world.google.calls("drive").at(-1)).toMatchObject({
+      tool: "update_file",
+      args: {
+        fileId,
+        title: "manifest-v2.json",
+        parentId: "1FoLdEr0rtiz",
+        description: "Current release manifest",
+        starred: true,
+        etag: currentEtag,
+      },
+    });
+    const staleUpdate = await call(world, "update_file", {
+      id: fileId,
+      title: "stale.json",
+      etag: currentEtag,
+    });
+    expect(staleUpdate.refused).toBe("refused");
+    expect(staleUpdate.text).toContain("FAILED_PRECONDITION");
+
+    // 6. trash_file waits for Infinitary approval card by default, then moves to reversible Trash.
+    const callsBeforeTrash = world.google.calls("drive").length;
+    const asked = await call(world, "trash_file", { id: copyId });
+    expect(asked.refused).toBe("refused");
+    expect(world.google.calls("drive")).toHaveLength(callsBeforeTrash);
+    const ask = world.tasks.get("task-1")?.delivery?.writeAsks?.[0];
+    expect(ask).toMatchObject({ kind: "integration", action: "trash_file", always: "none" });
+    const trashed = await world.integrations.sendAsk("task-1", ask?.id ?? "", "once");
+    expect(trashed.outcome).toEqual({ kind: "ran" });
+    expect(parsed(trashed.answer ?? "")).toEqual({
+      id: copyId,
+      trashed: true,
+      link: `https://drive.google.com/file/d/${copyId}/view`,
+    });
+    expect(world.google.files.get(copyId)?.trashed).toBe(true);
+    // Trashed item is hidden from ordinary search_files (trashed = false).
+    const afterTrash = parsed(
+      (await call(world, "search_files", { name: "manifest-copy.json", max: 10 })).text,
+    );
+    expect(afterTrash.files).toEqual([]);
+  });
+
+  it("never exposes sharing or permanent delete actions and rejects forbidden metadata fields across every Drive write action", async () => {
+    const world = await signedIn();
+    const names =
+      world.integrations
+        .view()
+        .integrations.find((entry) => entry.id === "google")
+        ?.actions.map((a) => a.name) ?? [];
+    for (const forbidden of [
+      "share_file",
+      "delete_file",
+      "empty_trash",
+      "permanently_delete",
+      "update_permissions",
+    ])
+      expect(names).not.toContain(forbidden);
+
+    const forbiddenFields = [
+      ["writersCanShare", true],
+      ["inheritedPermissionsDisabled", true],
+      ["downloadRestriction", { restrictedReader: true }],
+      ["permissions", []],
+      ["trashed", true],
+      ["readOnly", true],
+      ["readOnlyReason", "locked"],
+      ["addAppProperties", []],
+      ["upsertAppProperties", []],
+      ["removeAppProperties", []],
+    ] as const;
+
+    const validInputs: [string, Record<string, unknown>][] = [
+      ["create_folder", { title: "Folder" }],
+      ["upload_file", { title: "a.txt", text: "hi" }],
+      ["upload_file_revision", { id: "1InVoIcE2214", text: "hi" }],
+      ["copy_file", { id: "1InVoIcE2214" }],
+      ["update_file", { id: "1InVoIcE2214", title: "Renamed.pdf" }],
+      ["trash_file", { id: "1InVoIcE2214" }],
+    ];
+
+    const driveBefore = world.google.calls("drive").length;
+    for (const [action, base] of validInputs) {
+      expect(names).toContain(action);
+      for (const [field, value] of forbiddenFields) {
+        const res = await call(world, action, { ...base, [field]: value });
+        expect(res.refused, `${action} with ${field}`).toBe("invalid");
+        expect(res.text, `${action} with ${field}`).toContain("That input does not fit");
+      }
+    }
+    expect(world.google.calls("drive")).toHaveLength(driveBefore);
+  });
+
+  it("rejects zero-byte, ambiguous, and oversized inline payloads before calling Drive MCP, naming exact bytes, limit, and alternative path", async () => {
+    const world = await signedIn();
+    const driveBefore = world.google.calls("drive").length;
+
+    // Empty string rejected on upload_file and upload_file_revision.
+    expect(await call(world, "upload_file", { title: "empty.txt", text: "" })).toMatchObject({
+      refused: "invalid",
+    });
+    expect(
+      await call(world, "upload_file_revision", { id: "1InVoIcE2214", text: "" }),
+    ).toMatchObject({ refused: "invalid" });
+
+    // Both text and source, neither text nor source, missing title for text, empty update_file.
+    expect(
+      await call(world, "upload_file", {
+        title: "both.txt",
+        text: "abc",
+        source: "home:/tmp/a.txt",
+      }),
+    ).toMatchObject({ refused: "invalid" });
+    expect(await call(world, "upload_file", { title: "neither.txt" })).toMatchObject({
+      refused: "invalid",
+    });
+    expect(await call(world, "upload_file", { text: "no title" })).toMatchObject({
+      refused: "invalid",
+    });
+    expect(await call(world, "update_file", { id: "1InVoIcE2214" })).toMatchObject({
+      refused: "invalid",
+    });
+
+    // Oversized UTF-8 text (multi-byte characters where byteLength > DRIVE_UPLOAD_BYTES).
+    const multiByteChar = "🚀"; // 4 UTF-8 bytes
+    const overText = multiByteChar.repeat(Math.floor(DRIVE_UPLOAD_BYTES / 4) + 1);
+    const overBytes = Buffer.byteLength(overText, "utf8");
+    expect(overBytes).toBeGreaterThan(DRIVE_UPLOAD_BYTES);
+
+    for (const [action, input] of [
+      ["upload_file", { title: "big.txt", text: overText }],
+      ["upload_file_revision", { id: "1InVoIcE2214", text: overText }],
+    ] as const) {
+      const res = await call(world, action, input);
+      expect(res.refused, action).toBe("refused");
+      expect(res.text).toContain(String(overBytes));
+      expect(res.text).toContain(String(DRIVE_UPLOAD_BYTES));
+      expect(res.text.toLowerCase()).toContain("google drive");
+    }
+
+    expect(world.google.calls("drive")).toHaveLength(driveBefore);
+  });
+
+  it("relays GoogleAsksToConfirm unaltered on Drive write calls and refuses mutating unknown outcomes without silent retries", async () => {
+    const world = await signedIn();
+    world.google.knobs.confirm.add("create_file");
+
+    const held = await call(world, "create_folder", { title: "Needs Confirm" });
+    expect(held.refused).toBe("refused");
+    const ask = world.tasks.get("task-1")?.delivery?.writeAsks?.[0];
+    expect(ask).toMatchObject({
+      kind: "integration",
+      action: "create_folder",
+      confirm: expect.objectContaining({
+        asker: "Google Drive",
+        tool: "create_file",
+      }),
+    });
+    const allowed = await world.integrations.sendAsk("task-1", ask?.id ?? "", "once", "ALLOW_ONCE");
+    expect(allowed.outcome).toEqual({ kind: "ran" });
+    const created = parsed(allowed.answer ?? "");
+    expect(created).toMatchObject({ name: "Needs Confirm" });
+
+    // Unknown outcome on mutating call (connection drop after Drive took the mutation).
+    world.google.knobs.confirm.delete("create_file");
+    world.google.knobs.afterTaking.push("drop");
+    const dropped = await call(world, "update_file", {
+      id: String(created.id),
+      title: "Dropped Rename",
+    });
+    expect(dropped.refused).toBe("refused");
+    expect(dropped.text).toContain("has an unknown outcome");
+    expect(dropped.text).toContain("Do not repeat this call");
+    // Only one update_file call was sent (never retried).
+    expect(world.google.calls("drive").filter((c) => c.tool === "update_file")).toHaveLength(1);
+  });
+
+  it("refuses all new Drive write actions before any card when the sign-in left Drive out", async () => {
+    const world = await signedIn(GOOGLE_SCOPES.filter((scope) => scope !== DRIVE));
+    for (const [action, input] of [
+      ["create_folder", { title: "New" }],
+      ["upload_file", { title: "a.txt", text: "hello" }],
+      ["upload_file_revision", { id: "1InVoIcE2214", text: "hello" }],
+      ["copy_file", { id: "1InVoIcE2214" }],
+      ["update_file", { id: "1InVoIcE2214", title: "b.txt" }],
+      ["trash_file", { id: "1InVoIcE2214" }],
+    ] as const) {
+      const res = await call(world, action, input);
+      expect(res.refused, action).toBe("refused");
+      expect(res.text).toContain("Drive, Docs and Sheets were not added");
+    }
+    expect(world.tasks.get("task-1")?.delivery?.writeAsks ?? []).toEqual([]);
+    expect(world.google.calls("drive")).toEqual([]);
   });
 });

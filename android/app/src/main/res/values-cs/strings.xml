@@ -3609,6 +3609,12 @@
     <string name="integrationsGoogleClientFileIncomplete">V tomto souboru klienta chybí ID klienta nebo tajný klíč klienta. Stáhněte ho znovu ze stránky Google.</string>
     <string name="integrationsGoogleClientFileNotJson">Tohle není soubor klienta Google. Na stránce Google stáhněte soubor svého klienta tlačítkem „Download JSON“ a pak ho přetáhněte sem.</string>
     <string name="integrationsGoogleClientFileWeb">Tento soubor patří klientovi webové aplikace. Na stránce Google vytvořte klienta typu „Desktop app“ a pak sem přetáhněte jeho soubor.</string>
+    <string name="integrationsGoogleDriveActionCopyFile">Zkopírovat soubor na Disku</string>
+    <string name="integrationsGoogleDriveActionCreateFolder">Vytvořit složku na Disku</string>
+    <string name="integrationsGoogleDriveActionTrashFile">Přesunout soubor na Disku do koše</string>
+    <string name="integrationsGoogleDriveActionUpdateFile">Upravit soubor na Disku</string>
+    <string name="integrationsGoogleDriveActionUploadFile">Nahrát soubor na Disk</string>
+    <string name="integrationsGoogleDriveActionUploadFileRevision">Nahrát novou verzi souboru na Disku</string>
     <string name="integrationsGoogleExchangeOperation">Dokončit přihlášení Google pomocí vašeho vlastního klienta Google</string>
     <string name="integrationsGoogleExchangeReason">Aplikace Infinitary dokončí vaše přihlášení Google pomocí vašeho vlastního klienta Google.</string>
     <string name="integrationsGoogleExchangeResult">Nové přihlášení Google, uložené v Tajných údajích a v paměti aplikace</string>

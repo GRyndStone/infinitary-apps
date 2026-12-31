@@ -3070,6 +3070,12 @@ integrationsGoogleChecking
 integrationsGoogleClientFileIncomplete		
 integrationsGoogleClientFileNotJson		
 integrationsGoogleClientFileWeb		
+integrationsGoogleDriveActionCopyFile		
+integrationsGoogleDriveActionCreateFolder		
+integrationsGoogleDriveActionTrashFile		
+integrationsGoogleDriveActionUpdateFile		
+integrationsGoogleDriveActionUploadFile		
+integrationsGoogleDriveActionUploadFileRevision		
 integrationsGoogleExchangeOperation		
 integrationsGoogleExchangeReason		
 integrationsGoogleExchangeResult		

@@ -203,12 +203,11 @@ export function recipientsScope(input: unknown): IntegrationScope {
 }
 
 /**
- * A change to one Google Doc or Sheet, by its Drive id: one allowance
- * covers one document or one spreadsheet (INF-6447, as a calendar's covers
- * one calendar).
+ * A change to one Google Drive file, Doc or Sheet, by its Drive id: one
+ * allowance covers one item (INF-6447, as a calendar's covers one calendar).
  */
 export function googleFileScope(
-  kind: "document" | "spreadsheet",
+  kind: "document" | "spreadsheet" | "file",
 ): (input: unknown) => IntegrationScope {
   return (input) => {
     const { id } = input as { id: string };
@@ -217,9 +216,9 @@ export function googleFileScope(
   };
 }
 
-/** A new Google Doc or Sheet, by the Drive folder it is made in: the top of My Drive when none is named. */
+/** A new Google Drive folder, file, Doc or Sheet, by the Drive folder it is made in: the top of My Drive when none is named. */
 export function newGoogleFileScope(
-  kind: "document" | "spreadsheet",
+  kind: "document" | "spreadsheet" | "folder" | "file",
 ): (input: unknown) => IntegrationScope {
   return (input) => {
     const { folder } = input as { folder?: string };
@@ -228,5 +227,32 @@ export function newGoogleFileScope(
       // i18n-exempt: a scope's English words, which the crew is told and a card's task line quotes
       words: folder ? `new ${kind}s in the Drive folder ${folder}` : `new ${kind}s in My Drive`,
     };
+  };
+}
+
+/** A copy of one Google Drive file into an optional destination folder. */
+export function googleCopyScope(input: unknown): IntegrationScope {
+  const { id, folder } = input as { id: string; folder?: string };
+  // i18n-exempt: a scope's English words, which the crew is told and a card's task line quotes
+  return {
+    key: folder ? `${id}:${folder}` : id,
+    words: folder
+      ? `copies of Drive file ${id} in the Drive folder ${folder}`
+      : `copies of Drive file ${id}`,
+  };
+}
+
+/**
+ * Moving one Drive file or folder to reversible Trash: marked as a removal so
+ * `lastingYes()` returns `"none"` and no Trash approval card offers a lasting
+ * Always allow grant.
+ */
+export function driveTrashScope(input: unknown): IntegrationScope {
+  const { id } = input as { id: string };
+  // i18n-exempt: a scope's English words, which the crew is told and a card's task line quotes
+  return {
+    key: `trash ${id}`,
+    words: `moving Drive item ${id} to Trash`,
+    place: { size: "outside", path: id, removes: true },
   };
 }

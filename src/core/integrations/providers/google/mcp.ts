@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   type CallToolResult,
   Client,
@@ -248,6 +249,17 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/**
+ * Digest for matching a retried tool call in `ConfirmState` and `KeptCall`:
+ * binary uploads (`base64Content`) and large payloads hash their canonical
+ * form so raw binary bytes are never stored in persisted confirmation state.
+ */
+function argsFingerprint(args: Record<string, unknown>): string {
+  const raw = canonical(args);
+  if (raw.length <= 4096 && !Object.hasOwn(args, "base64Content")) return raw;
+  return `sha256:${createHash("sha256").update(raw).digest("hex")}`;
+}
+
 /** The text of a tool's answer, for its refusal's words. */
 function textOf(result: CallToolResult): string {
   const text = (result.content ?? [])
@@ -336,7 +348,7 @@ function confirmOf(
   const state: ConfirmState = {
     service,
     tool,
-    args: canonical(args),
+    args: argsFingerprint(args),
     key,
     property,
     ...(typeof result.requestState === "string" ? { requestState: result.requestState } : {}),
@@ -550,10 +562,11 @@ export function googleMcp(options: GoogleMcpOptions): {
 
   const tools = (run: GoogleRun = googleRun()): GoogleTool => {
     const call = async (tool: string, args: Record<string, unknown>, change = false) => {
+      const fingerprint = argsFingerprint(args);
       const same = (entry: { service?: string; tool: string; args: string }) =>
         (entry.service === undefined || entry.service === options.service) &&
         entry.tool === tool &&
-        entry.args === canonical(args);
+        entry.args === fingerprint;
       const at = run.reused.findIndex(same);
       if (at !== -1) {
         const [earlier] = run.reused.splice(at, 1) as [KeptCall];
@@ -565,7 +578,7 @@ export function googleMcp(options: GoogleMcpOptions): {
           service: options.service,
           label: options.label,
           tool,
-          args: canonical(args),
+          args: fingerprint,
           result,
           change,
         });

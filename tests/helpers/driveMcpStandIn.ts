@@ -38,6 +38,11 @@ export type StandInDriveFile = {
   modifiedTime: string;
   /** The folder it sits in; absent, the top of My Drive. */
   parentId?: string;
+  /** Optional Shared Drive root id. */
+  sharedDriveId?: string;
+  description?: string;
+  starred?: boolean;
+  etag?: string;
   trashed?: boolean;
   /** The text Drive reads from it; absent, Drive reads none (an image, a zip). */
   text?: string;
@@ -64,6 +69,8 @@ export type DriveWorld = {
   granted: () => string[];
   /** Google's question before the tools it names, as Gmail's stand-in asks it. */
   asks?: ApprovalWorld;
+  /** Called once a mutating Drive tool has taken effect (`knobs.afterTaking`). */
+  took?: () => void;
 };
 
 /** What Google's own types export as, by Drive's export type: the stand-in's bytes for each. */
@@ -122,10 +129,16 @@ function described(file: StandInDriveFile) {
     owner: file.owner,
     modifiedTime: file.modifiedTime,
     ...(size !== undefined ? { fileSize: size } : {}),
+    ...(file.description !== undefined ? { description: file.description } : {}),
+    ...(file.starred !== undefined ? { starred: file.starred } : {}),
     viewUrl: `https://drive.google.com/file/d/${file.id}/view`,
     ...(file.parentId ? { parentId: file.parentId } : {}),
+    ...(file.sharedDriveId ? { sharedDriveId: file.sharedDriveId } : {}),
+    ...(file.etag ? { etag: file.etag } : {}),
   };
 }
+
+const nextEtag = () => `etag-${randomBytes(8).toString("hex")}`;
 
 /** One quoted value of Drive's query words, with its escapes undone. */
 const QUOTED = String.raw`'((?:[^'\\]|\\.)*)'`;
@@ -319,28 +332,57 @@ export function driveMcpServer(world: DriveWorld): McpServer {
         contentMimeType: z.string().optional(),
         disableConversionToGoogleType: z.boolean().optional(),
         parentId: z.string().optional(),
+        pregeneratedId: z.string().optional(),
       }),
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
-    async ({ title, textContent, contentMimeType, parentId }) => {
+    async ({
+      title,
+      textContent,
+      base64Content,
+      contentMimeType,
+      disableConversionToGoogleType,
+      parentId,
+      pregeneratedId,
+    }) => {
       const scope = scoped();
       if (scope) return scope;
+      if (textContent !== undefined && base64Content !== undefined)
+        return refused("Cannot set both textContent and base64Content.");
       if (parentId && world.files.get(parentId)?.mimeType !== FOLDER)
         return refused(`File not found: ${parentId}.`);
       const made = (mimeType: string, more: Partial<StandInDriveFile>): StandInDriveFile => ({
-        id: `1nEw${randomBytes(9).toString("base64url")}`,
+        id: pregeneratedId ?? `1nEw${randomBytes(9).toString("base64url")}`,
         title,
         mimeType,
         owner: world.owner(),
         modifiedTime: new Date().toISOString(),
+        etag: nextEtag(),
         ...(parentId ? { parentId } : {}),
         ...more,
       });
       let file: StandInDriveFile;
       if (textContent !== undefined) {
         if (!contentMimeType) return refused("contentMimeType is required with content.");
-        file = made(DOCUMENT, { text: imported(textContent) });
-      } else if (contentMimeType === DOCUMENT) file = made(DOCUMENT, { text: "" });
+        if (disableConversionToGoogleType) {
+          file = made(contentMimeType, {
+            text: textContent,
+            bytes: Buffer.from(textContent, "utf8"),
+          });
+        } else {
+          file = made(DOCUMENT, { text: imported(textContent) });
+        }
+      } else if (base64Content !== undefined) {
+        if (!contentMimeType) return refused("contentMimeType is required with content.");
+        const bytes = Buffer.from(base64Content, "base64");
+        const isText =
+          contentMimeType.startsWith("text/") || contentMimeType === "application/json";
+        file = made(contentMimeType, {
+          bytes,
+          ...(isText ? { text: bytes.toString("utf8") } : {}),
+        });
+      } else if (contentMimeType === FOLDER) file = made(FOLDER, {});
+      else if (contentMimeType === DOCUMENT) file = made(DOCUMENT, { text: "" });
       else if (contentMimeType === SPREADSHEET)
         file = made(SPREADSHEET, { tabs: [{ sheetId: 0, title: "Sheet1", rows: [] }] });
       else
@@ -348,7 +390,166 @@ export function driveMcpServer(world: DriveWorld): McpServer {
           `Cannot create a file of type ${contentMimeType ?? "(none)"} without content.`,
         );
       world.files.set(file.id, file);
+      world.took?.();
       return text(described(file));
+    },
+  );
+  server.registerTool(
+    "upload_file_revision",
+    {
+      outputSchema: ANSWER,
+      inputSchema: z.strictObject({
+        fileId: z.string(),
+        base64Content: z.string().optional(),
+        textContent: z.string().optional(),
+        contentMimeType: z.string(),
+        etag: z.string().optional(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ fileId, base64Content, textContent, contentMimeType, etag }) => {
+      const scope = scoped();
+      if (scope) return scope;
+      if ((textContent === undefined) === (base64Content === undefined))
+        return refused("Either base64Content or textContent must be set, but not both.");
+      const file = find(fileId);
+      if (!file) return refused(`File not found: ${fileId}.`);
+      if (file.mimeType.startsWith("application/vnd.google-apps."))
+        return refused(`upload_file_revision only supports blob files, not ${file.mimeType}.`);
+      if (etag !== undefined && file.etag !== undefined && file.etag !== etag)
+        return refused(`FAILED_PRECONDITION: etag mismatch for file ${fileId}.`);
+      const bytes =
+        textContent !== undefined
+          ? Buffer.from(textContent, "utf8")
+          : Buffer.from(base64Content ?? "", "base64");
+      const modifiedTime = new Date().toISOString();
+      const fileEtag = nextEtag();
+      file.mimeType = contentMimeType;
+      file.bytes = bytes;
+      file.text =
+        textContent !== undefined
+          ? textContent
+          : contentMimeType.startsWith("text/") || contentMimeType === "application/json"
+            ? bytes.toString("utf8")
+            : undefined;
+      file.modifiedTime = modifiedTime;
+      file.etag = fileEtag;
+      world.took?.();
+      return text({
+        id: `rev-${randomBytes(6).toString("hex")}`,
+        mimeType: contentMimeType,
+        modifiedTime,
+        lastModifyingUserName: world.owner(),
+        pinned: false,
+        canDownload: true,
+        fileEtag,
+      });
+    },
+  );
+  server.registerTool(
+    "copy_file",
+    {
+      outputSchema: ANSWER,
+      inputSchema: z.strictObject({
+        fileId: z.string(),
+        title: z.string().optional(),
+        parentId: z.string().optional(),
+        pregeneratedId: z.string().optional(),
+      }),
+      annotations: { readOnlyHint: false, openWorldHint: true },
+    },
+    async ({ fileId, title, parentId, pregeneratedId }) => {
+      const scope = scoped();
+      if (scope) return scope;
+      const original = find(fileId);
+      if (!original) return refused(`File not found: ${fileId}.`);
+      if (parentId && world.files.get(parentId)?.mimeType !== FOLDER)
+        return refused(`File not found: ${parentId}.`);
+      const destParent = parentId ?? original.parentId;
+      const copy: StandInDriveFile = {
+        ...original,
+        id: pregeneratedId ?? `1cPy${randomBytes(9).toString("base64url")}`,
+        title: title && title.length > 0 ? title : `Copy of ${original.title}`,
+        owner: world.owner(),
+        modifiedTime: new Date().toISOString(),
+        etag: nextEtag(),
+        ...(destParent ? { parentId: destParent } : { parentId: undefined }),
+        ...(original.bytes ? { bytes: Buffer.from(original.bytes) } : {}),
+        ...(original.tabs ? { tabs: structuredClone(original.tabs) } : {}),
+      };
+      if (!destParent) delete copy.parentId;
+      world.files.set(copy.id, copy);
+      world.took?.();
+      return text(described(copy));
+    },
+  );
+  server.registerTool(
+    "update_file",
+    {
+      outputSchema: ANSWER,
+      inputSchema: z.strictObject({
+        fileId: z.string(),
+        title: z.string().optional(),
+        parentId: z.string().optional(),
+        description: z.string().optional(),
+        starred: z.boolean().optional(),
+        folderColorRgb: z.string().optional(),
+        etag: z.string().optional(),
+      }),
+      annotations: { readOnlyHint: false, openWorldHint: true },
+    },
+    async ({ fileId, title, parentId, description, starred, etag }) => {
+      const scope = scoped();
+      if (scope) return scope;
+      const file = find(fileId);
+      if (!file) return refused(`File not found: ${fileId}.`);
+      if (title !== undefined && title.length === 0) return refused("title must not be empty.");
+      if (parentId !== undefined) {
+        if (parentId.length === 0) return refused("parentId must not be empty.");
+        if (world.files.get(parentId)?.mimeType !== FOLDER)
+          return refused(`File not found: ${parentId}.`);
+      }
+      if (etag !== undefined && file.etag !== undefined && file.etag !== etag)
+        return refused(`FAILED_PRECONDITION: etag mismatch for file ${fileId}.`);
+      if (title !== undefined) file.title = title;
+      if (parentId !== undefined) file.parentId = parentId;
+      if (description !== undefined) file.description = description;
+      if (starred !== undefined) file.starred = starred;
+      file.modifiedTime = new Date().toISOString();
+      file.etag = nextEtag();
+      world.took?.();
+      return text(described(file));
+    },
+  );
+  server.registerTool(
+    "trash_file",
+    {
+      outputSchema: ANSWER,
+      inputSchema: z.strictObject({
+        fileId: z.string(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ fileId }) => {
+      const scope = scoped();
+      if (scope) return scope;
+      const file = find(fileId);
+      if (!file) return refused(`File not found: ${fileId}.`);
+      file.trashed = true;
+      file.modifiedTime = new Date().toISOString();
+      file.etag = nextEtag();
+      world.took?.();
+      return text({});
     },
   );
   return server;

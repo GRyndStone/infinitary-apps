@@ -330,6 +330,9 @@ export async function startGoogleStandIn() {
           granted: () => context.authInfo?.scopes ?? [],
           owner: () => knobs.account,
           asks: { knobs, answers },
+          took: () => {
+            taken += 1;
+          },
         }),
       { legacy: "reject" },
     ),

@@ -2964,6 +2964,12 @@
 "integrationsGoogleClientFileIncomplete" = "Falta o ID ou a chave secreta do cliente nesse arquivo. Baixe-o de novo na página do Google.";
 "integrationsGoogleClientFileNotJson" = "Esse não é um arquivo de cliente do Google. Na página do Google, baixe o arquivo do seu cliente com Download JSON e solte-o aqui.";
 "integrationsGoogleClientFileWeb" = "Esse arquivo é de um cliente de aplicativo da Web. Crie um cliente de app para computador na página do Google e solte o arquivo dele aqui.";
+"integrationsGoogleDriveActionCopyFile" = "Copiar um arquivo do Drive";
+"integrationsGoogleDriveActionCreateFolder" = "Criar uma pasta no Drive";
+"integrationsGoogleDriveActionTrashFile" = "Mover um arquivo do Drive para a lixeira";
+"integrationsGoogleDriveActionUpdateFile" = "Atualizar um arquivo do Drive";
+"integrationsGoogleDriveActionUploadFile" = "Enviar um arquivo para o Drive";
+"integrationsGoogleDriveActionUploadFileRevision" = "Enviar uma nova versão de um arquivo do Drive";
 "integrationsGoogleExchangeOperation" = "Concluir o login no Google com seu próprio cliente do Google";
 "integrationsGoogleExchangeReason" = "O Infinitary conclui seu login no Google com seu próprio cliente do Google.";
 "integrationsGoogleExchangeResult" = "Um novo login no Google, guardado em Segredos e na memória do app";

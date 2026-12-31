@@ -3395,6 +3395,12 @@
     <string name="integrationsGoogleClientFileIncomplete">In dieser Client-Datei fehlen Client-ID oder Geheimnis. Lade sie auf Googles Seite erneut herunter.</string>
     <string name="integrationsGoogleClientFileNotJson">Das ist keine Google-Client-Datei. Lade auf Googles Seite die Datei deines Clients mit Download JSON herunter und lege sie dann hier ab.</string>
     <string name="integrationsGoogleClientFileWeb">Diese Datei gehört zu einem Client für eine Webanwendung. Erstelle auf Googles Seite einen Desktop-App-Client und lege dann dessen Datei hier ab.</string>
+    <string name="integrationsGoogleDriveActionCopyFile">Drive-Datei kopieren</string>
+    <string name="integrationsGoogleDriveActionCreateFolder">Drive-Ordner erstellen</string>
+    <string name="integrationsGoogleDriveActionTrashFile">Drive-Datei in den Papierkorb verschieben</string>
+    <string name="integrationsGoogleDriveActionUpdateFile">Drive-Datei aktualisieren</string>
+    <string name="integrationsGoogleDriveActionUploadFile">Datei in Drive hochladen</string>
+    <string name="integrationsGoogleDriveActionUploadFileRevision">Neue Version einer Drive-Datei hochladen</string>
     <string name="integrationsGoogleExchangeOperation">Die Anmeldung bei Google mit deinem eigenen Google-Client abschließen</string>
     <string name="integrationsGoogleExchangeReason">Infinitary schließt deine Anmeldung bei Google mit deinem eigenen Google-Client ab.</string>
     <string name="integrationsGoogleExchangeResult">Eine neue Anmeldung bei Google, in Geheimnisse und im Speicher der App</string>

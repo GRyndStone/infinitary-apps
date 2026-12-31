@@ -3502,6 +3502,12 @@
     <string name="integrationsGoogleClientFileIncomplete">Ce fichier de client n’a pas d’identifiant ou de secret de client. Téléchargez-le de nouveau depuis la page de Google.</string>
     <string name="integrationsGoogleClientFileNotJson">Ce n’est pas un fichier de client Google. Sur la page de Google, téléchargez le fichier de votre client avec Download JSON, puis déposez-le ici.</string>
     <string name="integrationsGoogleClientFileWeb">Ce fichier est celui d’un client d’application Web. Créez un client d’application de bureau sur la page de Google, puis déposez son fichier ici.</string>
+    <string name="integrationsGoogleDriveActionCopyFile">Copier un fichier Drive</string>
+    <string name="integrationsGoogleDriveActionCreateFolder">Créer un dossier Drive</string>
+    <string name="integrationsGoogleDriveActionTrashFile">Placer un fichier Drive dans la corbeille</string>
+    <string name="integrationsGoogleDriveActionUpdateFile">Mettre à jour un fichier Drive</string>
+    <string name="integrationsGoogleDriveActionUploadFile">Importer un fichier dans Drive</string>
+    <string name="integrationsGoogleDriveActionUploadFileRevision">Importer une nouvelle version d’un fichier Drive</string>
     <string name="integrationsGoogleExchangeOperation">Terminer la connexion à Google avec votre propre client Google</string>
     <string name="integrationsGoogleExchangeReason">Infinitary termine votre connexion à Google avec votre propre client Google.</string>
     <string name="integrationsGoogleExchangeResult">Une nouvelle connexion à Google, gardée dans Secrets et dans la mémoire de l’app</string>

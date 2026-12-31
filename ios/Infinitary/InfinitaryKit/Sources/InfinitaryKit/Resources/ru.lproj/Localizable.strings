@@ -2964,6 +2964,12 @@
 "integrationsGoogleClientFileIncomplete" = "В этом файле клиента нет идентификатора клиента или секрета. Скачайте его заново на странице Google.";
 "integrationsGoogleClientFileNotJson" = "Это не файл клиента Google. На странице Google скачайте файл своего клиента кнопкой «Скачать JSON», затем перетащите его сюда.";
 "integrationsGoogleClientFileWeb" = "Этот файл относится к клиенту для веб-приложения. Создайте на странице Google клиент для настольного приложения, затем перетащите сюда его файл.";
+"integrationsGoogleDriveActionCopyFile" = "Скопировать файл на Диске";
+"integrationsGoogleDriveActionCreateFolder" = "Создать папку на Диске";
+"integrationsGoogleDriveActionTrashFile" = "Переместить файл на Диске в корзину";
+"integrationsGoogleDriveActionUpdateFile" = "Обновить файл на Диске";
+"integrationsGoogleDriveActionUploadFile" = "Загрузить файл на Диск";
+"integrationsGoogleDriveActionUploadFileRevision" = "Загрузить новую версию файла на Диске";
 "integrationsGoogleExchangeOperation" = "Завершить вход в Google через ваш собственный клиент Google";
 "integrationsGoogleExchangeReason" = "Infinitary завершает ваш вход в Google через ваш собственный клиент Google.";
 "integrationsGoogleExchangeResult" = "Новый вход в Google, сохранённый в Секретах и в памяти приложения";

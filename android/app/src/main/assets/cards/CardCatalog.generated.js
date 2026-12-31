@@ -110587,6 +110587,216 @@ var PhoneCardCatalog = (function(exports) {
     }
     return `That file is for a web application client. Make a Desktop app client on Google's page, then drop its file here.`;
   }
+  function integrationsGoogleDriveActionCopyFile() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `نسخ ملف على Drive`;
+      case "cs":
+        return `Zkopírovat soubor na Disku`;
+      case "de":
+        return `Drive-Datei kopieren`;
+      case "es":
+        return `Copiar un archivo de Drive`;
+      case "fr":
+        return `Copier un fichier Drive`;
+      case "ja":
+        return `ドライブのファイルをコピー`;
+      case "ko":
+        return `드라이브 파일 복사`;
+      case "pl":
+        return `Skopiuj plik na Dysku`;
+      case "pt-BR":
+        return `Copiar um arquivo do Drive`;
+      case "ru":
+        return `Скопировать файл на Диске`;
+      case "vi":
+        return `Sao chép tệp Drive`;
+      case "zh-Hans":
+        return `复制云端硬盘文件`;
+      case "zh-Hant":
+        return `複製雲端硬碟檔案`;
+      case "en-XA":
+        return `[Çöþý á Ðŕîṽé ƒîļé ~~~~~~]`;
+      case "ar-XB":
+        return `‮Copy a Drive file‬`;
+    }
+    return `Copy a Drive file`;
+  }
+  function integrationsGoogleDriveActionCreateFolder() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `إنشاء مجلد على Drive`;
+      case "cs":
+        return `Vytvořit složku na Disku`;
+      case "de":
+        return `Drive-Ordner erstellen`;
+      case "es":
+        return `Crear una carpeta en Drive`;
+      case "fr":
+        return `Créer un dossier Drive`;
+      case "ja":
+        return `ドライブにフォルダを作成`;
+      case "ko":
+        return `드라이브 폴더 만들기`;
+      case "pl":
+        return `Utwórz folder na Dysku`;
+      case "pt-BR":
+        return `Criar uma pasta no Drive`;
+      case "ru":
+        return `Создать папку на Диске`;
+      case "vi":
+        return `Tạo thư mục Drive`;
+      case "zh-Hans":
+        return `创建云端硬盘文件夹`;
+      case "zh-Hant":
+        return `建立雲端硬碟資料夾`;
+      case "en-XA":
+        return `[Çŕéáţé á Ðŕîṽé ƒöļðéŕ ~~~~~~~]`;
+      case "ar-XB":
+        return `‮Create a Drive folder‬`;
+    }
+    return `Create a Drive folder`;
+  }
+  function integrationsGoogleDriveActionTrashFile() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `نقل ملف Drive إلى المهملات`;
+      case "cs":
+        return `Přesunout soubor na Disku do koše`;
+      case "de":
+        return `Drive-Datei in den Papierkorb verschieben`;
+      case "es":
+        return `Mover un archivo de Drive a la papelera`;
+      case "fr":
+        return `Placer un fichier Drive dans la corbeille`;
+      case "ja":
+        return `ドライブのファイルをゴミ箱へ移動`;
+      case "ko":
+        return `드라이브 파일을 휴지통으로 이동`;
+      case "pl":
+        return `Przenieś plik na Dysku do kosza`;
+      case "pt-BR":
+        return `Mover um arquivo do Drive para a lixeira`;
+      case "ru":
+        return `Переместить файл на Диске в корзину`;
+      case "vi":
+        return `Chuyển tệp Drive vào thùng rác`;
+      case "zh-Hans":
+        return `将云端硬盘文件移至回收站`;
+      case "zh-Hant":
+        return `將雲端硬碟檔案移至垃圾桶`;
+      case "en-XA":
+        return `[Ṁöṽé á Ðŕîṽé ƒîļé ţö Ţŕášĥ ~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Move a Drive file to Trash‬`;
+    }
+    return `Move a Drive file to Trash`;
+  }
+  function integrationsGoogleDriveActionUpdateFile() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `تحديث ملف على Drive`;
+      case "cs":
+        return `Upravit soubor na Disku`;
+      case "de":
+        return `Drive-Datei aktualisieren`;
+      case "es":
+        return `Actualizar un archivo de Drive`;
+      case "fr":
+        return `Mettre à jour un fichier Drive`;
+      case "ja":
+        return `ドライブのファイルを更新`;
+      case "ko":
+        return `드라이브 파일 업데이트`;
+      case "pl":
+        return `Zaktualizuj plik na Dysku`;
+      case "pt-BR":
+        return `Atualizar um arquivo do Drive`;
+      case "ru":
+        return `Обновить файл на Диске`;
+      case "vi":
+        return `Cập nhật tệp Drive`;
+      case "zh-Hans":
+        return `更新云端硬盘文件`;
+      case "zh-Hant":
+        return `更新雲端硬碟檔案`;
+      case "en-XA":
+        return `[Ûþðáţé á Ðŕîṽé ƒîļé ~~~~~~~]`;
+      case "ar-XB":
+        return `‮Update a Drive file‬`;
+    }
+    return `Update a Drive file`;
+  }
+  function integrationsGoogleDriveActionUploadFile() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `رفع ملف إلى Drive`;
+      case "cs":
+        return `Nahrát soubor na Disk`;
+      case "de":
+        return `Datei in Drive hochladen`;
+      case "es":
+        return `Subir un archivo a Drive`;
+      case "fr":
+        return `Importer un fichier dans Drive`;
+      case "ja":
+        return `ドライブにファイルをアップロード`;
+      case "ko":
+        return `드라이브에 파일 업로드`;
+      case "pl":
+        return `Prześlij plik na Dysk`;
+      case "pt-BR":
+        return `Enviar um arquivo para o Drive`;
+      case "ru":
+        return `Загрузить файл на Диск`;
+      case "vi":
+        return `Tải tệp lên Drive`;
+      case "zh-Hans":
+        return `上传文件到云端硬盘`;
+      case "zh-Hant":
+        return `上傳檔案至雲端硬碟`;
+      case "en-XA":
+        return `[Ûþļöáð á ƒîļé ţö Ðŕîṽé ~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Upload a file to Drive‬`;
+    }
+    return `Upload a file to Drive`;
+  }
+  function integrationsGoogleDriveActionUploadFileRevision() {
+    switch (currentLanguage()) {
+      case "ar":
+        return `رفع إصدار جديد من ملف على Drive`;
+      case "cs":
+        return `Nahrát novou verzi souboru na Disku`;
+      case "de":
+        return `Neue Version einer Drive-Datei hochladen`;
+      case "es":
+        return `Subir una nueva versión de un archivo de Drive`;
+      case "fr":
+        return `Importer une nouvelle version d’un fichier Drive`;
+      case "ja":
+        return `ドライブのファイルの新しいバージョンをアップロード`;
+      case "ko":
+        return `드라이브 파일의 새 버전 업로드`;
+      case "pl":
+        return `Prześlij nową wersję pliku na Dysku`;
+      case "pt-BR":
+        return `Enviar uma nova versão de um arquivo do Drive`;
+      case "ru":
+        return `Загрузить новую версию файла на Диске`;
+      case "vi":
+        return `Tải phiên bản mới của tệp Drive`;
+      case "zh-Hans":
+        return `上传云端硬盘文件的新版本`;
+      case "zh-Hant":
+        return `上傳雲端硬碟檔案的新版本`;
+      case "en-XA":
+        return `[Ûþļöáð á ñéŵ ṽéŕšîöñ öƒ á Ðŕîṽé ƒîļé ~~~~~~~~~~~~]`;
+      case "ar-XB":
+        return `‮Upload a new version of a Drive file‬`;
+    }
+    return `Upload a new version of a Drive file`;
+  }
   function integrationsGoogleExchangeOperation() {
     switch (currentLanguage()) {
       case "ar":
@@ -365576,6 +365786,12 @@ var PhoneCardCatalog = (function(exports) {
     integrationsGoogleClientFileIncomplete,
     integrationsGoogleClientFileNotJson,
     integrationsGoogleClientFileWeb,
+    integrationsGoogleDriveActionCopyFile,
+    integrationsGoogleDriveActionCreateFolder,
+    integrationsGoogleDriveActionTrashFile,
+    integrationsGoogleDriveActionUpdateFile,
+    integrationsGoogleDriveActionUploadFile,
+    integrationsGoogleDriveActionUploadFileRevision,
     integrationsGoogleExchangeOperation,
     integrationsGoogleExchangeReason,
     integrationsGoogleExchangeResult,
@@ -375026,6 +375242,12 @@ var PhoneCardCatalog = (function(exports) {
     "integrationsGoogleClientFileIncomplete": [],
     "integrationsGoogleClientFileNotJson": [],
     "integrationsGoogleClientFileWeb": [],
+    "integrationsGoogleDriveActionCopyFile": [],
+    "integrationsGoogleDriveActionCreateFolder": [],
+    "integrationsGoogleDriveActionTrashFile": [],
+    "integrationsGoogleDriveActionUpdateFile": [],
+    "integrationsGoogleDriveActionUploadFile": [],
+    "integrationsGoogleDriveActionUploadFileRevision": [],
     "integrationsGoogleExchangeOperation": [],
     "integrationsGoogleExchangeReason": [],
     "integrationsGoogleExchangeResult": [],
@@ -384481,6 +384703,12 @@ var PhoneCardCatalog = (function(exports) {
     integrationsGoogleClientFileIncomplete,
     integrationsGoogleClientFileNotJson,
     integrationsGoogleClientFileWeb,
+    integrationsGoogleDriveActionCopyFile,
+    integrationsGoogleDriveActionCreateFolder,
+    integrationsGoogleDriveActionTrashFile,
+    integrationsGoogleDriveActionUpdateFile,
+    integrationsGoogleDriveActionUploadFile,
+    integrationsGoogleDriveActionUploadFileRevision,
     integrationsGoogleExchangeOperation,
     integrationsGoogleExchangeReason,
     integrationsGoogleExchangeResult,

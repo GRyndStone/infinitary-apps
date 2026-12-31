@@ -2964,6 +2964,12 @@
 "integrationsGoogleClientFileIncomplete" = "这个客户端文件缺少客户端 ID 或密钥。请从 Google 的页面重新下载。";
 "integrationsGoogleClientFileNotJson" = "这不是 Google 客户端文件。请在 Google 的页面上用 Download JSON 下载客户端文件，然后拖到这里。";
 "integrationsGoogleClientFileWeb" = "这个文件属于 Web 应用客户端。请在 Google 的页面上创建桌面应用客户端，然后把它的文件拖到这里。";
+"integrationsGoogleDriveActionCopyFile" = "复制云端硬盘文件";
+"integrationsGoogleDriveActionCreateFolder" = "创建云端硬盘文件夹";
+"integrationsGoogleDriveActionTrashFile" = "将云端硬盘文件移至回收站";
+"integrationsGoogleDriveActionUpdateFile" = "更新云端硬盘文件";
+"integrationsGoogleDriveActionUploadFile" = "上传文件到云端硬盘";
+"integrationsGoogleDriveActionUploadFileRevision" = "上传云端硬盘文件的新版本";
 "integrationsGoogleExchangeOperation" = "用你自己的 Google 客户端完成 Google 登录";
 "integrationsGoogleExchangeReason" = "Infinitary 会用你自己的 Google 客户端完成你的 Google 登录。";
 "integrationsGoogleExchangeResult" = "新的 Google 登录，保存在机密和应用的内存中";

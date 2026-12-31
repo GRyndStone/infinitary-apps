@@ -3076,6 +3076,12 @@ public enum PhoneMessages {
     public static func `integrationsGoogleClientFileIncomplete`() -> String { PhoneWords.format("integrationsGoogleClientFileIncomplete", []) }
     public static func `integrationsGoogleClientFileNotJson`() -> String { PhoneWords.format("integrationsGoogleClientFileNotJson", []) }
     public static func `integrationsGoogleClientFileWeb`() -> String { PhoneWords.format("integrationsGoogleClientFileWeb", []) }
+    public static func `integrationsGoogleDriveActionCopyFile`() -> String { PhoneWords.format("integrationsGoogleDriveActionCopyFile", []) }
+    public static func `integrationsGoogleDriveActionCreateFolder`() -> String { PhoneWords.format("integrationsGoogleDriveActionCreateFolder", []) }
+    public static func `integrationsGoogleDriveActionTrashFile`() -> String { PhoneWords.format("integrationsGoogleDriveActionTrashFile", []) }
+    public static func `integrationsGoogleDriveActionUpdateFile`() -> String { PhoneWords.format("integrationsGoogleDriveActionUpdateFile", []) }
+    public static func `integrationsGoogleDriveActionUploadFile`() -> String { PhoneWords.format("integrationsGoogleDriveActionUploadFile", []) }
+    public static func `integrationsGoogleDriveActionUploadFileRevision`() -> String { PhoneWords.format("integrationsGoogleDriveActionUploadFileRevision", []) }
     public static func `integrationsGoogleExchangeOperation`() -> String { PhoneWords.format("integrationsGoogleExchangeOperation", []) }
     public static func `integrationsGoogleExchangeReason`() -> String { PhoneWords.format("integrationsGoogleExchangeReason", []) }
     public static func `integrationsGoogleExchangeResult`() -> String { PhoneWords.format("integrationsGoogleExchangeResult", []) }
@@ -13927,6 +13933,12 @@ extension PhoneWords {
         "integrationsGoogleClientFileIncomplete": [],
         "integrationsGoogleClientFileNotJson": [],
         "integrationsGoogleClientFileWeb": [],
+        "integrationsGoogleDriveActionCopyFile": [],
+        "integrationsGoogleDriveActionCreateFolder": [],
+        "integrationsGoogleDriveActionTrashFile": [],
+        "integrationsGoogleDriveActionUpdateFile": [],
+        "integrationsGoogleDriveActionUploadFile": [],
+        "integrationsGoogleDriveActionUploadFileRevision": [],
         "integrationsGoogleExchangeOperation": [],
         "integrationsGoogleExchangeReason": [],
         "integrationsGoogleExchangeResult": [],
