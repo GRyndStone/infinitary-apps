@@ -44,6 +44,8 @@ type Choices = {
   keyring: LinuxSecretCustody;
   probe?: () => Promise<TpmProbe>;
   home?: string;
+  /** False while an external authoritative store such as Infisical is active, preventing spurious TPM migration on read. */
+  allowMigration?: () => boolean;
 };
 
 async function present(path: string): Promise<boolean> {
@@ -289,6 +291,7 @@ export function linuxSealedCustody(options: Choices): SecretCustody {
     }
     screen ??= options.screen();
     if ((await screen) && !(await present(waiting))) return "keyring";
+    if (options.allowMigration && !options.allowMigration()) return "keyring";
     const service = await credentials();
     if (!service) return "keyring";
     if ((await keyring.setup?.()) === "no-store") return "new";
@@ -307,7 +310,7 @@ export function linuxSealedCustody(options: Choices): SecretCustody {
     if (selection === "keyring") {
       const answer = await keyring.read(slot);
       // Locking an already open desktop during the day is not a locked start.
-      if (answer.kind === "locked" && !observed.has(slot)) {
+      if (answer.kind === "locked" && !observed.has(slot) && options.allowMigration?.() !== false) {
         await writePrivateFile(waiting, "").catch(() => {});
         await credentials();
       }

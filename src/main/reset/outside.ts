@@ -28,6 +28,7 @@ import {
   inKeychainTurn,
   loadDarwinCustodyApi,
 } from "../host/darwinSecretCustody";
+import { infisicalResetCustody } from "../host/infisicalSecrets";
 import { linuxSealedCustody } from "../host/linuxSealedCustody";
 import {
   createLinuxSecretCustody,
@@ -88,28 +89,42 @@ export function passwordStoreCustodies(input: {
   platform: NodeJS.Platform;
   flavor: BuildFlavor;
   keychainPath?: string;
+  dataDir?: string;
+  includeNative?: boolean;
+  preResolvedInfisical?: SecretCustody;
 }): SecretCustody[] | undefined {
+  const infisical = input.preResolvedInfisical
+    ? [input.preResolvedInfisical]
+    : input.dataDir
+      ? [infisicalResetCustody(input.dataDir, input.flavor)]
+      : [];
+  if (input.includeNative === false) return infisical;
   const names = passwordStoreNames(input.platform, input.flavor);
   if (input.platform === "darwin") {
     const api = loadDarwinCustodyApi(input.keychainPath ?? accountKeychainPath());
-    return api && names.map((service) => createDarwinSecretCustody(api, { service }));
+    if (!api) return infisical.length > 0 ? infisical : undefined;
+    return [...names.map((service) => createDarwinSecretCustody(api, { service })), ...infisical];
   }
   if (input.platform === "linux") {
     const api = loadLibsecretApi();
-    return names.map((name) =>
-      linuxSealedCustody({
-        name,
-        standby: name === SECRET_STANDBY_NAMES[input.flavor],
-        keyring: createLinuxSecretCustody(api, { store: name }),
-        screen: async () => true,
-      }),
-    );
+    return [
+      ...names.map((name) =>
+        linuxSealedCustody({
+          name,
+          standby: name === SECRET_STANDBY_NAMES[input.flavor],
+          keyring: createLinuxSecretCustody(api, { store: name }),
+          screen: async () => true,
+        }),
+      ),
+      ...infisical,
+    ];
   }
   if (input.platform === "win32") {
     const api = loadWindowsCustodyApi();
-    return api && names.map((name) => createWindowsSecretCustody(api, { name }));
+    if (!api) return infisical.length > 0 ? infisical : undefined;
+    return [...names.map((name) => createWindowsSecretCustody(api, { name })), ...infisical];
   }
-  return [];
+  return infisical;
 }
 
 /**

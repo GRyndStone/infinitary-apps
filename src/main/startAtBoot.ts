@@ -21,6 +21,7 @@ import {
   startRunTask,
 } from "@core/helper/windowsTask";
 import { lingerStays } from "@core/helper/words";
+import { readInfisicalLoadCredential } from "@core/secrets/infisical/bootstrap";
 import { HERE } from "@shared/deviceNames";
 import * as m from "@shared/i18n/messages.generated";
 import type { StartEntry } from "./besideRun";
@@ -285,6 +286,7 @@ export async function runStartAtBoot(asked: BootAsked, context: BootContext): Pr
   const settings = settingsOf(asked, context);
   if (typeof settings === "object") return settings;
   const lingers = await lingering(context);
+  const loadCredential = await readInfisicalLoadCredential(context.dataDir);
   try {
     // With the link that starts it at the next login or boot, even when this
     // user's systemd cannot be asked now.
@@ -294,6 +296,7 @@ export async function runStartAtBoot(asked: BootAsked, context: BootContext): Pr
         launcher: context.launcher,
         settings,
         env: runAgentEnv(context.label, context.env),
+        ...(loadCredential ? { loadCredentials: [loadCredential] } : {}),
       }),
       true,
     );

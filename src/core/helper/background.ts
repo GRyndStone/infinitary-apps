@@ -286,6 +286,7 @@ export function bootUnit(options: {
   launcher: Launcher;
   settings?: string;
   env: Readonly<Record<string, string>>;
+  loadCredentials?: ReadonlyArray<{ name: string; path: string }>;
 }): string {
   return agentUnit({
     title: 'Infinitary started at boot for this user (docs/run.md, "Starting at boot").',
@@ -294,6 +295,7 @@ export function bootUnit(options: {
     command: ["run", ...(options.settings ? ["--settings", options.settings] : [])],
     keepAlive: { afterFailure: { preventExits: BOOT_UNIT_KEEPS_STOPPED } },
     env: options.env,
+    ...(options.loadCredentials?.length ? { loadCredentials: options.loadCredentials } : {}),
   });
 }
 

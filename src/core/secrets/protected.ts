@@ -22,6 +22,13 @@ import { BrokeredUses, type BrokerUseDescription } from "./brokeredUses";
 import type { SecretBroker } from "./brokers";
 import type { MoveSeal, StandbyFiles } from "./carriedApprovers";
 import { type CustodyRefusal, canonical, RootKeys, type SecretCustody, sha256 } from "./custody";
+import {
+  confirmVaultAbsence,
+  type HiddenEntryIdentity,
+  inspectHiddenEntryIdentity,
+  inspectVaultEntries,
+  type SecretEntriesInspection,
+} from "./entryInspection";
 import { type HistoryItem, type JournalEntry, UseJournal } from "./journal";
 import type { DecisionEntries } from "./keptDecisions";
 import { ReadAccess, type ReadPermission } from "./readAccess";
@@ -72,13 +79,6 @@ import {
 } from "./secretGiveCopies";
 import { SecretWrites } from "./secretWrites";
 import { checkSignedUses } from "./signedUses";
-import {
-  confirmVaultAbsence,
-  type HiddenEntryIdentity,
-  inspectHiddenEntryIdentity,
-  inspectVaultEntries,
-  type SecretEntriesInspection,
-} from "./entryInspection";
 import { type TaskUse, type TaskUseSecret, TaskUses } from "./taskUses";
 import { UseChecks } from "./useChecks";
 import { UseConfirmations } from "./useConfirmations";

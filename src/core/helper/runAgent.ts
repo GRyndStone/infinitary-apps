@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { writePrivate } from "../devices/identity";
 import { windowsRunHolds } from "../placed/windowsProcesses";
 import { hostPlatformProfile } from "../platform";
+import { readInfisicalLoadCredential } from "../secrets/infisical/bootstrap";
 import { bootPlist, bootUnit, launchctlOf, runAgentEnv, type ServiceManager } from "./background";
 import { holderAlive, processAlive } from "./lock";
 import { endRunByForce, type RunPipes, runPipeSeen, samePipes, wakeRun } from "./runForce";
@@ -217,21 +218,41 @@ function unitSettings(text: string): string | undefined {
   return quoted?.replace(/\$\$/g, "$").replace(/\\(.)/g, "$1").replace(/%%/g, "%");
 }
 
+/** Any `LoadCredential=` lines already kept in the unit (such as Infisical's bootstrap boundary). */
+function unitLoadCredentials(text: string): Array<{ name: string; path: string }> {
+  const credentials: Array<{ name: string; path: string }> = [];
+  for (const match of text.matchAll(/^LoadCredential=([^:\n]+):(.+)$/gm)) {
+    const name = match[1]?.trim().replace(/%%/g, "%");
+    const path = match[2]?.trim().replace(/%%/g, "%");
+    if (name && path) credentials.push({ name, path });
+  }
+  return credentials;
+}
+
 /**
  * The Linux unit, written again whenever it is not the one this window
  * would write, as a Mac's agent is: a moved AppImage or a collected Nix path
  * leaves another program in its command, and a run for another data folder
- * leaves that folder in its settings. It keeps the settings file a unit
- * `start-at-boot` wrote names.
+ * leaves that folder in its settings. It keeps the settings file and any
+ * LoadCredential entries a unit `start-at-boot` wrote.
  */
-function ensureUnit(context: RunAgentContext): boolean {
+function ensureUnit(
+  context: RunAgentContext,
+  loadCredential?: { name: string; path: string },
+): boolean {
   const file = unitFile(context);
   const was = existsSync(file) ? readFileSync(file, "utf8") : null;
   const settings = was === null ? undefined : unitSettings(was);
+  const loadCredentials = loadCredential
+    ? [loadCredential]
+    : was === null
+      ? []
+      : unitLoadCredentials(was);
   const text = bootUnit({
     launcher: context.launcher,
     env: runAgentEnv(context.label, context.env),
     settings,
+    ...(loadCredentials.length > 0 ? { loadCredentials } : {}),
   });
   if (was === text) return false;
   systemdOf(context).write(file, text);
@@ -254,7 +275,8 @@ function ensureUnit(context: RunAgentContext): boolean {
  */
 export async function refreshRunAgentUnit(context: RunAgentContext): Promise<boolean> {
   if (!("systemctl" in context) || !existsSync(unitFile(context))) return false;
-  if (!ensureUnit(context)) return false;
+  const loadCredential = await readInfisicalLoadCredential(context.dataDir);
+  if (!ensureUnit(context, loadCredential)) return false;
   // i18n-exempt: a log line for the run's journal, never shown in the app.
   if (!(await systemdOf(context).reload())) throw new Error("systemd did not read it again.");
   return true;
@@ -295,8 +317,9 @@ export async function startRunAgent(context: RunAgentContext): Promise<MacLoad> 
   }
   // A run going under an earlier unit stops first, as a Mac's load lets the job go first.
   // It is asked only once systemd can start one in its place.
+  const loadCredential = await readInfisicalLoadCredential(context.dataDir);
   return await systemdOf(context).load(context.label, () => {
-    ensureUnit(context);
+    ensureUnit(context, loadCredential);
     askAgentRunStop(context.dataDir);
   });
 }
