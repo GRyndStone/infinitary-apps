@@ -76,21 +76,49 @@ describe("Infisical bootstrap & binding", () => {
     expect(await discoverInfisicalConfig(dir, "release")).toEqual({ kind: "none" });
   });
 
-  it("fails closed when scr353GateRequired lacks matching consent, is whitespace-only, or clientIdPath mismatches consent", async () => {
+  it("fails closed when consentGateRequired or legacy scr353GateRequired lacks matching consent, is whitespace-only, conflicts, or clientIdPath mismatches consent", async () => {
     const dir = scratchDir("infisical-boot-gate-");
     const standIn = new InfisicalStandIn();
     await standIn.start();
     try {
+      // Generic consentGateRequired field fails closed without consent.
       await seedInfisicalBootstrap(dir, standIn, { approveConsent: false });
       const gated = await discoverInfisicalConfig(dir, "release");
       expect(gated).toEqual({ kind: "failed-closed", reason: "consent-required" });
       // Unconsented bootstrap must not emit systemd LoadCredential either.
       expect(await readInfisicalLoadCredential(dir, "release")).toBeUndefined();
 
+      // Legacy scr353GateRequired field is parsed identically so existing metadata stays fail-closed until consented.
+      await seedInfisicalBootstrap(dir, standIn, {
+        approveConsent: false,
+        scr353GateRequired: "Legacy gate notice requiring operator consent.",
+      });
+      expect(await discoverInfisicalConfig(dir, "release")).toEqual({
+        kind: "failed-closed",
+        reason: "consent-required",
+      });
+
+      await seedInfisicalBootstrap(dir, standIn, {
+        approveConsent: true,
+        scr353GateRequired: "Legacy gate notice requiring operator consent.",
+      });
+      expect((await discoverInfisicalConfig(dir, "release")).kind).toBe("configured");
+
+      // Conflicting non-empty gate texts in consentGateRequired and scr353GateRequired fail closed as corrupt-meta.
+      await seedInfisicalBootstrap(dir, standIn, {
+        approveConsent: true,
+        consentGateRequired: "Generic gate text",
+        scr353GateRequired: "Different legacy gate text",
+      });
+      expect(await discoverInfisicalConfig(dir, "release")).toEqual({
+        kind: "failed-closed",
+        reason: "corrupt-meta",
+      });
+
       // Whitespace-only gate string fails closed as corrupt-meta instead of disabling the gate.
       await seedInfisicalBootstrap(dir, standIn, {
         approveConsent: false,
-        scr353GateRequired: "   ",
+        consentGateRequired: "   ",
       });
       expect(await discoverInfisicalConfig(dir, "release")).toEqual({
         kind: "failed-closed",

@@ -258,13 +258,18 @@ describe("Formal verification (bounded): strict no-fallback invariant across all
       "redirect-302",
       "network-drop",
       "consent-revoked",
+      "binding-mutated",
+      "binding-deleted",
+      "binding-root-digest-mutated",
     ] as const;
 
     for (const fault of midSessionFaults) {
       standIn.clearAllSecrets();
+      standIn.requests.length = 0;
       standIn.beforeRequest = undefined;
       const dataDir = scratchDir("fv-nofb-mid-");
       const secretsDir = join(dataDir, "secrets");
+      const bindingPath = join(secretsDir, "infisical-binding.json");
       const seeded = await seedInfisicalBootstrap(dataDir, standIn, { approveConsent: true });
 
       const legacyCustody = disposableCustody();
@@ -321,7 +326,14 @@ describe("Formal verification (bounded): strict no-fallback invariant across all
       readSpy.mockClear();
       writeSpy.mockClear();
 
-      // Inject mid-session fault.
+      const writesBefore = standIn.requests.filter(
+        (r) =>
+          r.pathname.startsWith("/api/v4/secrets") &&
+          (r.method === "POST" || r.method === "PATCH" || r.method === "DELETE"),
+      ).length;
+      const requestsBefore = standIn.requests.length;
+
+      // Inject mid-session fault WITHOUT calling composed.prepareStore() again.
       if (fault === "server-503") {
         standIn.beforeRequest = (req) =>
           req.pathname.startsWith("/api/v4/secrets") ? { kind: "status", status: 503 } : undefined;
@@ -338,12 +350,46 @@ describe("Formal verification (bounded): strict no-fallback invariant across all
         });
       } else if (fault === "network-drop") {
         standIn.beforeRequest = () => ({ kind: "drop" });
-      } else {
+      } else if (fault === "consent-revoked") {
         await rm(seeded.consentPath, { force: true });
+      } else if (fault === "binding-mutated") {
+        await writeFile(
+          bindingPath,
+          JSON.stringify({
+            format: "infinitary-infisical-binding/1",
+            apiUrl: standIn.apiUrl,
+            projectId: "tampered-project-id",
+            environment: standIn.environment,
+            flavor: "release",
+            custodyPath: "/apps/infinitary/release/custody",
+            custodyMetaPath: "/apps/infinitary/release/custody/meta",
+            vaultPath: "/apps/infinitary/release/vault",
+            boundAt: 1_000,
+          }),
+          { mode: 0o600 },
+        );
+      } else if (fault === "binding-deleted") {
+        await rm(bindingPath, { force: true });
+      } else {
+        await writeFile(
+          bindingPath,
+          JSON.stringify({
+            format: "infinitary-infisical-binding/1",
+            apiUrl: standIn.apiUrl,
+            projectId: standIn.projectId,
+            environment: standIn.environment,
+            flavor: "release",
+            custodyPath: "/apps/infinitary/release/custody",
+            custodyMetaPath: "/apps/infinitary/release/custody/meta",
+            vaultPath: "/apps/infinitary/release/vault",
+            rootDigest: "0".repeat(64),
+            boundAt: 1_000,
+          }),
+          { mode: 0o600 },
+        );
       }
 
-      // Every subsequent operation must fail closed with ZERO legacy touches and ZERO local values/.
-      expect(await composed.prepareStore?.(secretsDir), fault).toBe("unavailable");
+      // Live operations must fail closed IMMEDIATELY without any manual prepareStore() call.
       const nextPut = await settings.put({
         label: "Post-fault key",
         value: "must-not-write-locally",
@@ -352,6 +398,25 @@ describe("Formal verification (bounded): strict no-fallback invariant across all
         expectedRevision: null,
       });
       expect(nextPut.saved, fault).toBeUndefined();
+      expect(nextPut.availability, fault).toBe("unavailable");
+      expect(await composed.custody.read("root"), fault).toEqual({ kind: "unavailable" });
+      expect((await settings.view()).availability, fault).toBe("unavailable");
+
+      // No Infisical secret mutations occur after the fault; consent/binding drift makes zero HTTP calls.
+      const writesAfter = standIn.requests.filter(
+        (r) =>
+          r.pathname.startsWith("/api/v4/secrets") &&
+          (r.method === "POST" || r.method === "PATCH" || r.method === "DELETE"),
+      ).length;
+      expect(writesAfter, fault).toBe(writesBefore);
+      if (
+        fault === "consent-revoked" ||
+        fault === "binding-mutated" ||
+        fault === "binding-deleted"
+      ) {
+        expect(standIn.requests.length, fault).toBe(requestsBefore);
+      }
+
       expect(await composed.keyringPassword?.offered(), fault).toBe(false);
       expect(readSpy, fault).not.toHaveBeenCalled();
       expect(writeSpy, fault).not.toHaveBeenCalled();

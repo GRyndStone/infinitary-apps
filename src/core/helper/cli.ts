@@ -777,6 +777,7 @@ async function runCommand(
         copy = readInstalled(dataDir).app,
       ): RunAgentContext => ({
         label: runLabelOf(place.flavor),
+        flavor: place.flavor,
         dataDir: dirname(dataDir),
         homeDir: context.homeDir,
         uid,

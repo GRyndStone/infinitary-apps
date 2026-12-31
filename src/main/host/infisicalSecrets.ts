@@ -14,6 +14,7 @@ import {
   discoverInfisicalConfig,
   type InfisicalDiscovery,
   loadBootstrapCredentials,
+  readInfisicalBinding,
 } from "@core/secrets/infisical/bootstrap";
 import { InfisicalClient } from "@core/secrets/infisical/client";
 import {
@@ -122,6 +123,7 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
   let resolved: ResolvedState | undefined;
   let resolving: Promise<ResolvedState> | undefined;
   let everInfisical = false;
+  let everBound = false;
   let waitingOnLegacyUnlock = false;
 
   async function resolve(refresh = false): Promise<ResolvedState> {
@@ -140,6 +142,14 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
       everInfisical = true;
       options.onInfisicalDetected?.();
       if (discovery.kind === "failed-closed") {
+        waitingOnLegacyUnlock = false;
+        return { kind: "refusing", store: createRefusingInfisicalStore() };
+      }
+      if (discovery.localBinding) {
+        everBound = true;
+      } else if (everBound) {
+        // Once this process observed a local binding record, its disappearance must fail closed
+        // on this and every subsequent operation instead of silently treating the home as unbound.
         waitingOnLegacyUnlock = false;
         return { kind: "refusing", store: createRefusingInfisicalStore() };
       }
@@ -165,6 +175,17 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
     }
   }
 
+  /**
+   * Re-checks bootstrap metadata, consent, and local binding on every live
+   * custody/vault operation once Infisical is active (or before legacy mode is
+   * confirmed). Reuses the existing InfisicalClient/store whenever config and
+   * consent still match so bearer tokens stay cached, and fails closed
+   * immediately on revocation or drift without requiring another prepareStore.
+   */
+  function resolveForLiveOp(): Promise<ResolvedState> {
+    return resolve(everInfisical || resolved?.kind !== "legacy");
+  }
+
   const custody: SecretCustody = {
     ...(legacy.custody.seal
       ? {
@@ -174,7 +195,7 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
             ...(legacy.custody.seal.setup
               ? {
                   setup: async (verify: boolean) => {
-                    const state = await resolve();
+                    const state = await resolveForLiveOp();
                     return state.kind === "legacy"
                       ? legacy.custody.seal?.setup?.(verify)
                       : undefined;
@@ -184,7 +205,7 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
             ...(legacy.custody.seal.copyLocked
               ? {
                   copyLocked: async () => {
-                    const state = await resolve();
+                    const state = await resolveForLiveOp();
                     return state.kind === "legacy"
                       ? (await legacy.custody.seal?.copyLocked?.()) === true
                       : false;
@@ -192,7 +213,7 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
                 }
               : {}),
             recover: async (password, stage) => {
-              const state = await resolve();
+              const state = await resolveForLiveOp();
               return state.kind === "legacy"
                 ? ((await legacy.custody.seal?.recover(password, stage)) ?? "unavailable")
                 : "unavailable";
@@ -202,19 +223,21 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
       : {}),
 
     async read(slot: CustodySlot): Promise<CustodyRead> {
-      const state = await resolve();
+      const state = await resolveForLiveOp();
       if (state.kind === "legacy") return legacy.custody.read(slot);
       return state.store.custody.read(slot);
     },
 
     async write(slot: CustodySlot, bytes: Buffer): Promise<CustodyWrite> {
-      const state = await resolve();
+      const state = await resolveForLiveOp();
       if (state.kind === "legacy") return legacy.custody.write(slot, bytes);
-      return state.store.custody.write(slot, bytes);
+      const written = await state.store.custody.write(slot, bytes);
+      if (slot === "root" && written === "stored") everBound = true;
+      return written;
     },
 
     async remove(slot: CustodySlot): Promise<CustodyRemove> {
-      const state = await resolve();
+      const state = await resolveForLiveOp();
       if (state.kind === "legacy") {
         return legacy.custody.remove ? legacy.custody.remove(slot) : "unavailable";
       }
@@ -222,7 +245,7 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
     },
 
     async setup() {
-      const state = await resolve();
+      const state = await resolveForLiveOp();
       if (state.kind === "legacy") return legacy.custody.setup?.();
       return undefined;
     },
@@ -230,7 +253,7 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
 
   const vaultStorage: VaultStorageFactory = (homeDir, generation): VaultStorage => {
     const pick = async (): Promise<VaultStorage> => {
-      const state = await resolve();
+      const state = await resolveForLiveOp();
       if (state.kind === "legacy") return new FileVaultStorage(homeDir);
       return state.store.vaultStorage(homeDir, generation);
     };
@@ -261,6 +284,10 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
       legacyCustody: legacy.custody,
       ...(options.now ? { now: options.now } : {}),
     });
+    if (result === "ready") {
+      const local = await readInfisicalBinding(dir);
+      if (local.kind === "bound") everBound = true;
+    }
     waitingOnLegacyUnlock = result === "locked";
     return result;
   };
@@ -268,14 +295,14 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
   const keyringPassword: KeyringPassword | undefined = legacy.keyringPassword
     ? {
         offered: async () => {
-          const state = await resolve();
+          const state = await resolveForLiveOp();
           if (state.kind === "legacy" || waitingOnLegacyUnlock) {
             return (await legacy.keyringPassword?.offered()) === true;
           }
           return false;
         },
         open: async (password, create) => {
-          const state = await resolve();
+          const state = await resolveForLiveOp();
           if (state.kind === "legacy" || (waitingOnLegacyUnlock && !create)) {
             return (await legacy.keyringPassword?.open(password, create)) ?? "unavailable";
           }
@@ -284,7 +311,7 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
         ...(legacy.keyringPassword.confirmRoot
           ? {
               confirmRoot: async (password: Buffer) => {
-                const state = await resolve();
+                const state = await resolveForLiveOp();
                 if (state.kind === "legacy") {
                   return (await legacy.keyringPassword?.confirmRoot?.(password)) ?? "unavailable";
                 }
@@ -297,7 +324,7 @@ export function composeInfisicalSecrets(options: ComposeInfisicalOptions): HostS
 
   const unlock = legacy.unlock
     ? async (): Promise<boolean> => {
-        const state = await resolve();
+        const state = await resolveForLiveOp();
         if (state.kind === "legacy" || waitingOnLegacyUnlock) {
           return (await legacy.unlock?.()) === true;
         }

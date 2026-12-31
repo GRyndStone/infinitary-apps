@@ -114,6 +114,7 @@ export async function answerBootCommand(
     unitsDir: userUnitsDir(env, homedir()),
     daemonsDir: MAC_DAEMONS_DIR,
     label: runLabelOf(flavor),
+    flavor,
     launcher,
     dataDir,
     env: app.isPackaged ? {} : carriedRunEnv(env),

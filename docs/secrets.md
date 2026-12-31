@@ -299,7 +299,7 @@ or `tailnet-http` restricted to Tailscale CGNAT `100.64.0.0/10`,
 Tailscale IPv6 `fd7a:115c:a1e0::/48` and loopback),
 flavor-isolated folders (`/apps/infinitary/<flavor>/{custody, custody/meta, vault}`),
 bootstrap credential mode (`systemd-user-load-credential`),
-and optional explicit-consent gate (`scr353GateRequired`,
+and optional explicit-consent gate (`consentGateRequired`,
 satisfied only by a matching `infinitary-runtime.consent.json`).
 Universal Auth client secrets are loaded from systemd's `CREDENTIALS_DIRECTORY` first,
 or from an owner-only regular file (`0600`,

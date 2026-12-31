@@ -213,7 +213,22 @@ export function createInfisicalStore(options: {
       if (found.kind === "absent") return { kind: "absent" };
       if (found.kind === "unavailable") return { kind: "unavailable" };
       const bytes = decodeStrictBase64(found.secret.secretValue);
-      return bytes ? { kind: "value", bytes } : { kind: "unavailable" };
+      if (!bytes) return { kind: "unavailable" };
+      if (slot === "root") {
+        const localBinding = await readInfisicalBinding(secretsDir);
+        if (localBinding.kind === "corrupt") {
+          bytes.fill(0);
+          return { kind: "unavailable" };
+        }
+        if (localBinding.kind === "bound" && localBinding.binding.rootDigest) {
+          const actualDigest = rootIdentityDigest(bytes);
+          if (!actualDigest || actualDigest !== localBinding.binding.rootDigest) {
+            bytes.fill(0);
+            return { kind: "unavailable" };
+          }
+        }
+      }
+      return { kind: "value", bytes };
     },
 
     async write(slot: CustodySlot, bytes: Buffer): Promise<CustodyWrite> {

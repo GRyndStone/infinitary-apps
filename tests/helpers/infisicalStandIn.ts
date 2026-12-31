@@ -393,6 +393,7 @@ export async function seedInfisicalBootstrap(
   overrides: {
     apiUrl?: string;
     transportMode?: string;
+    consentGateRequired?: string | false;
     scr353GateRequired?: string | false;
     approveConsent?: boolean;
     consentOverrides?: Record<string, unknown>;
@@ -418,17 +419,26 @@ export async function seedInfisicalBootstrap(
   const clientIdPath = join(bootstrapDir, "infisical-client-id");
 
   const apiUrl = overrides.apiUrl ?? standIn.apiUrl;
-  const gateText =
-    overrides.scr353GateRequired === false
-      ? undefined
-      : (overrides.scr353GateRequired ??
-        "Explicit disclosure of 0.0.0.0, :: unfiltered Universal Auth and operator consent are required before enabling runtime cutover.");
+  const defaultGateText =
+    "Explicit disclosure of 0.0.0.0, :: unfiltered Universal Auth and operator consent are required before enabling runtime cutover.";
+  const useLegacyGateField = overrides.scr353GateRequired !== undefined;
+  const genericGateText =
+    overrides.consentGateRequired !== undefined
+      ? overrides.consentGateRequired === false
+        ? undefined
+        : overrides.consentGateRequired
+      : useLegacyGateField
+        ? undefined
+        : defaultGateText;
+  const legacyGateText =
+    overrides.scr353GateRequired === false ? undefined : overrides.scr353GateRequired;
+  const gateText = genericGateText ?? legacyGateText;
 
   const meta: Record<string, unknown> = {
     apiUrl,
     orgId: "00000000-0000-4000-8000-000000000001",
     projectId: standIn.projectId,
-    projectSlug: "central-secrets",
+    projectSlug: "example-secrets",
     environment: standIn.environment,
     identityName: "infinitary-runtime",
     identityId: "00000000-0000-4000-8000-000000000003",
@@ -458,7 +468,8 @@ export async function seedInfisicalBootstrap(
     },
     transportMode: overrides.transportMode ?? "tailnet-http",
     clientId: standIn.clientId,
-    ...(gateText !== undefined ? { scr353GateRequired: gateText } : {}),
+    ...(genericGateText !== undefined ? { consentGateRequired: genericGateText } : {}),
+    ...(legacyGateText !== undefined ? { scr353GateRequired: legacyGateText } : {}),
     ...overrides.metaOverrides,
   };
 

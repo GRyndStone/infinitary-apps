@@ -146,6 +146,7 @@ export function commandStarter(options: {
   if (options.packaged ? options.isolated : !asked) return null;
   const context: RunAgentContext = {
     label: runLabelOf(options.flavor),
+    flavor: options.flavor,
     dataDir: options.dataDir,
     homeDir: homedir(),
     uid: process.getuid?.() ?? userInfo().uid,

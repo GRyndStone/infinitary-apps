@@ -49,6 +49,7 @@ const infisicalMetaSchema = z.object({
   bootstrapBoundary: bootstrapBoundarySchema,
   transportMode: z.enum(TRANSPORT_MODES),
   clientId: z.string().min(1).optional(),
+  consentGateRequired: z.union([z.string(), z.boolean()]).optional(),
   scr353GateRequired: z.union([z.string(), z.boolean()]).optional(),
 });
 
@@ -334,15 +335,21 @@ export async function writeInfisicalBinding(
 
 type GateRequirement = { kind: "none" } | { kind: "required"; text: string } | { kind: "invalid" };
 
-function gateRequirementOf(meta: InfisicalMeta): GateRequirement {
-  if (meta.scr353GateRequired === undefined || meta.scr353GateRequired === false) {
-    return { kind: "none" };
-  }
-  if (meta.scr353GateRequired === true) {
-    return { kind: "required", text: "scr353GateRequired" };
-  }
-  const trimmed = meta.scr353GateRequired.trim();
+function parseGateField(value: string | boolean | undefined, defaultText: string): GateRequirement {
+  if (value === undefined || value === false) return { kind: "none" };
+  if (value === true) return { kind: "required", text: defaultText };
+  const trimmed = value.trim();
   return trimmed.length > 0 ? { kind: "required", text: trimmed } : { kind: "invalid" };
+}
+
+function gateRequirementOf(meta: InfisicalMeta): GateRequirement {
+  const generic = parseGateField(meta.consentGateRequired, "consentGateRequired");
+  const legacy = parseGateField(meta.scr353GateRequired, "scr353GateRequired");
+  if (generic.kind === "invalid" || legacy.kind === "invalid") return { kind: "invalid" };
+  if (generic.kind === "required" && legacy.kind === "required") {
+    return generic.text === legacy.text ? generic : { kind: "invalid" };
+  }
+  return generic.kind === "required" ? generic : legacy;
 }
 
 async function readConsentFile(metaPath: string): Promise<InfisicalConsent | undefined> {

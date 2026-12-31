@@ -146,4 +146,49 @@ describe("InfisicalClient", () => {
     expect(await client.getSecret(path, "INF_CUSTODY_ROOT")).toEqual({ kind: "unavailable" });
     expect(await client.upsertSecret(path, "INF_CUSTODY_ROOT", "val")).toBe("uncertain");
   });
+
+  it("refuses responses whose returned workspace or projectId does not match the bound projectId", async () => {
+    const path = "/apps/infinitary/release/vault";
+    const client = makeClient();
+    expect(await client.upsertSecret(path, "INF_V1_SCOPE", "scoped-val")).toBe("stored");
+
+    const makeScopedOverrideClient = (field: "workspace" | "projectId") =>
+      new InfisicalClient({
+        apiUrl: standIn.apiUrl,
+        projectId: standIn.projectId,
+        environment: standIn.environment,
+        loadCredentials: async () => ({
+          clientId: standIn.clientId,
+          clientSecret: Buffer.from(standIn.clientSecret, "utf8"),
+        }),
+        fetch: async (input, init) => {
+          const response = await fetch(input, init);
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (!url.includes("/v4/secrets") || !response.ok) return response;
+          const body = (await response.json()) as {
+            secret?: Record<string, unknown>;
+            secrets?: Array<Record<string, unknown>>;
+          };
+          if (body.secret) body.secret[field] = "00000000-0000-4000-8000-999999999999";
+          if (body.secrets) {
+            for (const item of body.secrets) {
+              item[field] = "00000000-0000-4000-8000-999999999999";
+            }
+          }
+          return new Response(JSON.stringify(body), {
+            status: response.status,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      });
+
+    for (const field of ["workspace", "projectId"] as const) {
+      const badClient = makeScopedOverrideClient(field);
+      expect(await badClient.getSecret(path, "INF_V1_SCOPE"), field).toEqual({
+        kind: "unavailable",
+      });
+      expect(await badClient.listSecrets(path), field).toEqual({ kind: "unavailable" });
+    }
+  });
 });

@@ -27,6 +27,7 @@ const secretItemSchema = z.object({
   secretPath: z.string().optional(),
   environment: z.string().optional(),
   workspace: z.string().optional(),
+  projectId: z.string().optional(),
 });
 
 const singleSecretResponseSchema = z.object({
@@ -108,6 +109,7 @@ export class InfisicalClient {
 
   private itemMatchesScope(item: InfisicalSecretItem, secretPath: string): boolean {
     if (item.workspace !== undefined && item.workspace !== this.options.projectId) return false;
+    if (item.projectId !== undefined && item.projectId !== this.options.projectId) return false;
     if (item.environment !== undefined && item.environment !== this.options.environment) {
       return false;
     }

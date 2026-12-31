@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { bootUnit } from "@core/helper/background";
-import { setRunAgentAtLogin, startRunAgent } from "@core/helper/runAgent";
+import { refreshRunAgentUnit, setRunAgentAtLogin, startRunAgent } from "@core/helper/runAgent";
+import { writeInfisicalBinding } from "@core/secrets/infisical/bootstrap";
 import { ProtectedSecrets } from "@core/secrets/protected";
 import { SecretsSettings } from "@core/secrets/settings";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -200,9 +201,115 @@ describe("Host Infisical secret store composition", () => {
     expect(standIn.allSecrets("/apps/infinitary/release/vault")).toHaveLength(2);
     expect(legacy.writeSpy).not.toHaveBeenCalled();
 
-    // Revoking consent file mid-process causes the next prepareStore / reopen to fail closed.
+    // Live re-checks reuse the cached InfisicalClient while config/consent match (no extra login).
+    expect(standIn.loginCount).toBe(1);
+
+    // Revoking consent mid-session fails live settings.put() and custody.read("root") closed
+    // IMMEDIATELY without manually calling composed.prepareStore(), with zero Infisical requests
+    // and zero legacy custody fallback.
+    legacy.readSpy.mockClear();
+    legacy.writeSpy.mockClear();
+    const requestsBeforeRevoke = standIn.requests.length;
     await rm(seeded.consentPath, { force: true });
-    expect(await composed.prepareStore?.(secretsDir)).toBe("unavailable");
+
+    const afterRevokePut = await settings.put({
+      label: "After revoke key",
+      value: "must-never-store",
+      environment: "",
+      expectedVersion: 0,
+      expectedRevision: null,
+    });
+    expect(afterRevokePut.saved).toBeUndefined();
+    expect(afterRevokePut.availability).toBe("unavailable");
+    expect(await composed.custody.read("root")).toEqual({ kind: "unavailable" });
+    expect(standIn.requests.length).toBe(requestsBeforeRevoke);
+    expect(legacy.readSpy).not.toHaveBeenCalled();
+    expect(legacy.writeSpy).not.toHaveBeenCalled();
+    expect(standIn.allSecrets("/apps/infinitary/release/vault")).toHaveLength(2);
+  });
+
+  it("fails closed immediately mid-session on infisical-binding.json mutation without manual prepareStore", async () => {
+    const dataDir = scratchDir("host-infisical-binding-drift-");
+    const secretsDir = join(dataDir, "secrets");
+    const legacy = spyLegacyHost();
+    await seedInfisicalBootstrap(dataDir, standIn, { approveConsent: true });
+
+    const composed = nativeSecrets(
+      {
+        platform: "linux",
+        choice: { kind: "flavor", flavor: "release", dir: dataDir },
+        keychainFile: {
+          status: async () => "unknown",
+          unlock: async () => ({ kind: "failed", message: "no" }),
+        },
+      },
+      { darwin: () => legacy.host, linux: () => legacy.host, win32: () => legacy.host },
+    );
+    if (!composed) throw new Error("expected composed host secrets");
+
+    const settings = new SecretsSettings({
+      open: (initialize) =>
+        ProtectedSecrets.open({
+          dir: secretsDir,
+          custody: composed.custody,
+          prepareStore: composed.prepareStore,
+          vaultStorage: composed.vaultStorage,
+          authentication: composed.authentication,
+          environment: () => ({}),
+          initialize,
+        }),
+      unlock: composed.unlock,
+      keyringPassword: composed.keyringPassword,
+      raise: () => {},
+      withdraw: () => {},
+      changed: () => {},
+    });
+
+    const first = await settings.put({
+      label: "Initial key",
+      value: "initial-value",
+      environment: "",
+      expectedVersion: 0,
+      expectedRevision: null,
+    });
+    expect(first.availability).toBe("available");
+    expect(first.saved?.version).toBe(1);
+    expect(standIn.loginCount).toBe(1);
+
+    // Mutate infisical-binding.json mid-session without calling prepareStore().
+    legacy.readSpy.mockClear();
+    legacy.writeSpy.mockClear();
+    const requestsBeforeDrift = standIn.requests.length;
+    await writeFile(
+      join(secretsDir, "infisical-binding.json"),
+      JSON.stringify({
+        format: "infinitary-infisical-binding/1",
+        apiUrl: standIn.apiUrl,
+        projectId: "drifted-project-id",
+        environment: standIn.environment,
+        flavor: "release",
+        custodyPath: "/apps/infinitary/release/custody",
+        custodyMetaPath: "/apps/infinitary/release/custody/meta",
+        vaultPath: "/apps/infinitary/release/vault",
+        boundAt: 1_000,
+      }),
+      { mode: 0o600 },
+    );
+
+    const driftedPut = await settings.put({
+      label: "After drift key",
+      value: "must-never-store",
+      environment: "",
+      expectedVersion: 0,
+      expectedRevision: null,
+    });
+    expect(driftedPut.saved).toBeUndefined();
+    expect(driftedPut.availability).toBe("unavailable");
+    expect(await composed.custody.read("root")).toEqual({ kind: "unavailable" });
+    expect(standIn.requests.length).toBe(requestsBeforeDrift);
+    expect(legacy.readSpy).not.toHaveBeenCalled();
+    expect(legacy.writeSpy).not.toHaveBeenCalled();
+    expect(existsSync(join(secretsDir, "values"))).toBe(false);
   });
 
   it("emits systemd LoadCredential in bootUnit/runStartAtBoot and preserves `%` escaping across setRunAgentAtLogin rewrites", async () => {
@@ -281,6 +388,91 @@ describe("Host Infisical secret store composition", () => {
     expect(readFileSync(unitPath, "utf8")).toContain(
       `LoadCredential=infisical-client-secret:${escapedPath}`,
     );
+  });
+
+  it("emits LoadCredential for bound dev installs, fresh setRunAgentAtLogin before startRunAgent, and removes it on consent revocation", async () => {
+    const root = scratchDir("host-infisical-dev-unit-");
+    const dataDir = join(root, "data");
+    const unitsDir = join(root, "units");
+    const seeded = await seedInfisicalBootstrap(dataDir, standIn, { approveConsent: true });
+
+    // Bind the data folder explicitly to flavor="dev" so defaulting to "release" would fail binding-mismatch.
+    await writeInfisicalBinding(join(dataDir, "secrets"), {
+      apiUrl: standIn.apiUrl,
+      projectId: standIn.projectId,
+      environment: standIn.environment,
+      flavor: "dev",
+      custodyPath: "/apps/infinitary/dev/custody",
+      custodyMetaPath: "/apps/infinitary/dev/custody/meta",
+      vaultPath: "/apps/infinitary/dev/vault",
+      boundAt: 1_000,
+    });
+
+    const unitPath = join(unitsDir, "infinitary-dev-run.service");
+    const expectedLine = `LoadCredential=infisical-client-secret:${seeded.credentialPath}`;
+    const devRunContext = {
+      unitsDir,
+      label: "infinitary-dev-run",
+      flavor: "dev" as const,
+      launcher: { executable: "/usr/bin/infinitary", args: [] },
+      dataDir,
+      homeDir: root,
+      configHome: root,
+      uid: 1000,
+      env: {},
+      systemctl: async () => ({ ok: true, output: "" }),
+    };
+
+    // 1. Fresh setRunAgentAtLogin BEFORE startRunAgent or start-at-boot emits LoadCredential for dev flavor.
+    await setRunAgentAtLogin(devRunContext, true);
+    expect(readFileSync(unitPath, "utf8")).toContain(expectedLine);
+
+    // 2. runStartAtBoot with flavor="dev" emits LoadCredential cleanly.
+    const written = await runStartAtBoot(
+      { off: false },
+      {
+        platform: "linux",
+        user: "tester",
+        uid: 1000,
+        homeDir: root,
+        unitsDir,
+        daemonsDir: join(root, "daemons"),
+        label: "infinitary-dev-run",
+        flavor: "dev",
+        launcher: { executable: "/usr/bin/infinitary", args: [] },
+        dataDir,
+        env: {},
+        cwd: root,
+        systemctl: async () => ({ ok: true, output: "" }),
+        loginctl: async () => ({ ok: true, output: "yes\n" }),
+        launchctl: null,
+      },
+    );
+    expect(written.code).toBe(0);
+    expect(readFileSync(unitPath, "utf8")).toContain(expectedLine);
+
+    // 3. Revoking consent removes LoadCredential on refreshRunAgentUnit (never resurrected from old unit).
+    await rm(seeded.consentPath, { force: true });
+    expect(await refreshRunAgentUnit(devRunContext)).toBe(true);
+    expect(readFileSync(unitPath, "utf8")).not.toContain("LoadCredential=");
+
+    // 4. Re-approving restores LoadCredential on startRunAgent; revoking again removes it on startRunAgent.
+    await seedInfisicalBootstrap(dataDir, standIn, { approveConsent: true });
+    await startRunAgent(devRunContext);
+    expect(readFileSync(unitPath, "utf8")).toContain(expectedLine);
+
+    await rm(seeded.consentPath, { force: true });
+    await startRunAgent(devRunContext);
+    expect(readFileSync(unitPath, "utf8")).not.toContain("LoadCredential=");
+
+    // 5. Re-approving restores LoadCredential on setRunAgentAtLogin; revoking removes it on setRunAgentAtLogin.
+    await seedInfisicalBootstrap(dataDir, standIn, { approveConsent: true });
+    await setRunAgentAtLogin(devRunContext, true);
+    expect(readFileSync(unitPath, "utf8")).toContain(expectedLine);
+
+    await rm(seeded.consentPath, { force: true });
+    await setRunAgentAtLogin(devRunContext, true);
+    expect(readFileSync(unitPath, "utf8")).not.toContain("LoadCredential=");
   });
 
   it("clears Infisical custody slots, vault records, and binding metadata on Reset even after dataDir is deleted", async () => {
