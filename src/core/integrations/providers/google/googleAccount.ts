@@ -22,6 +22,10 @@ import type {
   IntegrationLook,
 } from "../../binding";
 import { serverBlockedWords, toolDeniedWords } from "../../heldWords";
+import {
+  checkProtectedDriveFolders,
+  type ProtectedDriveFoldersState,
+} from "../../protectedDriveFolders";
 import { type HiddenEntryIdentityResult, type IntegrationKeys, REDACTED } from "../../secrets";
 import {
   CALENDAR_ACTIONS,
@@ -31,7 +35,7 @@ import {
 } from "./calendar";
 import { DRIVE_SCOPE, GMAIL_SCOPE, GOOGLE_REQUIRED_SCOPES, GOOGLE_SCOPES } from "./client";
 import { DOCS_ACTIONS, runDocsAction } from "./docs";
-import { DRIVE_ACTIONS, runDriveAction } from "./drive";
+import { DRIVE_ACTIONS, type DriveLocalFileReader, runDriveAction } from "./drive";
 import {
   GMAIL_ACTIONS,
   GMAIL_MESSAGE_EVENT,
@@ -194,6 +198,8 @@ export type GoogleOtherSignIn = {
 export type GoogleShared = {
   options: GoogleIntegrationOptions;
   fetchImpl: typeof fetch;
+  /** Per-account protected Drive folders list (or `"unread"`), read fresh on each write. */
+  protectedDriveFolders: (id: string) => ProtectedDriveFoldersState;
   runClient?: { client_id: string; client_secret?: string };
   /** Registers the one renewal broker with Secrets, once. */
   register: () => void;
@@ -1432,21 +1438,43 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
       // A kept ask the captain clicks can outlive the sign-in it was asked under.
       if (DRIVE_WIDE_ACTIONS.some((spec) => spec.name === action) && !hasDrive(record))
         return { text: WITHOUT_DRIVE, refused: "refused" };
-      return answered(action, () => {
+      return answered(action, async () => {
         // One run across every service the action calls, so a retry after Google's
         // question takes the answers of the calls that finished before it, wherever they went.
         const run = googleRun(kept, confirmed);
+        const driveTools = drive.tools(run, caller);
+        // Enforce protected Drive folders fail-closed BEFORE any Drive/Docs/Sheets mutation
+        // or local FileRouter read.
+        const blocked = await checkProtectedDriveFolders(
+          driveTools,
+          shared.protectedDriveFolders(place.id),
+          action,
+          input,
+        );
+        if (blocked) return blocked;
         if (DOCS_ACTIONS.some((spec) => spec.name === action))
-          return runDocsAction(drive.tools(run, caller), docs.tools(run, caller), action, input);
+          return runDocsAction(driveTools, docs.tools(run, caller), action, input);
         if (SHEETS_ACTIONS.some((spec) => spec.name === action))
-          return runSheetsAction(
-            drive.tools(run, caller),
-            sheets.tools(run, caller),
-            action,
-            input,
-          );
-        if (DRIVE_ACTIONS.some((spec) => spec.name === action))
-          return runDriveAction(drive.tools(run, caller), action, input);
+          return runSheetsAction(driveTools, sheets.tools(run, caller), action, input);
+        if (DRIVE_ACTIONS.some((spec) => spec.name === action)) {
+          const readLocalFile: DriveLocalFileReader | undefined = options.files
+            ? async (readOptions) => {
+                const router = options.files?.();
+                if (!router)
+                  return {
+                    ok: false,
+                    refused: "refused",
+                    // i18n-exempt: served to the crew, which stays English
+                    text: `Not run: local file uploads are not available here for ${readOptions.action}.`,
+                  };
+                return router.readBoundedFile({
+                  ...readOptions,
+                  ...(caller.kind === "task" ? { taskId: caller.taskId } : {}),
+                });
+              }
+            : undefined;
+          return runDriveAction(driveTools, action, input, readLocalFile);
+        }
         return CALENDAR_ACTIONS.some((spec) => spec.name === action)
           ? runCalendarAction(calendar.tools(run, caller), record.account, action, input)
           : runGmailAction(gmail.tools(run, caller), action, input, gmailFiles);

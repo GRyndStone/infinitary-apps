@@ -7,6 +7,7 @@ import {
 } from "@shared/integrations";
 import type { McpPolicy } from "@shared/mcpPolicy";
 import { GOOGLE_DATA_FENCE } from "@shared/outsideData";
+import type { FileRouter } from "../../../files/fileRouter";
 import { httpSecretBroker } from "../../../secrets/httpBroker";
 import type {
   IntegrationBinding,
@@ -14,7 +15,9 @@ import type {
   IntegrationKeyField,
   IntegrationSignInTarget,
 } from "../../binding";
+import type { ProtectedDriveFoldersState } from "../../protectedDriveFolders";
 import { type IntegrationKeys, REDACTED } from "../../secrets";
+import { IntegrationSettingsStore } from "../../store";
 import type { GoogleClient, GoogleEndpoints } from "./client";
 import { isGoogleClientId, readGoogleClientFile } from "./clientFile";
 import {
@@ -129,6 +132,10 @@ export type GoogleIntegrationOptions = {
    * matched by its address. Absent, nothing is limited.
    */
   mcpPolicy?: (caller?: IntegrationCaller) => McpPolicy;
+  /** Lazy local-file transfer router for bounded Drive uploads from home and paired computers. */
+  files?: () => Pick<FileRouter, "readBoundedFile"> | undefined;
+  /** Per-account protected Drive folders reader; defaults to reading the sidecar under `root`. */
+  protectedDriveFolders?: (id: string) => ProtectedDriveFoldersState;
 };
 
 /**
@@ -161,6 +168,13 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
   keepClient: (client: GoogleOwnClient, target?: IntegrationSignInTarget) => Promise<void>;
 } {
   const fetchImpl = options.fetch ?? fetch;
+  const fallbackSettings = new IntegrationSettingsStore(options.root);
+  const protectedDriveFolders =
+    options.protectedDriveFolders ??
+    ((id: string): ProtectedDriveFoldersState => {
+      const all = fallbackSettings.readProtectedDriveFolders();
+      return all === undefined ? "unread" : (all[id] ?? []);
+    });
   const runClient = options.client
     ? {
         client_id: options.client.id,
@@ -396,6 +410,7 @@ export function googleIntegration(options: GoogleIntegrationOptions): Integratio
   const shared: GoogleShared = {
     options,
     fetchImpl,
+    protectedDriveFolders,
     ...(runClient ? { runClient } : {}),
     register: () => register(),
     forgetting: new Map<string, RenewingClient>(),

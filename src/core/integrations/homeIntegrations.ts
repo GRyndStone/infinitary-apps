@@ -8,6 +8,7 @@ import type { McpPolicy } from "@shared/mcpPolicy";
 import type { ComputerPort } from "../computers/computers";
 import { contractChange } from "../connection/contractChanges";
 import type { CoreEventSink } from "../events";
+import type { FileRouter } from "../files/fileRouter";
 import type { ForgeSignIns } from "../forge";
 import type { HostCapabilities } from "../host";
 import { hostEnv } from "../hostEnv";
@@ -113,6 +114,8 @@ export function startHomeIntegrations(options: {
   directionYeses?: () => NonNullable<IntegrationPlacesView["directions"]>;
   /** The computer port, read late because it starts after the integrations. */
   port: () => ComputerPort;
+  /** The file router, read late because it starts after the integrations. */
+  files?: () => Pick<FileRouter, "readBoundedFile"> | undefined;
   /** The home's sender of the organization's audit events (`OrgTelemetry.audit`, docs/audit-stream.md). */
   audit?: (owner: string, call: IntegrationCallAudit) => void;
   /** The crew's mode and the action gate's reviewer, which the one consent check reads. */
@@ -173,6 +176,7 @@ export function startHomeIntegrations(options: {
         changed: () => integrationsChanged(),
         version: host.app.version,
         mcpPolicy,
+        ...(options.files ? { files: options.files } : {}),
       })
     : undefined;
   const mcpBinding = mcpIntegration({

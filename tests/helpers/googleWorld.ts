@@ -5,6 +5,7 @@ import { type McpPolicy, NO_MCP_POLICY } from "@shared/mcpPolicy";
 import type { IntegrationAsk } from "@shared/writeAsk";
 import type Database from "better-sqlite3";
 import { expect, vi } from "vitest";
+import type { FileRouter } from "../../src/core/files/fileRouter";
 import { hostEnv } from "../../src/core/hostEnv";
 import {
   googleIntegration,
@@ -61,6 +62,8 @@ export type GoogleWorld = {
   panelAsks: IntegrationAsk[];
   /** The administrator's MCP limits every call reads as it is sent, which the test sets. */
   policy: { mcp: McpPolicy };
+  /** Optional local-file router wired into Google Drive uploads when a test needs it. */
+  files: { current?: Pick<FileRouter, "readBoundedFile"> };
 };
 
 /**
@@ -128,6 +131,7 @@ export async function googleWorld(
   const readers = new Set<string>();
   const panelAsks: IntegrationAsk[] = [];
   const policy: { mcp: McpPolicy } = { mcp: NO_MCP_POLICY };
+  const files: { current?: Pick<FileRouter, "readBoundedFile"> } = {};
   const binding = googleIntegration({
     root: dir,
     keys: keys.keys,
@@ -143,6 +147,7 @@ export async function googleWorld(
     now: () => clock.now,
     changed: () => integrations?.changed(),
     mcpPolicy: () => policy.mcp,
+    files: () => files.current,
     schedule: (run, ms) => {
       const timer = {
         ms,
@@ -226,6 +231,7 @@ export async function googleWorld(
     readers,
     panelAsks,
     policy,
+    files,
   };
 }
 

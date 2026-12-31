@@ -48,9 +48,15 @@ const groupRuleSchema = z.strictObject({
 export type IntegrationGroupRule = z.infer<typeof groupRuleSchema>;
 
 const USE_ON_FILE = "use-on.json";
+const PROTECTED_DRIVE_FOLDERS_FILE = "protected-drive-folders.json";
 
 /** A connection's saved Use on: its projects, or `unread` (`useOn`). */
 export type SavedUseOn = UseOn | "unread";
+
+const protectedDriveFolderIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
+
+/** A Google connection's saved protected Drive folder IDs, or `unread` after recovery from corruption. */
+export type SavedProtectedDriveFolders = string[] | "unread";
 
 /**
  * One Always choice the app sent to a place's question for the captain
@@ -381,15 +387,11 @@ export class IntegrationSettingsStore {
    * asks rather than lose a choice to ask.
    */
   chosenAsks(): Record<string, string[]> | undefined {
-    let text: string;
+    const file = this.readOptionalJson(CHOSEN_ASKS_FILE);
+    if (file === "unreadable") return undefined;
+    if (!file.present) return {};
     try {
-      text = readFileSync(join(this.root, CHOSEN_ASKS_FILE), "utf8");
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return {};
-      return undefined;
-    }
-    try {
-      return z.record(z.string(), z.array(z.string())).parse(JSON.parse(text));
+      return z.record(z.string(), z.array(z.string())).parse(JSON.parse(file.text));
     } catch {
       return undefined;
     }
@@ -438,17 +440,13 @@ export class IntegrationSettingsStore {
    * saved.
    */
   readUseOn(): Record<string, SavedUseOn> | undefined {
-    let text: string;
-    try {
-      text = readFileSync(join(this.root, USE_ON_FILE), "utf8");
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return {};
-      return undefined;
-    }
+    const file = this.readOptionalJson(USE_ON_FILE);
+    if (file === "unreadable") return undefined;
+    if (!file.present) return {};
     try {
       return z
         .record(z.string().min(1).max(64), z.union([useOnSchema, z.literal("unread")]))
-        .parse(JSON.parse(text));
+        .parse(JSON.parse(file.text));
     } catch {
       return undefined;
     }
@@ -456,6 +454,44 @@ export class IntegrationSettingsStore {
 
   writeUseOn(value: Record<string, SavedUseOn>): void {
     this.writeFile(USE_ON_FILE, value);
+  }
+
+  /**
+   * Per-account protected Google Drive folder IDs (`protected-drive-folders.json`,
+   * 0600, separate from strict `settings.json`). Missing file reads as `{}`;
+   * an existing unreadable or malformed file returns `undefined` so the guard
+   * refuses all Drive/Docs/Sheets writes fail-closed until re-saved in Settings.
+   */
+  readProtectedDriveFolders(): Record<string, SavedProtectedDriveFolders> | undefined {
+    const file = this.readOptionalJson(PROTECTED_DRIVE_FOLDERS_FILE);
+    if (file === "unreadable") return undefined;
+    if (!file.present) return {};
+    try {
+      return z
+        .record(
+          z.string().min(1).max(64),
+          z.union([z.array(protectedDriveFolderIdSchema), z.literal("unread")]),
+        )
+        .parse(JSON.parse(file.text));
+    } catch {
+      return undefined;
+    }
+  }
+
+  writeProtectedDriveFolders(value: Record<string, SavedProtectedDriveFolders>): void {
+    this.writeFile(PROTECTED_DRIVE_FOLDERS_FILE, value);
+  }
+
+  private readOptionalJson(
+    name: string,
+  ): { present: false } | { present: true; text: string } | "unreadable" {
+    try {
+      return { present: true, text: readFileSync(join(this.root, name), "utf8") };
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT")
+        return { present: false };
+      return "unreadable";
+    }
   }
 
   /** Write whole, never readable by anyone else even mid-write. */

@@ -89,6 +89,10 @@ import { PanelGrants } from "./panelGrants";
 import { panelReach } from "./panelReach";
 import { chooseAsks, placeAsks, placeAsksWords, reasonRefusal } from "./placeAsks";
 import { IntegrationPlaceKeeps } from "./placeKeeps";
+import {
+  ProtectedDriveFoldersGate,
+  type ProtectedDriveFoldersState,
+} from "./protectedDriveFolders";
 import { readerIntegrations } from "./readerIntegrations";
 import {
   READER_INTEGRATION_ANSWER_MAX,
@@ -153,6 +157,8 @@ export class IntegrationsService {
   private readonly names: IntegrationConnectionNames;
   /** Use on (docs/integrations.md, "Use on"), read before any rule or yes. */
   private readonly useOn: ConnectionUseOnGate;
+  /** Per-account protected Drive folders guard, separate from agents' configure(). */
+  private readonly protectedDrive: ProtectedDriveFoldersGate;
   private readonly keeps: IntegrationPlaceKeeps;
   private readonly grants: PanelGrants;
   private readonly consent: CallConsent;
@@ -166,6 +172,11 @@ export class IntegrationsService {
     this.useOn = new ConnectionUseOnGate({
       store: options.store,
       ...(options.projectOf ? { projectOf: options.projectOf } : {}),
+      rowName: (row) => this.names.rowName(row),
+      rows: () => this.rows(),
+    });
+    this.protectedDrive = new ProtectedDriveFoldersGate({
+      store: options.store,
       rowName: (row) => this.names.rowName(row),
       rows: () => this.rows(),
     });
@@ -1102,6 +1113,20 @@ Do not repeat this call; read ${name} to check what happened first.`
     return view;
   }
 
+  /** Settings-only: read a Google connection's protected Drive folders list or `"unread"`. */
+  protectedDriveFolders(id: string): ProtectedDriveFoldersState {
+    return this.protectedDrive.of(this.byId(id));
+  }
+
+  /**
+   * Settings-only: save a Google connection's protected Drive folders list.
+   * Separate from `configure()` so agents and `app_change` cannot weaken or clear it.
+   */
+  setProtectedDriveFolders(id: string, folders: readonly string[]): IntegrationsView {
+    this.protectedDrive.save(this.byId(id), folders);
+    return this.changed();
+  }
+
   /** Settings' list of saved places and open tasks' yeses (INF-7339 piece 2). */
   places(): IntegrationPlacesView {
     const directions = this.options.directionYeses?.() ?? [];
@@ -1499,6 +1524,7 @@ Do not repeat this call; read ${name} to check what happened first.`
       this.options.store.write(all);
     }
     this.useOn.forget(row);
+    this.protectedDrive.forget(row);
     // A connection added later under the same id is another one.
     const refs = this.options.store.connections();
     if (refs[id]) {
