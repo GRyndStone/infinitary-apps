@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rm } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { HOME } from "@shared/deviceNames";
 import {
@@ -15,7 +15,7 @@ import {
 import { type Said, said } from "@shared/i18n/said";
 import { pathRulesOf } from "../folderMove/pathRules";
 import { LOCAL_MACHINE_ID } from "../session/session";
-import type { FileReach } from "./fileReach";
+import { FileEmptyError, type FileReach, FileTooLargeError } from "./fileReach";
 import type { FilePiece } from "./pieces";
 import type { TaskFiles } from "./taskFiles";
 
@@ -82,6 +82,20 @@ type Reader = { machine: string; path: string; asAnotherUser: boolean };
 
 /** Words a crewmate reads as the command's refusal. */
 class Refused extends Error {}
+
+/** Result of a bounded inbound file read from home or an in-reach paired computer. */
+export type BoundedFileRead =
+  | {
+      ok: true;
+      file: {
+        computer: string;
+        path: string;
+        name: string;
+        size: number;
+        bytes: Buffer;
+      };
+    }
+  | { ok: false; refused: "invalid" | "refused"; text: string };
 
 /** A copy set aside on another computer: its size and sha256. */
 export type CopyToRead = { size: number; sha256: string };
@@ -220,6 +234,91 @@ export class FileRouter {
     await this.options.ask(machine, "inf:files:release", [{ id }]).catch(() => undefined);
   }
 
+  /**
+   * Reads a single local file from the home computer or an in-reach paired
+   * computer into memory, enforcing `FileReach` protections, `closedToAnotherUser`,
+   * SHA-256 verification, non-empty size, and `maxBytes` BEFORE transferring
+   * remote chunks over `inf:files:read`. Always cleans staging in `finally`.
+   */
+  async readBoundedFile(options: {
+    target: string;
+    maxBytes: number;
+    action: string;
+    taskId?: string;
+  }): Promise<BoundedFileRead> {
+    const split = splitTarget(options.target);
+    if (!split)
+      return {
+        ok: false,
+        refused: "invalid",
+        // i18n-exempt: served to the crew, which stays English
+        text: `Name a computer and a path, such as ${HOME_ALIAS}:~/Documents/file.pdf; run ${FILES_COMMAND} for the computers' names.`,
+      };
+    let source: Source;
+    let reader: Reader;
+    try {
+      source = this.source(split.computer);
+      reader = await this.reader(options.taskId, source, split.path);
+    } catch (error) {
+      return {
+        ok: false,
+        refused: "refused",
+        text: error instanceof Error ? error.message : String(error),
+      };
+    }
+    const oversize = (path: string, size: number): BoundedFileRead => ({
+      ok: false,
+      refused: "refused",
+      // i18n-exempt: served to the crew, which stays English
+      text: `File ${source.name}:${path} is ${size} bytes, past the ${options.maxBytes}-byte limit ${options.action} accepts over Drive MCP, so nothing was read or uploaded. Upload larger files directly in Google Drive on the web or through a non-MCP transfer path.`,
+    });
+    const empty = (path: string): BoundedFileRead => ({
+      ok: false,
+      refused: "invalid",
+      // i18n-exempt: served to the crew, which stays English
+      text: `File ${source.name}:${path} is empty (0 bytes), so ${options.action} did not upload it. Provide a non-empty file.`,
+    });
+    try {
+      return await this.withSnapshot(
+        reader,
+        source,
+        split.path,
+        async ({ snapshot, stage }) => {
+          if (snapshot.size === 0) return empty(snapshot.path);
+          if (snapshot.size > options.maxBytes) return oversize(snapshot.path, snapshot.size);
+          const staged = await stage();
+          const bytes = await readFile(staged);
+          if (bytes.length === 0) return empty(snapshot.path);
+          if (bytes.length > options.maxBytes) return oversize(snapshot.path, bytes.length);
+          const rules = pathRulesOf(snapshot.path);
+          const name = rules.basename(split.path) || rules.basename(snapshot.path);
+          return {
+            ok: true,
+            file: {
+              computer: source.name,
+              path: snapshot.path,
+              name,
+              size: bytes.length,
+              bytes,
+            },
+          };
+        },
+        { maxBytes: options.maxBytes },
+      );
+    } catch (error) {
+      if (error instanceof FileEmptyError) return empty(error.path);
+      if (error instanceof FileTooLargeError) return oversize(error.path, error.size);
+      const message = error instanceof Error ? error.message : String(error);
+      // i18n-exempt: matching setAsideFile's own English empty-file refusal
+      if (message.includes("is empty, so there is nothing to copy.")) return empty(split.path);
+      return {
+        ok: false,
+        refused: "refused",
+        text: message,
+      };
+    }
+  }
+
   private async answer(run: () => Promise<FilesAnswer>): Promise<FilesAnswer> {
     try {
       return await run();
@@ -286,14 +385,16 @@ export class FileRouter {
     };
   }
 
-  private async copy(taskId: string, target: string): Promise<FilesAnswer> {
-    const { source, path } = this.target(taskId, target);
-    const cannot = this.options.refusal(taskId);
-    if (cannot) throw new Refused(`Nothing was copied: ${cannot}`);
-    const reader = await this.reader(taskId, source, path);
+  private async withSnapshot<T>(
+    reader: Reader,
+    source: Source,
+    path: string,
+    run: (ctx: { snapshot: FileSnapshot; stage: () => Promise<string> }) => Promise<T>,
+    limits?: { maxBytes?: number },
+  ): Promise<T> {
     const local = reader.machine === LOCAL_MACHINE_ID;
     const snapshot: FileSnapshot = local
-      ? await this.options.here.snapshot(reader.path)
+      ? await this.options.here.snapshot(reader.path, limits)
       : fileSnapshotSchema.parse(
           await this.options.ask(reader.machine, "inf:files:snapshot", [{ path: reader.path }]),
         );
@@ -304,8 +405,31 @@ export class FileRouter {
         ? await this.options.here.closedToAnotherUser(snapshot.path, path)
         : undefined;
       if (closed) throw closed;
-      if (!local) fetched = await this.fetch({ id: reader.machine, name: source.name }, snapshot);
-      const staged = fetched ?? this.options.here.stagedPath(snapshot.id);
+      return await run({
+        snapshot,
+        stage: async () => {
+          if (!local)
+            fetched = await this.fetch({ id: reader.machine, name: source.name }, snapshot);
+          return fetched ?? this.options.here.stagedPath(snapshot.id);
+        },
+      });
+    } finally {
+      if (fetched) await rm(fetched, { force: true });
+      if (local) await this.options.here.release(snapshot.id).catch(() => undefined);
+      else
+        await this.options
+          .ask(reader.machine, "inf:files:release", [{ id: snapshot.id }])
+          .catch(() => undefined);
+    }
+  }
+
+  private async copy(taskId: string, target: string): Promise<FilesAnswer> {
+    const { source, path } = this.target(taskId, target);
+    const cannot = this.options.refusal(taskId);
+    if (cannot) throw new Refused(`Nothing was copied: ${cannot}`);
+    const reader = await this.reader(taskId, source, path);
+    return this.withSnapshot(reader, source, path, async ({ snapshot, stage }) => {
+      const staged = await stage();
       // `path` may start at `~`, so the resolved path says whose rules wrote both.
       const rules = pathRulesOf(snapshot.path);
       const name = rules.basename(path) || rules.basename(snapshot.path);
@@ -329,14 +453,7 @@ export class FileRouter {
             : {}),
         },
       };
-    } finally {
-      if (fetched) await rm(fetched, { force: true });
-      if (local) await this.options.here.release(snapshot.id).catch(() => undefined);
-      else
-        await this.options
-          .ask(reader.machine, "inf:files:release", [{ id: snapshot.id }])
-          .catch(() => undefined);
-    }
+    });
   }
 
   /**
@@ -348,9 +465,10 @@ export class FileRouter {
    * closed places (`FileReach.closedToAnotherUser`) - the reach the
    * words for adding that user promise. `~` is the home's own home folder.
    */
-  private async reader(taskId: string, source: Source, path: string): Promise<Reader> {
-    const runsOn = this.options.machineOf(taskId);
+  private async reader(taskId: string | undefined, source: Source, path: string): Promise<Reader> {
+    const runsOn = taskId !== undefined ? this.options.machineOf(taskId) : undefined;
     const asAnotherUser =
+      runsOn !== undefined &&
       source.id === LOCAL_MACHINE_ID &&
       this.options.computers().some((computer) => computer.id === runsOn && computer.onThisMac);
     if (!asAnotherUser) return { machine: source.id, path, asAnotherUser };

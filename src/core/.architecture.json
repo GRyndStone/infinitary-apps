@@ -980,7 +980,7 @@
     {
       "from": "integrations",
       "to": "files",
-      "why": "finds the outputs saved in a task's folder without following links"
+      "why": "finds the outputs saved in a task's folder without following links, and reads bounded local files from home or paired computers for Google Drive uploads"
     },
     {
       "from": "integrations",

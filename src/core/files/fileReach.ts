@@ -36,6 +36,32 @@ import {
 export { FileRefusal } from "./setAside";
 
 /**
+ * Thrown by `FileReach.snapshot` when a local bounded read exceeds `maxBytes`
+ * after protected-place and file-type checks, before staging any bytes on disk.
+ */
+export class FileTooLargeError extends FileRefusal {
+  constructor(
+    readonly path: string,
+    readonly size: number,
+    readonly maxBytes: number,
+  ) {
+    // i18n-exempt: served to the crew, which stays English
+    super(`File ${path} is ${size} bytes, past the ${maxBytes}-byte limit.`);
+  }
+}
+
+/**
+ * Thrown by `FileReach.snapshot` when a local bounded read targets a 0-byte file
+ * after protected-place and file-type checks, before staging on disk.
+ */
+export class FileEmptyError extends FileRefusal {
+  constructor(readonly path: string) {
+    // i18n-exempt: served to the crew, which stays English
+    super(`File ${path} is empty (0 bytes).`);
+  }
+}
+
+/**
  * One computer's own files, as the files command reads them (docs/files.md):
  * a folder's listing, and a file set aside whole while the home reads it
  * piece by piece. Every computer keeps one - the home for its own files,
@@ -238,10 +264,15 @@ export class FileReach {
    * through its backup), made 0600, and named by its size and sha256. The
    * copy waits for the home to read it, until released.
    */
-  async snapshot(path: string): Promise<FileSnapshot> {
+  async snapshot(path: string, limits?: { maxBytes?: number }): Promise<FileSnapshot> {
     const { real: file, checked } = await this.resolve(path);
     if (checked.isDirectory()) throw new FileRefusal(`${path} is a folder: list it with ls.`);
     if (!checked.isFile()) throw new FileRefusal(`${path} is not a file the command can copy.`);
+    if (limits?.maxBytes !== undefined) {
+      if (checked.size === 0) throw new FileEmptyError(file);
+      if (checked.size > limits.maxBytes)
+        throw new FileTooLargeError(file, checked.size, limits.maxBytes);
+    }
     await this.sweep();
     const id = randomUUID();
     const staged = join(await this.staging(), id);

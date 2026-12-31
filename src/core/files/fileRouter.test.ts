@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -502,5 +503,176 @@ describe("the files command at the home", () => {
     expect(splitTarget("lab:1:/data")).toEqual({ computer: "lab:1", path: "/data" });
     expect(splitTarget("~/Documents")).toBeUndefined();
     expect(splitTarget(":/x")).toBeUndefined();
+  });
+
+  // Bounded inbound file reader for Drive MCP uploads (home and paired computers).
+  it("reads bounded binary files from home and paired computers and cleans staging", async () => {
+    const { home, mini, router, asked, fetchedDir } = setUp();
+    const homeBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+    const miniBytes = Buffer.from("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n0 0\x00endobj\n", "latin1");
+    writeFileSync(join(home.home, "Documents", "logo.png"), homeBytes);
+    writeFileSync(join(mini.home, "Documents", "brief.pdf"), miniBytes);
+
+    const fromHome = await router.readBoundedFile({
+      target: "home:~/Documents/logo.png",
+      maxBytes: 1024,
+      action: "upload_file",
+      taskId: "task-home",
+    });
+    expect(fromHome).toMatchObject({
+      ok: true,
+      file: {
+        computer: "Kun's MacBook Pro",
+        path: join(home.home, "Documents", "logo.png"),
+        name: "logo.png",
+        size: homeBytes.length,
+      },
+    });
+    if (fromHome.ok) expect(fromHome.file.bytes.equals(homeBytes)).toBe(true);
+    expect(leftIn(home.stagingDir)).toEqual([]);
+
+    const fromMini = await router.readBoundedFile({
+      target: "Kun's Mac mini:~/Documents/brief.pdf",
+      maxBytes: 1024,
+      action: "upload_file",
+      taskId: "task-mini",
+    });
+    expect(fromMini).toMatchObject({
+      ok: true,
+      file: {
+        computer: "Kun's Mac mini",
+        path: join(mini.home, "Documents", "brief.pdf"),
+        name: "brief.pdf",
+        size: miniBytes.length,
+      },
+    });
+    if (fromMini.ok) expect(fromMini.file.bytes.equals(miniBytes)).toBe(true);
+    expect(asked).toContain("inf:files:snapshot");
+    expect(asked).toContain("inf:files:read");
+    expect(asked).toContain("inf:files:release");
+    expect(leftIn(mini.stagingDir)).toEqual([]);
+    expect(leftIn(fetchedDir)).toEqual([]);
+  });
+
+  it("refuses empty and oversized files before transferring bytes over inf:files:read", async () => {
+    const { home, mini, router, asked, fetchedDir } = setUp();
+    writeFileSync(join(home.home, "Documents", "empty.bin"), Buffer.alloc(0));
+    writeFileSync(join(home.home, "Documents", "too-big.bin"), Buffer.alloc(200, 0x41));
+    writeFileSync(join(mini.home, "Documents", "empty-mini.bin"), Buffer.alloc(0));
+    writeFileSync(join(mini.home, "Documents", "too-big-mini.bin"), Buffer.alloc(250, 0x42));
+
+    const emptyHome = await router.readBoundedFile({
+      target: "home:~/Documents/empty.bin",
+      maxBytes: 128,
+      action: "upload_file",
+    });
+    expect(emptyHome).toMatchObject({ ok: false, refused: "invalid" });
+    if (!emptyHome.ok) expect(emptyHome.text).toContain("0 bytes");
+
+    const bigHome = await router.readBoundedFile({
+      target: "home:~/Documents/too-big.bin",
+      maxBytes: 128,
+      action: "upload_file",
+    });
+    expect(bigHome).toMatchObject({ ok: false, refused: "refused" });
+    if (!bigHome.ok) {
+      expect(bigHome.text).toContain("200 bytes");
+      expect(bigHome.text).toContain("128-byte");
+    }
+
+    const emptyMini = await router.readBoundedFile({
+      target: "Kun's Mac mini:~/Documents/empty-mini.bin",
+      maxBytes: 128,
+      action: "upload_file",
+    });
+    expect(emptyMini).toMatchObject({ ok: false, refused: "invalid" });
+
+    const bigMini = await router.readBoundedFile({
+      target: "Kun's Mac mini:~/Documents/too-big-mini.bin",
+      maxBytes: 128,
+      action: "upload_file_revision",
+    });
+    expect(bigMini).toMatchObject({ ok: false, refused: "refused" });
+    if (!bigMini.ok) {
+      expect(bigMini.text).toContain("250 bytes");
+      expect(bigMini.text).toContain("128-byte");
+    }
+
+    // Size checks happened immediately after snapshot(), so zero byte chunks crossed the wire.
+    // empty-mini.bin was refused inside remote snapshot() (nothing staged), and too-big-mini.bin was released.
+    expect(asked.filter((channel) => channel === "inf:files:read")).toEqual([]);
+    expect(asked.filter((channel) => channel === "inf:files:release")).toHaveLength(1);
+    expect(leftIn(home.stagingDir)).toEqual([]);
+    expect(leftIn(mini.stagingDir)).toEqual([]);
+    expect(leftIn(fetchedDir)).toEqual([]);
+  });
+
+  it("enforces FileReach protections, closedToAnotherUser, permissions, and sha256 on bounded reads", async () => {
+    const { home, mini, router, closedToBuilder, fetchedDir } = setUp({ builder: true });
+    // Protected app data, .credentials.json, ~/.pi, symlink escape, and unreadable OS permissions.
+    writeFileSync(join(home.home, "Documents", ".credentials.json"), '{"token":"secret"}');
+    mkdirSync(join(home.home, ".pi"), { recursive: true });
+    writeFileSync(join(home.home, ".pi", "auth.json"), '{"key":"secret"}');
+    symlinkSync(
+      join(home.userData, "accounts", "registry.json"),
+      join(home.home, "Documents", "escape.json"),
+    );
+    // Hardlink to a loose protected file at the app data root must be refused by device/inode checks.
+    writeFileSync(join(home.userData, "grant.key"), "secret-root-grant");
+    linkSync(join(home.userData, "grant.key"), join(home.home, "Documents", "hardlink-escape.key"));
+    writeFileSync(join(home.home, "Documents", "private.txt"), "captain private");
+    writeFileSync(join(mini.home, "Documents", ".credentials.json"), '{"token":"mini-secret"}');
+    const unreadable = join(home.home, "Documents", "locked.txt");
+    writeFileSync(unreadable, "locked");
+    chmodSync(unreadable, 0o000);
+    closedToBuilder.push(join(home.home, "Documents"));
+
+    try {
+      for (const target of [
+        `home:${join(home.userData, "accounts", "registry.json")}`,
+        "home:~/Documents/.credentials.json",
+        "home:~/.pi/auth.json",
+        "home:~/Documents/escape.json",
+        "home:~/Documents/hardlink-escape.key",
+        "home:~/Documents/locked.txt",
+        "Kun's Mac mini:~/Documents/.credentials.json",
+        "Studio:~/Documents/note.txt",
+      ]) {
+        const res = await router.readBoundedFile({ target, maxBytes: 1024, action: "upload_file" });
+        expect(res.ok, target).toBe(false);
+        if (!res.ok) expect(res.refused, target).toBe("refused");
+      }
+
+      // Another macOS user on this Mac cannot read the primary user's Documents via Drive upload.
+      const asBuilder = await router.readBoundedFile({
+        target: "home:~/Documents/private.txt",
+        maxBytes: 1024,
+        action: "upload_file",
+        taskId: "task-builder",
+      });
+      expect(asBuilder).toMatchObject({ ok: false, refused: "refused" });
+
+      // Malformed target is refused as invalid.
+      const malformed = await router.readBoundedFile({
+        target: "~/Documents/private.txt",
+        maxBytes: 1024,
+        action: "upload_file",
+      });
+      expect(malformed).toMatchObject({ ok: false, refused: "invalid" });
+    } finally {
+      chmodSync(unreadable, 0o600);
+    }
+
+    // Tampered sha256 on paired computer transfer is refused and staging is removed.
+    const tampered = setUp({ tamper: true });
+    writeFileSync(join(tampered.mini.home, "Documents", "good.bin"), Buffer.from("verified bytes"));
+    const badHash = await tampered.router.readBoundedFile({
+      target: "Kun's Mac mini:~/Documents/good.bin",
+      maxBytes: 1024,
+      action: "upload_file",
+    });
+    expect(badHash).toMatchObject({ ok: false, refused: "refused" });
+    expect(leftIn(tampered.fetchedDir)).toEqual([]);
+    expect(leftIn(fetchedDir)).toEqual([]);
   });
 });
