@@ -1,6 +1,7 @@
 import type { IntegrationApprovalChoice } from "@shared/integrations";
 import type { IntegrationActionSpec, IntegrationAnswer } from "./binding";
 import type { IntegrationRow } from "./connectionNames";
+import { summarizeLargeAskInput } from "./ephemeralPayloads";
 import type { IntegrationCallAudit } from "./serviceTypes";
 
 export type CallApproval = IntegrationCallAudit["approval"];
@@ -25,7 +26,7 @@ export function callAudit(
     caller: caller.kind,
     approval,
     outcome,
-    input,
+    input: summarizeLargeAskInput(at.spec, input),
   };
 }
 

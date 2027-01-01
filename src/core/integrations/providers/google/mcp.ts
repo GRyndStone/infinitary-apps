@@ -9,7 +9,7 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { IntegrationOutcomeUnknown } from "../../binding";
-import type { GoogleKeptCalls, KeptCall } from "./keptCalls";
+import type { GoogleKeptCalls, KeptCall, KeptPendingAnswer } from "./keptCalls";
 
 /**
  * Google's Gmail, Calendar, Drive, Docs and Sheets MCP servers (docs/integrations.md, "Google"):
@@ -85,6 +85,9 @@ export type GoogleMcpOptions = {
 /** Google's tool answered that it did not do it (`isError`), with Google's own words. */
 export class GoogleToolRefused extends Error {}
 
+/** Google's MCP server rejected a call with a JSON-RPC protocol error carrying provider text. */
+export class GoogleProtocolRefused extends Error {}
+
 /** One of the choices Google's question offers, as Google names and words it. */
 export type GoogleChoice = { value: string; label: string };
 
@@ -142,17 +145,19 @@ type ConfirmState = {
 };
 
 /**
- * One run of one action, across every service it calls: the captain's
- * answer, given to the first call that matches its question; the calls an
- * earlier run finished before Google asked, whose answers this run takes in
- * place of sending them again; and the calls this run finished, kept for a
- * later question. Without `kept` nothing is kept, as for a look or a probe,
- * which put no question to the captain.
+ * One run of one action, across every service it calls: unconsumed user
+ * confirmation picks (`pendingAnswers`), completed action calls from an earlier
+ * attempt (`reused`), calls completed in this attempt (`finished`), and
+ * guard-only metadata reads memoized strictly within the current guard wave
+ * (`guardWave`, cleared before any non-guard or mutating call executes or
+ * elicits). Without `kept` nothing is kept, as for a look or a probe, which
+ * put no question to the captain.
  */
 export type GoogleRun = {
-  answer?: { answer: GoogleAnswer; state: ConfirmState };
+  pendingAnswers: KeptPendingAnswer[];
   reused: KeptCall[];
   finished: KeptCall[];
+  guardWave: KeptCall[];
   kept?: GoogleKeptCalls;
 };
 
@@ -162,18 +167,38 @@ export type GoogleRun = {
  * something: then nothing runs, since running it again would do it twice.
  */
 export function googleRun(kept?: GoogleKeptCalls, answer?: GoogleAnswer): GoogleRun {
-  if (!answer) return { reused: [], finished: [], ...(kept ? { kept } : {}) };
+  if (!answer)
+    return {
+      pendingAnswers: [],
+      reused: [],
+      finished: [],
+      guardWave: [],
+      ...(kept ? { kept } : {}),
+    };
   const state = stateOf(answer);
-  const reused = state.kept !== undefined ? kept?.take(state.kept) : [];
-  if (!reused && state.changed)
+  const restored = state.kept !== undefined ? kept?.take(state.kept) : undefined;
+  if (state.kept !== undefined && !restored && state.changed)
     // i18n-exempt: words served to the crew, which stay English
     throw new Error(
       "A step of this action changed or sent something before Google asked, and the app no longer holds that step's answer, so nothing ran again. Check in Google what that step did before calling again.",
     );
+  const pendingAnswers: KeptPendingAnswer[] = [
+    ...(restored?.pendingAnswers ?? []),
+    {
+      ...(state.service !== undefined ? { service: state.service } : {}),
+      tool: state.tool,
+      args: state.args,
+      key: state.key,
+      property: state.property,
+      ...(state.requestState !== undefined ? { requestState: state.requestState } : {}),
+      choice: answer.choice,
+    },
+  ];
   return {
-    answer: { answer, state },
-    reused: reused ?? [],
+    pendingAnswers,
+    reused: restored?.calls ?? [],
     finished: [],
+    guardWave: restored?.guardWave ?? [],
     ...(kept ? { kept } : {}),
   };
 }
@@ -344,10 +369,20 @@ function confirmOf(
   }
   if (options.length === 0) throw cannot;
   // Kept only once the question is one the captain can answer, so a refused one holds nothing.
-  // Carry forward both calls finished in this attempt and any unconsumed calls from a prior
-  // attempt so a guard-only fresh confirmation never drops completed mutation deduplication.
+  // Carry forward completed action calls (for mutation deduplication), guard reads from the
+  // current guard wave only (cleared before any non-guard/mutating call), and any unconsumed
+  // pending confirmation answers so a fresh guard elicitation never displaces a later answer.
   const completed = [...run.finished, ...run.reused];
-  const kept = run.kept && completed.length > 0 ? run.kept.keep(completed) : undefined;
+  const hasKeptState =
+    completed.length > 0 || run.guardWave.length > 0 || run.pendingAnswers.length > 0;
+  const kept =
+    run.kept && hasKeptState
+      ? run.kept.keep({
+          calls: completed,
+          guardWave: [...run.guardWave],
+          pendingAnswers: [...run.pendingAnswers],
+        })
+      : undefined;
   const state: ConfirmState = {
     service,
     tool,
@@ -527,7 +562,7 @@ export function googleMcp(options: GoogleMcpOptions): {
       // Google failed while it held a change: whether it happened is not known.
       if (change && error.code === -32603)
         throw new IntegrationOutcomeUnknown(`${options.label} failed: ${error.message}`);
-      throw new Error(`${options.label} refused: ${error.message}`);
+      throw new GoogleProtocolRefused(`${options.label} refused: ${error.message}`);
     }
     await letGo();
     if (SdkHttpError.isInstance(error))
@@ -570,25 +605,35 @@ export function googleMcp(options: GoogleMcpOptions): {
         (entry.service === undefined || entry.service === options.service) &&
         entry.tool === tool &&
         entry.args === fingerprint;
-      if (!toolOptions.fresh) {
+      if (toolOptions.fresh) {
+        // Memoize guard metadata strictly within the current guard-validation wave so
+        // multi-hop serial metadata elicitations converge without re-asking earlier hops,
+        // while every live non-guard/mutating call clears `guardWave` before running or eliciting.
+        const waveHit = run.guardWave.find(same);
+        if (waveHit) return waveHit.result;
+      } else {
         const at = run.reused.findIndex(same);
         if (at !== -1) {
           const [earlier] = run.reused.splice(at, 1) as [KeptCall];
           run.finished.push(earlier);
           return earlier.result;
         }
+        // Discard all current-wave guard reads before any live non-guard or mutating call
+        // executes or elicits confirmation so any subsequent guard check or post-mutation
+        // retry always starts a completely fresh guard wave.
+        run.guardWave.length = 0;
       }
       const finished = (result: Record<string, unknown>) => {
-        if (!toolOptions.fresh) {
-          run.finished.push({
-            service: options.service,
-            label: options.label,
-            tool,
-            args: fingerprint,
-            result,
-            change,
-          });
-        }
+        const entry: KeptCall = {
+          service: options.service,
+          label: options.label,
+          tool,
+          args: fingerprint,
+          result,
+          change,
+        };
+        if (toolOptions.fresh) run.guardWave.push(entry);
+        else run.finished.push(entry);
         return result;
       };
       let client: Client;
@@ -598,8 +643,11 @@ export function googleMcp(options: GoogleMcpOptions): {
         // Nothing was called yet, so nothing changed.
         return failed(error, false);
       }
-      const answering = run.answer && same(run.answer.state) ? run.answer : undefined;
-      if (answering) delete run.answer;
+      const answerIndex = run.pendingAnswers.findIndex(same);
+      const answering =
+        answerIndex !== -1
+          ? (run.pendingAnswers.splice(answerIndex, 1)[0] as KeptPendingAnswer)
+          : undefined;
       let result: unknown;
       try {
         result = await client.callTool(
@@ -609,13 +657,13 @@ export function googleMcp(options: GoogleMcpOptions): {
             ...(answering
               ? {
                   inputResponses: {
-                    [answering.state.key]: {
+                    [answering.key]: {
                       action: "accept",
-                      content: { [answering.state.property]: answering.answer.choice },
+                      content: { [answering.property]: answering.choice },
                     },
                   },
-                  ...(answering.state.requestState !== undefined
-                    ? { requestState: answering.state.requestState }
+                  ...(answering.requestState !== undefined
+                    ? { requestState: answering.requestState }
                     : {}),
                 }
               : {}),

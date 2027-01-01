@@ -21,6 +21,34 @@ export type KeptCall = {
   change: boolean;
 };
 
+/**
+ * An unconsumed Google confirmation pick preserved across an intervening guard
+ * confirmation so a fresh guard elicitation never displaces an already-answered
+ * later question.
+ */
+export type KeptPendingAnswer = {
+  service?: string;
+  tool: string;
+  args: string;
+  key: string;
+  property: string;
+  requestState?: string;
+  choice: string;
+};
+
+/**
+ * In-memory continuation state held for one unanswered Google confirmation card:
+ * - `calls`: completed action calls (`change` or non-guard reads) deduplicated on retry;
+ * - `guardWave`: guard-only metadata reads memoized strictly within the current guard wave
+ *   (cleared immediately before any non-guard or mutating call runs or elicits);
+ * - `pendingAnswers`: unconsumed user confirmation picks waiting for their matching call.
+ */
+export type KeptRunState = {
+  calls: KeptCall[];
+  guardWave: KeptCall[];
+  pendingAnswers: KeptPendingAnswer[];
+};
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Questions left unanswered at once, beyond which the oldest's calls go. */
 const MOST = 200;
@@ -32,26 +60,33 @@ const MOST = 200;
  * the days Google content is kept (`GOOGLE_DATA_KEPT`).
  */
 export class GoogleKeptCalls {
-  private readonly held = new Map<string, { at: number; calls: KeptCall[] }>();
+  private readonly held = new Map<string, { at: number; state: KeptRunState }>();
 
   constructor(private readonly now: () => number) {}
 
-  /** Keep these calls for one question; the id goes in the question's state. */
-  keep(calls: readonly KeptCall[]): string {
+  /** Keep continuation state for one question; the id goes in the question's state. */
+  keep(state: KeptRunState): string {
     this.prune();
     const id = randomUUID();
-    this.held.set(id, { at: this.now(), calls: [...calls] });
+    this.held.set(id, {
+      at: this.now(),
+      state: {
+        calls: [...state.calls],
+        guardWave: [...state.guardWave],
+        pendingAnswers: [...state.pendingAnswers],
+      },
+    });
     // A Map iterates in insertion order, so the first key is the oldest.
     while (this.held.size > MOST) this.held.delete(this.held.keys().next().value as string);
     return id;
   }
 
-  /** The calls kept for a question, given once: the retry that takes them keeps its own. */
-  take(id: string): KeptCall[] | undefined {
+  /** The continuation state kept for a question, given once: the retry that takes it keeps its own. */
+  take(id: string): KeptRunState | undefined {
     this.prune();
     const entry = this.held.get(id);
     this.held.delete(id);
-    return entry?.calls;
+    return entry?.state;
   }
 
   clear(): void {

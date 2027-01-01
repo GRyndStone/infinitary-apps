@@ -18,6 +18,41 @@ export const PROTECTED_DRIVE_ANCESTRY_MAX = 64;
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
 const MY_DRIVE_ROOT_ALIAS = "root";
 
+/**
+ * Strict RFC 9110/6838 `type/subtype` media-type validator allowing optional
+ * `; param=value` parameters only after a valid `type/subtype` and rejecting
+ * whitespace-only, malformed, or control-character strings. Returns the
+ * lowercased base `type/subtype`, or `undefined` when invalid.
+ */
+const MIME_TOKEN = "[A-Za-z0-9!#$&^_.+-]+";
+const MIME_BASE_PATTERN = new RegExp(`^(${MIME_TOKEN}\\/${MIME_TOKEN})(?:\\s*;(.*))?$`);
+const MIME_PARAM_PATTERN = new RegExp(
+  `^\\s*${MIME_TOKEN}\\s*=\\s*(?:${MIME_TOKEN}|"(?:[^"\\\\]|\\\\.)*")\\s*$`,
+);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function parseMimeTypeBase(value: string): string | undefined {
+  if (hasControlChar(value)) return undefined;
+  const match = MIME_BASE_PATTERN.exec(value);
+  if (!match) return undefined;
+  const base = match[1];
+  const params = match[2];
+  if (!base) return undefined;
+  if (params !== undefined) {
+    for (const part of params.split(";")) {
+      if (!MIME_PARAM_PATTERN.test(part)) return undefined;
+    }
+  }
+  return base.toLowerCase();
+}
+
 type TargetInput = { id?: unknown; folder?: unknown };
 
 const nonEmptyId = (value: unknown): string | undefined =>
@@ -153,7 +188,10 @@ async function resolveMyDriveRoot(
   ) {
     return { ok: false, reason: "root-lookup-failed" };
   }
-  if (raw.mimeType !== undefined && raw.mimeType !== FOLDER_MIME_TYPE) {
+  if (
+    raw.mimeType !== undefined &&
+    (typeof raw.mimeType !== "string" || parseMimeTypeBase(raw.mimeType) !== FOLDER_MIME_TYPE)
+  ) {
     return { ok: false, reason: "root-lookup-failed" };
   }
   if (raw.parentId !== undefined) {
@@ -185,11 +223,15 @@ async function readVerifiedMetadata(
   if (!raw || typeof raw !== "object" || raw.id !== fileId) {
     return { ok: false, reason: "unexpected-response" };
   }
-  if (
-    raw.mimeType !== undefined &&
-    (typeof raw.mimeType !== "string" || raw.mimeType.length === 0)
-  ) {
-    return { ok: false, reason: "invalid-mime-type" };
+  let normalizedMimeType: string | undefined;
+  if (raw.mimeType !== undefined) {
+    if (typeof raw.mimeType !== "string") {
+      return { ok: false, reason: "invalid-mime-type" };
+    }
+    normalizedMimeType = parseMimeTypeBase(raw.mimeType);
+    if (normalizedMimeType === undefined) {
+      return { ok: false, reason: "invalid-mime-type" };
+    }
   }
   if (
     raw.parentId !== undefined &&
@@ -207,7 +249,7 @@ async function readVerifiedMetadata(
     ok: true,
     meta: {
       id: fileId,
-      ...(typeof raw.mimeType === "string" ? { mimeType: raw.mimeType } : {}),
+      ...(normalizedMimeType !== undefined ? { mimeType: normalizedMimeType } : {}),
       ...(typeof raw.parentId === "string" ? { parentId: raw.parentId } : {}),
       ...(typeof raw.sharedDriveId === "string" ? { sharedDriveId: raw.sharedDriveId } : {}),
     },
@@ -292,6 +334,24 @@ async function checkFolderContainsProtected(
 }
 
 /**
+ * Re-verifies a specific existing Drive item ID's current ancestry fail-closed
+ * before continuing a multi-step write (such as `create_spreadsheet` applying
+ * follow-up Sheets mutations after `create_file` completed on an earlier turn).
+ */
+export async function checkProtectedDriveTarget(
+  drive: GoogleTool,
+  protectedFolders: ProtectedDriveFoldersState,
+  action: string,
+  targetId: string,
+): Promise<IntegrationAnswer | undefined> {
+  return verifyProtectedDriveTargets(drive, protectedFolders, action, [targetId], {
+    primaryId: targetId,
+    checksFolderAncestor: false,
+    defaultRootCreation: false,
+  });
+}
+
+/**
  * Enforces the per-account protected Drive folders guard before running `action`.
  * Returns `undefined` when the action may proceed, or a fail-closed refusal answer.
  * Propagates `GoogleAsksToConfirm` so user confirmation prompts still relay unaltered.
@@ -303,6 +363,29 @@ export async function checkProtectedDriveFolders(
   input: unknown,
 ): Promise<IntegrationAnswer | undefined> {
   if (!Object.hasOwn(PROTECTED_WRITE_TARGETS, action)) return undefined;
+  const targets = protectedDriveFolderTargets(action, input);
+  const data = (input && typeof input === "object" ? input : {}) as TargetInput;
+  const primaryId = nonEmptyId(data.id);
+  const checksFolderAncestor =
+    action === "trash_file" || (action === "update_file" && nonEmptyId(data.folder) !== undefined);
+  return verifyProtectedDriveTargets(drive, protectedFolders, action, targets, {
+    primaryId,
+    checksFolderAncestor,
+    defaultRootCreation: DEFAULT_ROOT_CREATION_ACTIONS.has(action),
+  });
+}
+
+async function verifyProtectedDriveTargets(
+  drive: GoogleTool,
+  protectedFolders: ProtectedDriveFoldersState,
+  action: string,
+  targets: readonly string[],
+  options: {
+    primaryId: string | undefined;
+    checksFolderAncestor: boolean;
+    defaultRootCreation: boolean;
+  },
+): Promise<IntegrationAnswer | undefined> {
   if (protectedFolders === "unread") {
     // i18n-exempt: served to the crew, which stays English
     return refused(
@@ -327,9 +410,8 @@ export async function checkProtectedDriveFolders(
     return undefined;
   };
 
-  const targets = protectedDriveFolderTargets(action, input);
   if (targets.length === 0) {
-    if (DEFAULT_ROOT_CREATION_ACTIONS.has(action)) {
+    if (options.defaultRootCreation) {
       const matched = protectedMatch(MY_DRIVE_ROOT_ALIAS) ?? protectedMatch(myDriveRootId);
       if (matched) return insideProtectedRefusal(myDriveRootId, matched, action);
       return undefined;
@@ -337,10 +419,7 @@ export async function checkProtectedDriveFolders(
     return undefined;
   }
 
-  const data = (input && typeof input === "object" ? input : {}) as TargetInput;
-  const primaryId = nonEmptyId(data.id);
-  const checksFolderAncestor =
-    action === "trash_file" || (action === "update_file" && nonEmptyId(data.folder) !== undefined);
+  const { primaryId, checksFolderAncestor } = options;
   let primaryMayBeFolder = false;
 
   for (const targetId of targets) {

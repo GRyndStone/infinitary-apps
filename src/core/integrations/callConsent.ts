@@ -10,6 +10,7 @@ import {
 import type { IntegrationActionSpec, IntegrationAnswer, IntegrationCaller } from "./binding";
 import { INTEGRATIONS_COMMAND } from "./commandWords";
 import type { IntegrationRow as Row } from "./connectionNames";
+import { hasLargeAskText, summarizeLargeAskInput } from "./ephemeralPayloads";
 import { placeAsks } from "./placeAsks";
 import type { IntegrationsServiceOptions } from "./serviceTypes";
 
@@ -111,6 +112,9 @@ export class CallConsent {
   /**
    * The action gate's reviewer on a crewmate's call, named as the command
    * that asks it with its exact input; only a task's call is ever reviewed.
+   * Large inline payloads (`> INLINE_ASK_TEXT_MAX`) are never sent to the
+   * reviewer model and never auto-approved uninspected: they fail review so
+   * they fall back to the person's bounded approval card (docs/action-gate.md).
    */
   reviewCall(
     caller: IntegrationCaller,
@@ -120,10 +124,12 @@ export class CallConsent {
     reason: string | undefined,
   ): Promise<ReviewVerdict> {
     if (caller.kind !== "task") return Promise.resolve("failed");
+    if (hasLargeAskText(spec, input)) return Promise.resolve("failed");
+    const safeInput = summarizeLargeAskInput(spec, input);
     return this.review(caller.taskId, {
       // i18n-exempt: the command's name, read by the reviewer's model
       tool: `${INTEGRATIONS_COMMAND} call`,
-      input: JSON.stringify({ name, action: spec.name, input, reason: reason ?? "" }),
+      input: JSON.stringify({ name, action: spec.name, input: safeInput, reason: reason ?? "" }),
     });
   }
 }

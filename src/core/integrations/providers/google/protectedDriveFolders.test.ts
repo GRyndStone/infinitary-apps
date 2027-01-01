@@ -255,11 +255,10 @@ describe("per-account fail-closed protected Drive folders guard", () => {
   it("enforces the single-owner 256-folder cap in both disk parsing and normalizer/save paths", async () => {
     const world = await signedInWorld();
     const sidecarPath = join(world.dir, "protected-drive-folders.json");
-    const ids256 = Array.from(
-      { length: GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX },
-      (_, i) => `folder_${i}`,
-    );
-    const ids257 = [...ids256, "folder_256"];
+    // Independent literal pins (256 max, 257 over-limit).
+    expect(GOOGLE_PROTECTED_DRIVE_FOLDERS_MAX).toBe(256);
+    const ids256 = Array.from({ length: 256 }, (_, i) => `folder_${i}`);
+    const ids257 = Array.from({ length: 257 }, (_, i) => `folder_${i}`);
 
     // 256 IDs valid on save and disk.
     const saved256 = world.integrations.setProtectedDriveFolders("google", ids256, []);
@@ -632,32 +631,336 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     );
     expect(world.google.files.get("openBlob")?.title).toBe("open.txt");
 
-    // Step 4: Verify GoogleAsksToConfirm on get_file_metadata itself still forwards the answer and completes.
-    if (openBlob) openBlob.parentId = "openRoot";
-    world.google.knobs.confirm.delete("update_file");
+    // Step 4: Stateful multi-question test keeping elicitation enabled on BOTH get_file_metadata
+    // AND update_file across a 2-hop ancestry path without ever disabling knobs.confirm.
+    world.google.files.set("openMid", {
+      id: "openMid",
+      title: "Open Mid",
+      mimeType: FOLDER_MIME,
+      owner: "ada.park@gmail.com",
+      modifiedTime: "2026-10-22T10:00:00Z",
+      parentId: "openRoot",
+    });
+    if (openBlob) openBlob.parentId = "openMid";
     world.google.knobs.confirm.add("get_file_metadata");
-    const metaHeld = await task.call(
+    world.google.knobs.confirm.add("update_file");
+
+    const waitingAsk = () =>
+      (world.tasks.get("task-1")?.delivery?.writeAsks ?? []).find((a) => a.sentAt === undefined) as
+        | IntegrationAsk
+        | undefined;
+
+    const drainConfirmations = async (
+      onBeforeAnswer?: (ask: IntegrationAsk) => void,
+    ): Promise<{
+      outcome: unknown;
+      askedTools: string[];
+    }> => {
+      const askedTools: string[] = [];
+      let lastOutcome: unknown;
+      for (let step = 0; step < 24; step += 1) {
+        const currentAsk = waitingAsk();
+        if (!currentAsk) break;
+        askedTools.push(currentAsk.confirm?.tool ?? "none");
+        onBeforeAnswer?.(currentAsk);
+        const res = await world.integrations.sendAsk("task-1", currentAsk.id, "once", "ALLOW_ONCE");
+        lastOutcome = res.outcome;
+        if (res.outcome.kind === "ran" || res.outcome.kind === "unknown") break;
+        if (res.outcome.kind === "refused" && !waitingAsk()) break;
+      }
+      return { outcome: lastOutcome, askedTools };
+    };
+
+    // 4a) Unprotected 2-hop path converges with both metadata & mutation eliciting; both
+    //     chosen inputResponses reach Google and exactly one update_file executes.
+    const answersBefore4a = world.google.answers.length;
+    const updatesBefore4a = world.google
+      .calls("drive")
+      .filter((c) => c.tool === "update_file").length;
+    const multiHeld = await task.call(
       "Google",
       "update_file",
-      { id: "openBlob", title: "ConfirmedAfterMeta.txt" },
+      { id: "openBlob", title: "ConfirmedAfterMultiHop.txt" },
       undefined,
-      "Rename when metadata elicits confirmation",
+      "Rename while both metadata and mutation elicit",
     );
-    expect(metaHeld.refused).toBe("refused");
-    const metaAsk = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as
-      | IntegrationAsk
-      | undefined;
-    expect(metaAsk?.confirm?.tool).toBe("get_file_metadata");
-    // Answer the metadata elicitation; turn off confirm knob for subsequent metadata hops in the walk.
-    world.google.knobs.confirm.delete("get_file_metadata");
-    const metaAnswered = await world.integrations.sendAsk(
+    expect(multiHeld.refused).toBe("refused");
+    const drainedOk = await drainConfirmations();
+    expect(drainedOk.outcome).toEqual({ kind: "ran" });
+    expect(drainedOk.askedTools).toContain("get_file_metadata");
+    expect(drainedOk.askedTools).toContain("update_file");
+    const forwarded4a = world.google.answers.slice(answersBefore4a);
+    expect(
+      forwarded4a.some((a) => a.tool === "get_file_metadata" && a.choice === "ALLOW_ONCE"),
+    ).toBe(true);
+    expect(forwarded4a.some((a) => a.tool === "update_file" && a.choice === "ALLOW_ONCE")).toBe(
+      true,
+    );
+    // Exactly 1 initial elicited update_file + 1 confirmed update_file = 2 calls, 1 mutation applied.
+    expect(
+      world.google.calls("drive").filter((c) => c.tool === "update_file").length - updatesBefore4a,
+    ).toBe(2);
+    expect(world.google.files.get("openBlob")?.title).toBe("ConfirmedAfterMultiHop.txt");
+
+    // 4b) Move-while-waiting with BOTH get_file_metadata and update_file still eliciting:
+    //     moving openBlob under protRootA right before answering update_file still refuses with 0 mutations.
+    const multiMoveHeld = await task.call(
+      "Google",
+      "update_file",
+      { id: "openBlob", title: "ShouldNeverApply.txt" },
+      undefined,
+      "Rename that moves under protected folder mid-confirmation",
+    );
+    expect(multiMoveHeld.refused).toBe("refused");
+    let movedOnWrite = false;
+    const drainedRefused = await drainConfirmations((currentAsk) => {
+      if (currentAsk.confirm?.tool === "update_file" && !movedOnWrite) {
+        movedOnWrite = true;
+        if (openBlob) openBlob.parentId = "protRootA";
+      }
+    });
+    expect(movedOnWrite).toBe(true);
+    expect(drainedRefused.outcome).toMatchObject({
+      kind: "refused",
+      why: expect.stringMatching(/protected Drive folder protRootA/i),
+    });
+    expect(world.google.files.get("openBlob")?.title).toBe("ConfirmedAfterMultiHop.txt");
+  });
+
+  it("re-verifies created spreadsheet ancestry before follow-up Sheets mutations without duplicating create_file", async () => {
+    const world = await signedInWorld();
+    seedTree(world);
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], []);
+    const task = world.integrations.forTask("task-1");
+
+    // 1) create_spreadsheet creates outside protection, pauses on update_spreadsheet confirmation,
+    //    moves into protRootA while waiting, and refuses fail-closed directly (never wrapped into incomplete)
+    //    with zero Sheets mutations and zero duplicate create_file calls.
+    world.google.knobs.confirm.add("update_spreadsheet");
+    const createsBefore = world.google
+      .calls("drive")
+      .filter((c) => c.tool === "create_file").length;
+    const held = await task.call(
+      "Google",
+      "create_spreadsheet",
+      {
+        title: "Budget 2027",
+        folder: "openRoot",
+        tabs: ["Summary", "Detail"],
+        rows: [["Category", 100]],
+      },
+      undefined,
+      "Create budget sheet with tabs and rows",
+    );
+    const waitingAsk = () =>
+      (world.tasks.get("task-1")?.delivery?.writeAsks ?? []).find((a) => a.sentAt === undefined) as
+        | IntegrationAsk
+        | undefined;
+    expect(held.refused).toBe("refused");
+    const ask = waitingAsk();
+    expect(ask?.confirm?.tool).toBe("update_spreadsheet");
+
+    const createdSheet = [...world.google.files.values()].find((f) => f.title === "Budget 2027");
+    expect(createdSheet).toBeDefined();
+    expect(
+      world.google.calls("drive").filter((c) => c.tool === "create_file").length - createsBefore,
+    ).toBe(1);
+
+    // Move created spreadsheet under protected folder while waiting on Google's card.
+    if (createdSheet) createdSheet.parentId = "protRootA";
+    const sheetUpdatesBefore = world.google
+      .calls("sheets")
+      .filter((c) => c.tool === "update_spreadsheet" || c.tool === "update_formulas").length;
+
+    const refused = await world.integrations.sendAsk("task-1", ask?.id ?? "", "once", "ALLOW_ONCE");
+    expect(refused.ok).toBe(false);
+    expect(refused.outcome).toMatchObject({
+      kind: "refused",
+      why: expect.stringMatching(/protected Drive folder protRootA/i),
+    });
+    expect(refused.answer ?? "").not.toContain("incomplete");
+    expect(
+      world.google.calls("drive").filter((c) => c.tool === "create_file").length - createsBefore,
+    ).toBe(1);
+    expect(
+      world.google
+        .calls("sheets")
+        .filter((c) => c.tool === "update_spreadsheet" || c.tool === "update_formulas").length,
+    ).toBe(sheetUpdatesBefore);
+    expect(createdSheet?.tabs?.map((t) => t.title)).toEqual(["Sheet1"]);
+    expect(createdSheet?.tabs?.[0]?.rows).toEqual([]);
+
+    // 2) Corrupting protected-drive-folders.json to "unread" while waiting also refuses directly
+    //    without duplicating create_file or mutating Sheets.
+    const held2 = await task.call(
+      "Google",
+      "create_spreadsheet",
+      {
+        title: "Unread Budget",
+        folder: "openRoot",
+        tabs: ["Q1"],
+        rows: [["Item", 1]],
+      },
+      undefined,
+      "Create sheet that encounters unread protected list on retry",
+    );
+    expect(held2.refused).toBe("refused");
+    const ask2 = waitingAsk();
+    writeFileSync(join(world.dir, "protected-drive-folders.json"), "not-json!", { mode: 0o600 });
+    const refusedUnread = await world.integrations.sendAsk(
       "task-1",
-      metaAsk?.id ?? "",
+      ask2?.id ?? "",
       "once",
       "ALLOW_ONCE",
     );
-    expect(metaAnswered.outcome).toEqual({ kind: "ran" });
-    expect(world.google.files.get("openBlob")?.title).toBe("ConfirmedAfterMeta.txt");
+    expect(refusedUnread.ok).toBe(false);
+    expect(refusedUnread.outcome).toMatchObject({
+      kind: "refused",
+      why: expect.stringMatching(/could not read.*protected Drive folders/i),
+    });
+    const unreadSheet = [...world.google.files.values()].find((f) => f.title === "Unread Budget");
+    expect(unreadSheet?.tabs?.map((t) => t.title)).toEqual(["Sheet1"]);
+
+    // 3) When unprotected and get_file_metadata also elicits during continuation, create_file is
+    //    still never duplicated and tabs + rows are applied cleanly after confirmations finish.
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], "unread");
+    world.google.knobs.confirm.add("get_file_metadata");
+    const createsBefore3 = world.google
+      .calls("drive")
+      .filter((c) => c.tool === "create_file").length;
+    const held3 = await task.call(
+      "Google",
+      "create_spreadsheet",
+      {
+        title: "Confirmed Budget",
+        folder: "openRoot",
+        tabs: ["Overview", "Items"],
+        rows: [["Alpha", 42]],
+      },
+      undefined,
+      "Create unprotected sheet with metadata and Sheets confirmations",
+    );
+    expect(held3.refused).toBe("refused");
+    let finalOutcome: unknown;
+    for (let step = 0; step < 24; step += 1) {
+      const nextAsk = waitingAsk();
+      if (!nextAsk) break;
+      const res = await world.integrations.sendAsk("task-1", nextAsk.id, "once", "ALLOW_ONCE");
+      finalOutcome = res.outcome;
+      if (res.outcome.kind === "ran") break;
+    }
+    expect(finalOutcome).toEqual({ kind: "ran" });
+    expect(
+      world.google.calls("drive").filter((c) => c.tool === "create_file").length - createsBefore3,
+    ).toBe(1);
+    const confirmedSheet = [...world.google.files.values()].find(
+      (f) => f.title === "Confirmed Budget",
+    );
+    expect(confirmedSheet?.tabs?.map((t) => t.title)).toEqual(["Overview", "Items"]);
+    expect(confirmedSheet?.tabs?.[0]?.rows).toEqual([["Alpha", 42]]);
+  });
+
+  it("rejects malformed nonempty mimeType fail-closed and runs reverse walk on uppercase or parameterized folder MIME", async () => {
+    const world = await signedInWorld();
+    seedTree(world);
+    world.integrations.setProtectedDriveFolders("google", ["protRootA"], []);
+    const task = world.integrations.forTask("task-1");
+
+    // Seed an ancestor folder sitting ABOVE protRootA.
+    const protA = world.google.files.get("protRootA");
+    if (protA) protA.parentId = "ancestorFolder";
+    world.google.files.set("ancestorFolder", {
+      id: "ancestorFolder",
+      title: "Ancestor Folder",
+      mimeType: FOLDER_MIME,
+      owner: "ada.park@gmail.com",
+      modifiedTime: "2026-10-22T10:00:00Z",
+      parentId: MY_DRIVE_ROOT_ID,
+    });
+    world.integrations.setRule("google", "trash_file", true);
+
+    const malformedMimes = [
+      "   ",
+      "folder",
+      "not-a-mime",
+      "application/",
+      "/plain",
+      "text/plain\nEvil",
+      "application/vnd.google-apps.folder; ",
+    ];
+    for (const badMime of malformedMimes) {
+      const ancestor = world.google.files.get("ancestorFolder");
+      if (ancestor) ancestor.mimeType = badMime;
+      const trashBefore = world.google
+        .calls("drive")
+        .filter((c) => c.tool === "trash_file" || c.tool === "update_file").length;
+
+      const trashRes = await task.call(
+        "Google",
+        "trash_file",
+        { id: "ancestorFolder" },
+        undefined,
+        `Trash ancestor with malformed mime ${JSON.stringify(badMime)}`,
+      );
+      expect(trashRes.refused, badMime).toBe("refused");
+      expect(trashRes.text, badMime).toContain("invalid mimeType in Drive metadata");
+
+      const moveRes = await task.call(
+        "Google",
+        "update_file",
+        { id: "ancestorFolder", folder: "openRoot" },
+        undefined,
+        `Move ancestor with malformed mime ${JSON.stringify(badMime)}`,
+      );
+      expect(moveRes.refused, badMime).toBe("refused");
+      expect(moveRes.text, badMime).toContain("invalid mimeType in Drive metadata");
+
+      expect(
+        world.google
+          .calls("drive")
+          .filter((c) => c.tool === "trash_file" || c.tool === "update_file").length,
+        badMime,
+      ).toBe(trashBefore);
+    }
+
+    // Uppercase and parameterized folder MIME types normalize lowercase and trigger reverse containment walk.
+    for (const folderMime of [
+      "APPLICATION/VND.GOOGLE-APPS.FOLDER",
+      "Application/Vnd.Google-Apps.Folder; charset=utf-8",
+    ]) {
+      const ancestor = world.google.files.get("ancestorFolder");
+      if (ancestor) ancestor.mimeType = folderMime;
+      const writesBefore = world.google
+        .calls("drive")
+        .filter((c) => c.tool === "trash_file" || c.tool === "update_file").length;
+
+      const trashRes = await task.call(
+        "Google",
+        "trash_file",
+        { id: "ancestorFolder" },
+        undefined,
+        `Trash ancestor with ${folderMime}`,
+      );
+      expect(trashRes.refused, folderMime).toBe("refused");
+      expect(trashRes.text, folderMime).toMatch(/contains protected Drive folder protRootA/i);
+
+      const moveRes = await task.call(
+        "Google",
+        "update_file",
+        { id: "ancestorFolder", folder: "openRoot" },
+        undefined,
+        `Move ancestor with ${folderMime}`,
+      );
+      expect(moveRes.refused, folderMime).toBe("refused");
+      expect(moveRes.text, folderMime).toMatch(/contains protected Drive folder protRootA/i);
+
+      expect(
+        world.google
+          .calls("drive")
+          .filter((c) => c.tool === "trash_file" || c.tool === "update_file").length,
+        folderMime,
+      ).toBe(writesBefore);
+    }
   });
 
   it("never leaks raw Drive MCP error text unfenced in protected-folder or Drive write refusals", async () => {
@@ -709,6 +1012,73 @@ describe("per-account fail-closed protected Drive folders guard", () => {
     expect(spans[0]?.words).toContain("FAILED_PRECONDITION");
     // Suppress unused variable warning for writeRefusal above if it ran cleanly.
     expect(writeRefusal).toBeDefined();
+
+    // 3) JSON-RPC ProtocolError refusal on Drive write is fenced via outside-data for ordinary callers.
+    world.google.knobs.protocolErrors.push({
+      tool: "update_file",
+      code: -32602,
+      message: `Invalid argument: ${marker}`,
+    });
+    const protoRefusal = await task.call(
+      "Google",
+      "update_file",
+      { id: "openBlob", title: "ProtoErr.txt" },
+      undefined,
+      "Trigger JSON-RPC protocol refusal with untrusted marker",
+    );
+    expect(protoRefusal.refused).toBe("refused");
+    const protoSpans = fencedSpans(protoRefusal.text);
+    expect(protoSpans).toHaveLength(1);
+    expect(protoSpans[0]?.words).toContain(marker);
+
+    // 4) IntegrationOutcomeUnknown (-32603 during write) is fenced via outside-data AND preserves unknown: true.
+    world.integrations.setRule("google", "update_file", false);
+    const heldUnknown = await task.call(
+      "Google",
+      "update_file",
+      { id: "openBlob", title: "UnknownErr.txt" },
+      undefined,
+      "Trigger IntegrationOutcomeUnknown with untrusted marker",
+    );
+    expect(heldUnknown.refused).toBe("refused");
+    const unknownAsk = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as
+      | IntegrationAsk
+      | undefined;
+    world.google.knobs.protocolErrors.push({
+      tool: "update_file",
+      code: -32603,
+      message: `Internal backend detail: ${marker}`,
+    });
+    const unknownSent = await world.integrations.sendAsk("task-1", unknownAsk?.id ?? "", "once");
+    expect(unknownSent.ok).toBe(false);
+    expect(unknownSent.outcome.kind).toBe("unknown");
+    const unknownWhy = unknownSent.outcome.kind === "unknown" ? unknownSent.outcome.why : "";
+    const unknownSpans = fencedSpans(unknownWhy);
+    expect(unknownSpans).toHaveLength(1);
+    expect(unknownSpans[0]?.words).toContain(marker);
+    expect(unknownSpans[0]?.words).toContain("has an unknown outcome");
+
+    // 5) Drive-backed Docs (`create_document`) and Sheets (`create_spreadsheet`) refusals are fenced too.
+    for (const [action, input] of [
+      ["create_document", { title: "Doc Refusal", text: "Body text", folder: "openRoot" }],
+      ["create_spreadsheet", { title: "Sheet Refusal", folder: "openRoot" }],
+    ] as const) {
+      world.google.knobs.toolRefusals.push({
+        tool: "create_file",
+        message: `Backend rejected ${action}: ${marker}`,
+      });
+      const backedRefusal = await task.call(
+        "Google",
+        action,
+        input,
+        undefined,
+        `Trigger Drive-backed refusal on ${action}`,
+      );
+      expect(backedRefusal.refused, action).toBe("refused");
+      const backedSpans = fencedSpans(backedRefusal.text);
+      expect(backedSpans, action).toHaveLength(1);
+      expect(backedSpans[0]?.words, action).toContain(marker);
+    }
   });
 
   it("fails closed on cycles, depth > 64, metadata errors, and corrupt/unreadable protected-drive-folders.json", async () => {
@@ -931,16 +1301,51 @@ describe("per-account fail-closed protected Drive folders guard", () => {
   });
 
   // Formal verification property test: 250 deterministic generated Drive folder graphs including
-  // My Drive root verification, Shared Drive roots, stripped non-root metadata, and missing mimeType.
+  // independent literal 12-action write list + read list, My Drive root verification, Shared Drive
+  // roots, stripped non-root metadata, missing mimeType, malformed nonempty mimeType, and uppercase
+  // / parameterized folder MIME types.
   it("matches exact graph-reachability and fail-closed root oracle across 250 seeded cases", async () => {
-    const rand = mulberry32(seedFromString("protected-drive-folders-v2"));
-    const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)] as T;
-    const allActions = [
-      ...PROTECTED_DRIVE_WRITE_ACTIONS,
+    // Independent literal pin of all 12 guarded Drive, Docs, and Sheets write actions (never derived
+    // from PROTECTED_DRIVE_WRITE_ACTIONS).
+    const EXPECTED_GUARDED_WRITE_ACTIONS = [
+      "create_folder",
+      "upload_file",
+      "upload_file_revision",
+      "copy_file",
+      "update_file",
+      "trash_file",
+      "create_document",
+      "append_to_document",
+      "replace_in_document",
+      "create_spreadsheet",
+      "update_cells",
+      "append_rows",
+    ] as const;
+    const EXPECTED_DRIVE_READ_ACTIONS = [
       "search_files",
       "read_file",
       "save_file",
+      "read_doc",
       "read_sheet",
+    ] as const;
+    expect([...PROTECTED_DRIVE_WRITE_ACTIONS].sort()).toEqual(
+      [...EXPECTED_GUARDED_WRITE_ACTIONS].sort(),
+    );
+
+    const rand = mulberry32(seedFromString("protected-drive-folders-v3"));
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)] as T;
+    const allActions = [...EXPECTED_GUARDED_WRITE_ACTIONS, ...EXPECTED_DRIVE_READ_ACTIONS] as const;
+    const MALFORMED_MIMES = [
+      "   ",
+      "folder",
+      "not-a-mime",
+      "application/",
+      "text/plain\nEvil",
+    ] as const;
+    const FOLDER_MIME_VARIANTS = [
+      FOLDER_MIME,
+      "APPLICATION/VND.GOOGLE-APPS.FOLDER",
+      "Application/Vnd.Google-Apps.Folder; charset=utf-8",
     ] as const;
 
     const ROOT = MY_DRIVE_ROOT_ID;
@@ -961,13 +1366,15 @@ describe("per-account fail-closed protected Drive folders guard", () => {
           parentId?: string;
           sharedDriveId?: string;
           mimeType?: string;
+          badMime?: boolean;
+          folderMime?: boolean;
           fail?: boolean;
           stripped?: boolean;
         }
       >();
       // Add Shared Drive roots sd0..sd2
       for (const sd of ["sd0", "sd1", "sd2"]) {
-        nodes.set(sd, { mimeType: FOLDER_MIME, sharedDriveId: sd });
+        nodes.set(sd, { mimeType: FOLDER_MIME, folderMime: true, sharedDriveId: sd });
       }
       for (let i = 0; i < nodeCount; i += 1) {
         const id = ids[i] as string;
@@ -986,11 +1393,27 @@ describe("per-account fail-closed protected Drive folders guard", () => {
           parentId = sharedDriveId ?? ROOT;
         }
         const fail = rand() < 0.08;
-        const mimeType = rand() < 0.25 ? FOLDER_MIME : rand() < 0.15 ? undefined : "text/plain";
+        const mimeRoll = rand();
+        let mimeType: string | undefined;
+        let badMime = false;
+        let folderMime = false;
+        if (mimeRoll < 0.08) {
+          mimeType = pick(MALFORMED_MIMES);
+          badMime = true;
+        } else if (mimeRoll < 0.35) {
+          mimeType = pick(FOLDER_MIME_VARIANTS);
+          folderMime = true;
+        } else if (mimeRoll < 0.48) {
+          mimeType = undefined;
+        } else {
+          mimeType = "text/plain";
+        }
         nodes.set(id, {
           ...(parentId !== undefined ? { parentId } : {}),
           ...(sharedDriveId ? { sharedDriveId } : {}),
           ...(mimeType !== undefined ? { mimeType } : {}),
+          ...(badMime ? { badMime: true } : {}),
+          ...(folderMime ? { folderMime: true } : {}),
           ...(fail ? { fail: true } : {}),
           ...(stripped ? { stripped: true } : {}),
         });
@@ -1037,8 +1460,8 @@ describe("per-account fail-closed protected Drive folders guard", () => {
         };
       });
 
-      // Independent oracle for whether this call MUST be refused.
-      const isWrite = (PROTECTED_DRIVE_WRITE_ACTIONS as readonly string[]).includes(action);
+      // Independent oracle for whether this call MUST be refused (using independent literal list).
+      const isWrite = (EXPECTED_GUARDED_WRITE_ACTIONS as readonly string[]).includes(action);
       const isRootId = (id: string) => id === ROOT || id === "root";
       const sameId = (a: string, b: string) => a === b || (isRootId(a) && isRootId(b));
       let mustRefuse = false;
@@ -1097,14 +1520,11 @@ describe("per-account fail-closed protected Drive folders guard", () => {
                     break;
                   }
                   const node = nodes.get(cur);
-                  if (!node || node.fail) {
+                  if (!node || node.fail || node.badMime) {
                     mustRefuse = true;
                     break;
                   }
-                  if (
-                    cur === primaryId &&
-                    (node.mimeType === FOLDER_MIME || node.mimeType === undefined)
-                  ) {
+                  if (cur === primaryId && (node.folderMime || node.mimeType === undefined)) {
                     primaryMayBeFolder = true;
                   }
                   if (node.sharedDriveId && protHit(node.sharedDriveId)) {
@@ -1140,7 +1560,7 @@ describe("per-account fail-closed protected Drive folders guard", () => {
                     steps += 1;
                     if (isRootId(cur)) break;
                     const node = nodes.get(cur);
-                    if (!node || node.fail) {
+                    if (!node || node.fail || node.badMime) {
                       mustRefuse = true;
                       break;
                     }

@@ -79,6 +79,7 @@ import { answerWithMedia, saveDeliveredFile } from "./deliveredFile";
 import {
   EphemeralPayloadHold,
   ephemeralRefIdsIn,
+  hasLargeAskText,
   redactLargeAskInput,
   resolveLargeAskInput,
 } from "./ephemeralPayloads";
@@ -474,9 +475,11 @@ export class IntegrationsService {
     const covered = await coverReviewed(
       this.consent.write(row, spec, parsed),
       this.consent.outside(caller),
-      reviewed !== undefined
-        ? async () => reviewed
-        : () => this.consent.reviewCall(caller, view.name, spec, parsed, reason),
+      hasLargeAskText(spec, parsed)
+        ? async () => "failed"
+        : reviewed !== undefined
+          ? async () => reviewed
+          : () => this.consent.reviewCall(caller, view.name, spec, parsed, reason),
     );
     if ("refused" in covered)
       return audit({ text: MODE_WORDS.refused, refused: "refused" }, checked, "none", "refused");
@@ -1053,18 +1056,25 @@ export class IntegrationsService {
       const marked = label ? fencedAnswer(text, this.fence(label, caller, noted)) : text;
       return { answer: { ...answer, text: served(marked) } };
     } catch (error) {
+      const unknown = error instanceof IntegrationOutcomeUnknown;
       const text = redact(
-        error instanceof IntegrationOutcomeUnknown
+        unknown
           ? `${name}'s ${action} has an unknown outcome: ${error.message}
 Do not repeat this call; read ${name} to check what happened first.`
           : `${name} could not do that: ${error instanceof Error ? error.message : String(error)}`,
       );
+      const fenceLabel = reader
+        ? readerLabel
+        : unknown && error.fenceRefusal
+          ? ownLabel
+          : undefined;
+      const marked = fenceLabel ? fencedAnswer(text, this.fence(fenceLabel, caller, noted)) : text;
       return {
         answer: {
-          text: reader ? served(fencedAnswer(text, this.fence(readerLabel, caller, noted))) : text,
+          text: reader ? served(marked) : marked,
           refused: "refused",
         },
-        ...(error instanceof IntegrationOutcomeUnknown ? { unknown: true as const } : {}),
+        ...(unknown ? { unknown: true as const } : {}),
       };
     }
   }

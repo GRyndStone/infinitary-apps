@@ -391,7 +391,18 @@ export type IntegrationConfirmed = { state: string; choice: string };
  * the place acted on it is not known. A kept ask that meets one is never
  * run again, and its crewmate reads the place before going on.
  */
-export class IntegrationOutcomeUnknown extends Error {}
+export class IntegrationOutcomeUnknown extends Error {
+  /**
+   * True when the error message carries provider-origin text that must be
+   * fenced under the connection's outside-data label for ordinary callers too.
+   */
+  readonly fenceRefusal?: true;
+
+  constructor(message: string, options?: { fenceRefusal?: true }) {
+    super(message);
+    if (options?.fenceRefusal) this.fenceRefusal = true;
+  }
+}
 
 /**
  * A sign-in page opened in the person's browser: its address, the host the

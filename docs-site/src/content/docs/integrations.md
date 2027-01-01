@@ -123,7 +123,7 @@ With Google connected, your first mate and crew can search and read your mail, s
 From February 1, 2027, Google lets no AI agent fetch a file attached to a message, so from then on you save one from Gmail yourself.
 In Calendar they can list your calendars and events, read an event, find times when everyone is free, and create or update an event.
 No action deletes a calendar event.
-In Drive they can search your files, read a file as text, save a file into a task's folder (with Google Docs, Sheets and Slides exported as PDF or Office files), create folders, upload text or local files up to 5 MB and new file versions, copy, rename, move and update metadata on Drive files, and move a Drive file or folder to reversible Trash.
+In Drive they can search your files, read a file as text, save a file into a task's folder (with Google Docs, Sheets and Slides exported as PDF or Office files), create folders, upload text or local files up to 5 MiB and new file versions, copy, rename, move and update metadata on Drive files, and move a Drive file or folder to reversible Trash.
 In Docs they can create a doc from text with headings, lists, bold and links, add text at a doc's end, and replace words in it.
 In Sheets they can read a sheet's tabs or cells, create a sheet with its tabs and first rows, set cells, and add rows after the last filled one.
 No action shares a file, edits sharing permissions or download restrictions, permanently deletes a file, or empties Trash.

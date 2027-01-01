@@ -123,7 +123,7 @@ Khi Google đã kết nối, thuyền phó và thủy thủ đoàn của bạn c
 Từ ngày 1 tháng 2 năm 2027, Google không cho tác nhân AI nào lấy tệp đính kèm trong thư, nên từ đó trở đi bạn tự lưu tệp đính kèm từ Gmail.
 Trong Lịch, họ có thể liệt kê các lịch và sự kiện của bạn, đọc một sự kiện, tìm thời gian mọi người đều rảnh, và tạo hoặc cập nhật một sự kiện.
 Không thao tác nào xóa sự kiện lịch.
-Trong Drive, họ có thể tìm kiếm tệp của bạn, đọc một tệp dưới dạng văn bản, lưu một tệp vào thư mục của một tác vụ (với Tài liệu, Trang tính và Trang trình bày Google được xuất thành PDF hoặc tệp Office), tạo thư mục, tải lên văn bản hoặc tệp cục bộ tối đa 5 MB và phiên bản tệp mới, sao chép, đổi tên, di chuyển và cập nhật siêu dữ liệu cho tệp Drive, cũng như chuyển tệp hoặc thư mục Drive vào thùng rác có thể khôi phục.
+Trong Drive, họ có thể tìm kiếm tệp của bạn, đọc một tệp dưới dạng văn bản, lưu một tệp vào thư mục của một tác vụ (với Tài liệu, Trang tính và Trang trình bày Google được xuất thành PDF hoặc tệp Office), tạo thư mục, tải lên văn bản hoặc tệp cục bộ tối đa 5 MiB và phiên bản tệp mới, sao chép, đổi tên, di chuyển và cập nhật siêu dữ liệu cho tệp Drive, cũng như chuyển tệp hoặc thư mục Drive vào thùng rác có thể khôi phục.
 Trong Tài liệu, họ có thể tạo một tài liệu từ văn bản có tiêu đề, danh sách, chữ đậm và liên kết, thêm văn bản vào cuối tài liệu, và thay thế từ ngữ trong đó.
 Trong Trang tính, họ có thể đọc các thẻ mục hoặc ô của một trang tính, tạo một trang tính với các thẻ mục và các hàng đầu tiên, đặt giá trị ô, và thêm hàng sau hàng cuối cùng đã có dữ liệu.
 Không thao tác nào chia sẻ tệp, sửa quyền chia sẻ hoặc giới hạn tải xuống, xóa vĩnh viễn tệp hay dọn sạch thùng rác.

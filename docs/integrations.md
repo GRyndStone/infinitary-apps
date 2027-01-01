@@ -920,9 +920,11 @@ and `next_page`.
 It refuses a folder, another of Google's own types, and a file past 25 MB, Gmail's own attachment limit, before downloading it and again once an export arrives; like `save_attachment` it declares `delivers: "file"`, and the service saves it the same way.
 `create_folder` calls `create_file` with Drive's folder MIME type;
 `upload_file` calls `create_file` with `disableConversionToGoogleType: true` for raw UTF-8 text or a bounded local file (`source` `<computer>:<path>` read through `FileRouter.readBoundedFile`,
-up to `DRIVE_UPLOAD_BYTES` / 5 MB,
+up to Infinitary's local `DRIVE_UPLOAD_BYTES` / 5 MiB upload limit,
 refusing empty or oversized inline or local payloads before creating an approval ask,
 ask-ahead row or transfer,
+failing Automatic review without invoking the reviewer model for inline text past 4 KiB so it falls back to the bounded approval card,
+redacting inline text past 4 KiB in `callAudit`,
 and keeping valid inline text past 4 KiB out of durable `writeAsks` JSON and card HTML via a bounded SHA-256-verified in-memory hold in `ephemeralPayloads.ts` that fails closed on expiry or restart);
 `upload_file_revision` uploads a new content revision for an existing blob file with the same inline bounds,
 ephemeral hold and optional optimistic-concurrency `etag` (Google Drive automatically purges unpinned binary revisions after 30 days or 100 revisions);
@@ -973,13 +975,19 @@ Docs and Sheets write actions runs (`create_folder`,
 `create_spreadsheet`,
 `update_cells`,
 `append_rows`),
-the runtime guard resolves My Drive's root folder via `get_file_metadata({ fileId: "root", excludeContentSnippets: true })` once per invocation and walks parent ancestry through `get_file_metadata` up to `PROTECTED_DRIVE_ANCESTRY_MAX` (64),
-checking `parentId` and `sharedDriveId` against `GOOGLE_DRIVE_ID_PATTERN` (never coercing `""` to absent).
-Creation actions with `folder` omitted (`create_folder`, `upload_file`, `create_document`, `create_spreadsheet`) verify My Drive's default destination (`"root"` and the resolved root ID).
-Moves (`update_file` with `folder`) check both source and destination ancestry plus reverse ancestor containment when moving or trashing folders (running the reverse walk whenever `mimeType` is a folder or absent);
+the runtime guard resolves My Drive's root folder via `get_file_metadata({ fileId: "root", excludeContentSnippets: true })` once per guard wave and walks parent ancestry through `get_file_metadata` up to `PROTECTED_DRIVE_ANCESTRY_MAX` (64),
+checking `parentId` and `sharedDriveId` against `GOOGLE_DRIVE_ID_PATTERN` (never coercing `""` to absent) and validating `mimeType` against strict RFC `type/subtype` syntax (normalizing the base type lowercase and rejecting malformed nonempty strings fail-closed).
+Creation actions with `folder` omitted (`create_folder`, `upload_file`, `create_document`, `create_spreadsheet`) verify My Drive's default destination (`"root"` and the resolved root ID),
+and `create_spreadsheet` re-verifies the created spreadsheet's live ancestry right after `create_file` returns and before any follow-up `tabs` or `rows` Sheets mutation.
+Moves (`update_file` with `folder`) check both source and destination ancestry plus reverse ancestor containment when moving or trashing folders (running the reverse walk whenever the normalized `mimeType` is a folder or absent);
 `copy_file` checks destination ancestry when `folder` is given or source ancestry when `folder` is omitted,
 so reading (`read_file`, `save_file`) and copying out of a protected folder into an explicit unprotected folder remain permitted.
-The guard runs fresh against Drive MCP on every Google confirmation retry (never replaying cached `get_file_metadata` entries from `run.reused` or recording guard-only reads in `run.finished`),
+The guard runs a fresh wave against Drive MCP on every Google confirmation retry (memoizing guard reads strictly within the current guard wave so serial multi-hop metadata confirmations converge while preserving unconsumed `pendingAnswers`,
+and clearing the entire guard wave before any non-guard or mutating call runs or elicits so post-mutation retries always revalidate live metadata while completed mutations remain deduplicated),
+fences provider-origin refusals (`GoogleToolRefused`,
+JSON-RPC `ProtocolError`,
+and `IntegrationOutcomeUnknown`) under `outside-data` for ordinary callers across all twelve Drive,
+Docs and Sheets write actions,
 and fails closed with closed app-owned diagnostic categories (never interpolating raw Drive MCP error text unfenced) if `protected-drive-folders.json` cannot be read (`protectedDriveFoldersUnread: true`),
 if root or item metadata lookup fails,
 if `parentId` is omitted outside an established root (resolved My Drive root, `"root"`, or verified `sharedDriveId === current`),
@@ -1052,7 +1060,7 @@ The notice's words are `INTEGRATION_NOTICES` in `src/shared/integrations.ts`: wh
 For the saved task records it says how long what the agents read stays, 30 days, how to delete it sooner, here and on the computers that run the work, in Settings → Integrations under Data, and what stays until the task is deleted: what the agents wrote themselves.
 It says a crewmate can save an attachment or Drive file into its task's folder, that the file stays until the task closes or 30 days pass, and that words read inside it are unmarked and outlast the 30 days (INF-2466).
 It says agents can create folders,
-upload files (including local files up to 5 MB through Infinitary's file transfer router) and new file versions,
+upload files (including local files up to 5 MiB through Infinitary's file transfer router) and new file versions,
 copy,
 rename,
 move and update metadata on Drive files,

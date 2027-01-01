@@ -167,6 +167,51 @@ export class EphemeralPayloadHold {
 }
 
 /**
+ * Whether `input` carries any string field in `spec.largeTextFields` exceeding
+ * `INLINE_ASK_TEXT_MAX` (4 KiB), which must stay out of durable asks, card HTML,
+ * audit records, and Automatic review prompts.
+ */
+export function hasLargeAskText(
+  spec: Pick<IntegrationActionSpec, "largeTextFields">,
+  input: unknown,
+): boolean {
+  const fields = spec.largeTextFields;
+  if (!fields?.length || !input || typeof input !== "object" || Array.isArray(input)) {
+    return false;
+  }
+  const source = input as Record<string, unknown>;
+  return fields.some((field) => {
+    const val = source[field];
+    return typeof val === "string" && Buffer.byteLength(val, "utf8") > INLINE_ASK_TEXT_MAX;
+  });
+}
+
+/**
+ * Statelessly replaces large inline text fields (`> INLINE_ASK_TEXT_MAX`) with
+ * bounded metadata + SHA-256 + preview descriptors without retaining anything in RAM
+ * (for audit records and defensive redaction).
+ */
+export function summarizeLargeAskInput(
+  spec: Pick<IntegrationActionSpec, "largeTextFields">,
+  input: unknown,
+): unknown {
+  const fields = spec.largeTextFields;
+  if (!fields?.length || !input || typeof input !== "object" || Array.isArray(input)) {
+    return input;
+  }
+  const source = input as Record<string, unknown>;
+  let copy: Record<string, unknown> | undefined;
+  for (const field of fields) {
+    const val = source[field];
+    if (typeof val === "string" && Buffer.byteLength(val, "utf8") > INLINE_ASK_TEXT_MAX) {
+      copy ??= { ...source };
+      copy[field] = summarize(val, "redacted");
+    }
+  }
+  return copy ?? input;
+}
+
+/**
  * Replaces oversized-for-storage string fields listed in `spec.largeTextFields` with
  * bounded `EphemeralTextRef` descriptors before saving to `writeAsks`.
  */

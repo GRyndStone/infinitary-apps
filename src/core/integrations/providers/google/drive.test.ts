@@ -3,7 +3,7 @@ import { servedNumber } from "@shared/i18n/format";
 import { NOTICE_ACCEPTED } from "@shared/integrations";
 import { fencedSpans } from "@shared/outsideData";
 import type { IntegrationAsk } from "@shared/writeAsk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StandInDriveFile } from "../../../../../tests/helpers/driveMcpStandIn";
 import { STAND_IN_PROJECT } from "../../../../../tests/helpers/googleStandIn";
 import {
@@ -14,8 +14,10 @@ import {
 } from "../../../../../tests/helpers/googleWorld";
 import { allowIntegrationReads } from "../../../../../tests/helpers/integrationApprovals";
 import { integrationApprovalCard } from "../../../orchestrator/integrationApprovalCard";
+import { actionSignature } from "../../../yeses/integrationYeses";
+import { IntegrationSettingsStore } from "../../store";
 import { GOOGLE_SCOPES } from "./client";
-import { DRIVE_UPLOAD_BYTES } from "./drive";
+import { DRIVE_ACTIONS, DRIVE_UPLOAD_BYTES } from "./drive";
 
 /**
  * Drive on the Google row through Google's Drive MCP server: read actions
@@ -601,8 +603,22 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
       refused: "invalid",
     });
 
-    // Independent literal pin for the local raw-byte upload ceiling (5 MiB = 5,242,880 bytes;
-    // local ceiling pending live Drive MCP calibration).
+    // Empty inline text (`text: ""`) reaches checkInlineDriveUploadInput and refuses with
+    // exact 0-byte diagnostic BEFORE approval holding (under both Asks you and GoogleAsksToConfirm).
+    world.integrations.setRule("google", "upload_file", false);
+    world.google.knobs.confirm.add("upload_file_revision");
+    for (const [action, input] of [
+      ["upload_file", { title: "empty.txt", text: "" }],
+      ["upload_file_revision", { id: "1InVoIcE2214", text: "" }],
+    ] as const) {
+      const emptyRes = await call(world, action, input);
+      expect(emptyRes.refused, action).toBe("invalid");
+      expect(emptyRes.text).toContain("0 bytes");
+      expect(emptyRes.text).toContain(action);
+    }
+
+    // Independent literal pin for Infinitary's local raw-byte upload limit (5 MiB = 5,242,880 bytes;
+    // local limit pending live Drive MCP calibration).
     const LOCAL_DRIVE_UPLOAD_CEILING_BYTES = 5_242_880;
     expect(DRIVE_UPLOAD_BYTES).toBe(LOCAL_DRIVE_UPLOAD_CEILING_BYTES);
 
@@ -612,9 +628,8 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
     const overBytes = Buffer.byteLength(overText, "utf8");
     expect(overBytes).toBe(5_242_884);
 
-    // Must refuse BEFORE keepAsk / keepConfirm / ask-ahead (under both Asks you and Google asks).
-    world.integrations.setRule("google", "upload_file", false);
-    world.google.knobs.confirm.add("upload_file_revision");
+    // Must refuse BEFORE keepAsk / keepConfirm / ask-ahead (under both Asks you and Google asks),
+    // describing 5,242,880 bytes (5 MiB) accurately as Infinitary's local upload limit.
     for (const [action, input] of [
       ["upload_file", { title: "big.txt", text: overText }],
       ["upload_file_revision", { id: "1InVoIcE2214", text: overText }],
@@ -622,7 +637,10 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
       const res = await call(world, action, input);
       expect(res.refused, action).toBe("refused");
       expect(res.text).toContain(servedNumber(overBytes));
-      expect(res.text).toContain(servedNumber(LOCAL_DRIVE_UPLOAD_CEILING_BYTES));
+      expect(res.text).toContain(
+        `Infinitary's local ${servedNumber(LOCAL_DRIVE_UPLOAD_CEILING_BYTES)}-byte (5 MiB) upload limit`,
+      );
+      expect(res.text).not.toContain("accepts over Drive MCP");
       expect(res.text.toLowerCase()).toContain("google drive");
     }
     const aheadOver = await world.integrations.forTask("task-1").ahead?.([
@@ -694,17 +712,21 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
     expect(world.google.calls("drive")).toHaveLength(callsBefore);
     expect(world.tasks.get("task-1")?.delivery?.integrationAllowances ?? []).toEqual([]);
 
-    // 4) Pre-existing task allowance for trash_file is never honored; still raises a fresh card.
-    const googleRow = world.integrations.view().integrations.find((row) => row.id === "google");
-    const trashAction = googleRow?.actions.find((a) => a.name === "trash_file");
-    expect(trashAction).toBeDefined();
+    // 4) Pre-existing task allowance for trash_file seeded with the REAL connection ref,
+    // real actionSignature(trashSpec), real scope, and current ruleMark is still never honored.
+    const settingsStore = new IntegrationSettingsStore(world.dir);
+    const realRef = settingsStore.connections().google?.ref;
+    const trashSpec = DRIVE_ACTIONS.find((spec) => spec.name === "trash_file");
+    expect(realRef).toBeTruthy();
+    expect(trashSpec).toBeDefined();
+    const realMark = settingsStore.ruleMarks()[realRef ?? ""]?.trash_file ?? "";
     world.tasks.delivery.allowIntegration("task-1", {
-      connection: "google",
+      connection: realRef ?? "",
       action: "trash_file",
-      signature: "any",
+      signature: actionSignature(trashSpec as (typeof DRIVE_ACTIONS)[number]),
       scope: "trash 1InVoIcE2214",
       words: "moving Drive item 1InVoIcE2214 to Trash",
-      mark: "",
+      mark: realMark,
       at: world.clock.now,
       card: "prior-card",
     });
@@ -832,6 +854,77 @@ describe("Drive write and reversible Trash actions on the Google row", () => {
       why: expect.stringMatching(/SHA-256/i),
     });
     expect(world.google.calls("drive")).toHaveLength(driveCallsBeforeExpiry);
+  });
+
+  it("keeps >4 KiB inline upload bodies out of Automatic review and callAudit while letting <=4 KiB and source uploads reach Automatic review", async () => {
+    const world = await signedIn();
+    const sentinel = "AUTO_REVIEW_BODY_SENTINEL_NEVER_LEAK_7731";
+    const largeText = `${"PREFACE ".repeat(30)}\n${sentinel}\n${"PAYLOAD_CHUNK ".repeat(1600)}`;
+    expect(Buffer.byteLength(largeText, "utf8")).toBeGreaterThan(20_000);
+
+    const reviewCalls: { taskId: string; tool: string; input: string }[] = [];
+    const reviewSpy = vi.fn(async (taskId: string, callArgs: { tool: string; input: string }) => {
+      reviewCalls.push({ taskId, ...callArgs });
+      return "allow" as const;
+    });
+    world.crew.mode = "auto";
+    world.crew.review = reviewSpy;
+    world.files.current = {
+      readBoundedFile: async () => ({
+        ok: true as const,
+        file: {
+          computer: "Home",
+          path: "/tmp/small.bin",
+          name: "small.bin",
+          size: 4,
+          bytes: Buffer.from([0xde, 0xad, 0xbe, 0xef]),
+        },
+      }),
+    };
+
+    // 1) 20 KiB inline upload_file and upload_file_revision under Automatic review:
+    //    reviewer model is NEVER invoked, call is NEVER auto-approved, falls back to bounded approval card,
+    //    and callAudit records contain zero raw body sentinel.
+    for (const [action, input] of [
+      ["upload_file", { title: "auto-large.txt", text: largeText }],
+      ["upload_file_revision", { id: "1InVoIcE2214", text: largeText }],
+    ] as const) {
+      const res = await call(world, action, input);
+      expect(res.refused, action).toBe("refused");
+      expect(reviewSpy).toHaveBeenCalledTimes(0);
+      const ask = world.tasks.get("task-1")?.delivery?.writeAsks?.[0] as IntegrationAsk | undefined;
+      expect(ask?.action).toBe(action);
+      expect(ask?.input).not.toContain(sentinel);
+      expect(ask?.input).toContain("$infinitaryPayloadRef");
+      expect(JSON.stringify(world.audit)).not.toContain(sentinel);
+
+      // Approving the fallback card uploads the exact 20 KiB text and keeps post-approval audit bounded too.
+      const sent = await world.integrations.sendAsk("task-1", ask?.id ?? "", "once");
+      expect(sent.outcome).toEqual({ kind: "ran" });
+      expect(JSON.stringify(world.audit)).not.toContain(sentinel);
+      const uploadedId =
+        action === "upload_file" ? String(parsed(sent.answer ?? "").id) : "1InVoIcE2214";
+      expect(world.google.files.get(uploadedId)?.text).toBe(largeText);
+    }
+
+    // 2) Small (<= 4 KiB) inline text upload still reaches Automatic review and runs when allowed.
+    const smallText = "Short reviewable text under 4 KiB.";
+    const smallRes = await call(world, "upload_file", {
+      title: "auto-small.txt",
+      text: smallText,
+    });
+    expect(smallRes.refused).toBeUndefined();
+    expect(reviewSpy).toHaveBeenCalledTimes(1);
+    expect(reviewCalls[0]?.input).toContain(smallText);
+
+    // 3) Local `source:` upload reaches Automatic review with metadata path only (zero binary bytes).
+    const sourceRes = await call(world, "upload_file", {
+      source: "home:~/Documents/small.bin",
+    });
+    expect(sourceRes.refused).toBeUndefined();
+    expect(reviewSpy).toHaveBeenCalledTimes(2);
+    expect(reviewCalls[1]?.input).toContain("home:~/Documents/small.bin");
+    expect(reviewCalls[1]?.input).not.toContain("3q2+7w==");
   });
 
   it("relays GoogleAsksToConfirm unaltered on Drive write calls and refuses mutating unknown outcomes without silent retries", async () => {

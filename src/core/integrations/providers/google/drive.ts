@@ -243,7 +243,7 @@ export const DRIVE_ACTIONS: readonly IntegrationActionSpec[] = [
     input: z
       .strictObject({
         title: driveTitleSchema.optional(),
-        text: z.string().min(1).optional(),
+        text: z.string().optional(),
         source: sourceTargetSchema.optional(),
         mime_type: mimeTypeSchema.optional(),
         folder: fileIdSchema.optional(),
@@ -271,7 +271,7 @@ export const DRIVE_ACTIONS: readonly IntegrationActionSpec[] = [
     input: z
       .strictObject({
         id: fileIdSchema,
-        text: z.string().min(1).optional(),
+        text: z.string().optional(),
         source: sourceTargetSchema.optional(),
         mime_type: mimeTypeSchema.optional(),
         etag: etagSchema.optional(),
@@ -417,7 +417,7 @@ function oversizeRefusal(
   const measured = size !== undefined ? `is ${servedNumber(size)} bytes, past` : "exceeds";
   return {
     // i18n-exempt: served to the crew, which stays English
-    text: `${subject} ${measured} the ${servedNumber(DRIVE_UPLOAD_BYTES)}-byte limit ${action} accepts over Drive MCP, so nothing was uploaded. Upload larger files directly in Google Drive on the web or through a non-MCP transfer path.`,
+    text: `${subject} ${measured} Infinitary's local ${servedNumber(DRIVE_UPLOAD_BYTES)}-byte (5 MiB) upload limit for ${action}, so nothing was uploaded. Upload larger files directly in Google Drive on the web or through a non-MCP transfer path.`,
     refused: "refused",
   };
 }

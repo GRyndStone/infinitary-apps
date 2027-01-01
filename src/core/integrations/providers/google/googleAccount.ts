@@ -21,6 +21,7 @@ import type {
   IntegrationEventSpec,
   IntegrationLook,
 } from "../../binding";
+import { IntegrationOutcomeUnknown } from "../../binding";
 import { serverBlockedWords, toolDeniedWords } from "../../heldWords";
 import type { ProtectedDriveFoldersState } from "../../protectedDriveFolders";
 import { type HiddenEntryIdentityResult, type IntegrationKeys, REDACTED } from "../../secrets";
@@ -45,6 +46,7 @@ import { GoogleKeptCalls } from "./keptCalls";
 import {
   GoogleAsksToConfirm,
   type GoogleHeard,
+  GoogleProtocolRefused,
   type GoogleRun,
   type GoogleService,
   type GoogleTool,
@@ -53,7 +55,7 @@ import {
   googleRun,
 } from "./mcp";
 import { MovedGoogleKeys } from "./movedKeys";
-import { checkProtectedDriveFolders } from "./protectedDriveGuard";
+import { checkProtectedDriveFolders, checkProtectedDriveTarget } from "./protectedDriveGuard";
 import { runSheetsAction, SHEETS_ACTIONS } from "./sheets";
 import {
   GOOGLE_REQUEST_TIMEOUT_MS,
@@ -151,8 +153,8 @@ export async function classifyGoogleSecretsFailure(
 }
 /** Drive's actions, and Docs' and Sheets', which Drive's one permission reaches too. */
 export const DRIVE_WIDE_ACTIONS = [...DRIVE_ACTIONS, ...DOCS_ACTIONS, ...SHEETS_ACTIONS];
-const DRIVE_WRITE_ACTION_NAMES = new Set(
-  DRIVE_ACTIONS.filter((spec) => spec.effect !== "reads").map((spec) => spec.name),
+const DRIVE_WIDE_WRITE_ACTION_NAMES = new Set(
+  DRIVE_WIDE_ACTIONS.filter((spec) => spec.effect !== "reads").map((spec) => spec.name),
 );
 /** The id the probe asks Docs and Sheets about: no file has it, so neither reads one. */
 const PROBE_FILE = "infinitary-probe";
@@ -861,12 +863,21 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
           confirm: { ...confirm, tool: call.tool, ...(step ? { step: call.tool } : {}) },
         };
       }
+      const fenceDriveWrite = DRIVE_WIDE_WRITE_ACTION_NAMES.has(action);
       if (error instanceof GoogleToolRefused)
         return {
           text: error.message,
           refused: "refused",
-          ...(DRIVE_WRITE_ACTION_NAMES.has(action) ? { fenceRefusal: true as const } : {}),
+          ...(fenceDriveWrite ? { fenceRefusal: true as const } : {}),
         };
+      if (error instanceof GoogleProtocolRefused && fenceDriveWrite)
+        return {
+          text: error.message,
+          refused: "refused",
+          fenceRefusal: true as const,
+        };
+      if (error instanceof IntegrationOutcomeUnknown && fenceDriveWrite)
+        throw new IntegrationOutcomeUnknown(error.message, { fenceRefusal: true });
       throw error;
     }
   };
@@ -1467,7 +1478,19 @@ export function googleAccount(shared: GoogleShared, place: GoogleAccountFolder) 
         if (DOCS_ACTIONS.some((spec) => spec.name === action))
           return runDocsAction(driveTools, docs.tools(run, caller), action, input);
         if (SHEETS_ACTIONS.some((spec) => spec.name === action))
-          return runSheetsAction(driveTools, sheets.tools(run, caller), action, input);
+          return runSheetsAction(
+            driveTools,
+            sheets.tools(run, caller),
+            action,
+            input,
+            (createdId) =>
+              checkProtectedDriveTarget(
+                guardDriveTools,
+                shared.protectedDriveFolders(place.id),
+                action,
+                createdId,
+              ),
+          );
         if (DRIVE_ACTIONS.some((spec) => spec.name === action)) {
           const router = options.files?.();
           const readLocalFile: DriveLocalFileReader | undefined = router

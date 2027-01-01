@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ReviewVerdict } from "@shared/actionGate";
+import type { ApprovalMode } from "@shared/approvalMode";
 import { type McpPolicy, NO_MCP_POLICY } from "@shared/mcpPolicy";
 import type { IntegrationAsk } from "@shared/writeAsk";
 import type Database from "better-sqlite3";
@@ -17,6 +19,7 @@ import {
 } from "../../src/core/integrations";
 import { readProtectedDriveFoldersFor } from "../../src/core/integrations/protectedDriveFolders";
 import { DRIVE_SCOPE } from "../../src/core/integrations/providers/google/client";
+import type { IntegrationCallAudit } from "../../src/core/integrations/serviceTypes";
 import { handoverFileName } from "../../src/core/tasks/handoverFiles";
 import { seedTask } from "../../src/core/tasks/seedTask";
 import { TaskService } from "../../src/core/tasks/taskService";
@@ -65,6 +68,13 @@ export type GoogleWorld = {
   policy: { mcp: McpPolicy };
   /** Optional local-file router wired into Google Drive uploads when a test needs it. */
   files: { current?: Pick<FileRouter, "readBoundedFile"> };
+  /** Mutable crew approval mode & reviewer hook for Automatic review boundary tests. */
+  crew: {
+    mode: ApprovalMode;
+    review: (taskId: string, call: { tool: string; input: string }) => Promise<ReviewVerdict>;
+  };
+  /** Recorded `callAudit` entries emitted by `IntegrationsService`. */
+  audit: IntegrationCallAudit[];
 };
 
 /**
@@ -133,6 +143,11 @@ export async function googleWorld(
   const panelAsks: IntegrationAsk[] = [];
   const policy: { mcp: McpPolicy } = { mcp: NO_MCP_POLICY };
   const files: { current?: Pick<FileRouter, "readBoundedFile"> } = {};
+  const crew: GoogleWorld["crew"] = {
+    mode: "full",
+    review: async () => "failed",
+  };
+  const audit: IntegrationCallAudit[] = [];
   const store = new IntegrationSettingsStore(dir);
   const binding = googleIntegration({
     root: dir,
@@ -183,6 +198,13 @@ export async function googleWorld(
     ],
     store,
     readers: { is: (taskId) => readers.has(taskId), holds: () => undefined },
+    crew: {
+      mode: () => crew.mode,
+      review: (taskId, call) => crew.review(taskId, call),
+    },
+    audit: (_caller, entry) => {
+      audit.push(entry);
+    },
     asks: {
       keep: (taskId, ask) => tasks.delivery.keepWriteAsk(taskId, ask),
       keepForFirstmate: (ask) => {
@@ -235,6 +257,8 @@ export async function googleWorld(
     panelAsks,
     policy,
     files,
+    crew,
+    audit,
   };
 }
 

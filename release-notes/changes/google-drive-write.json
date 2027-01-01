@@ -4,7 +4,7 @@
       "id": "google-drive-write",
       "kind": "feature",
       "title": "Manage Google Drive files and protect folders from agent writes",
-      "body": "Google connections now include Drive actions to create folders, upload text or local files up to 5 MB and new file versions, copy, rename, move and update metadata, and move items to reversible Trash. No action shares files, changes permissions or download restrictions, permanently deletes files or empties Trash. Move a Drive file to Trash is marked Destructive, asks once per call by default (no task-wide or group Always allow), and keeps its own rule. Open a Google row in Settings → Integrations to list Protected Drive folders that block agent writes fail-closed across Drive, Docs and Sheets.",
+      "body": "Google connections now include Drive actions to create folders, upload text or local files up to 5 MiB and new file versions, copy, rename, move and update metadata, and move items to reversible Trash. No action shares files, changes permissions or download restrictions, permanently deletes files or empties Trash. Move a Drive file to Trash is marked Destructive, asks once per call by default (no task or group Always allow), and keeps its own rule. Open a Google row in Settings → Integrations to list Protected Drive folders that block agent writes fail-closed across Drive, Docs and Sheets.",
       "area": "settings",
       "picture": {
         "dark": "google-drive-write-dark.webp",

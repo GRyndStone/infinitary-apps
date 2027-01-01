@@ -258,6 +258,10 @@ export async function startGoogleStandIn() {
     off: new Set<StandInService>(),
     /** Tools Google asks the person about before it runs them, by name. */
     confirm: new Set<string>(),
+    /** Queued one-shot JSON-RPC protocol errors for matching `tools/call` tool names. */
+    protocolErrors: [] as { tool: string; code: number; message: string }[],
+    /** Queued one-shot MCP tool refusals (`isError: true`) for matching `tools/call` tool names. */
+    toolRefusals: [] as { tool: string; message: string }[],
     /** Gmail's list offers no `send_message`. */
     withoutSend: false,
     /** Google answers at most this many conversations or events a page, fewer than asked. */
@@ -394,6 +398,32 @@ export async function startGoogleStandIn() {
     // Google's server still answers the handshake and its list with the service off.
     if (knobs.off.has(service) && rpc?.method === "tools/call")
       return json(response, 403, serviceDisabled(service, rpc.id));
+    if (rpc?.method === "tools/call") {
+      const protoAt = knobs.protocolErrors.findIndex((entry) => entry.tool === rpc.params?.name);
+      if (protoAt >= 0) {
+        const [entry] = knobs.protocolErrors.splice(protoAt, 1);
+        if (entry)
+          return json(response, 200, {
+            jsonrpc: "2.0",
+            id: rpc.id,
+            error: { code: entry.code, message: entry.message },
+          });
+      }
+      const refAt = knobs.toolRefusals.findIndex((entry) => entry.tool === rpc.params?.name);
+      if (refAt >= 0) {
+        const [entry] = knobs.toolRefusals.splice(refAt, 1);
+        if (entry)
+          return json(response, 200, {
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              content: [{ type: "text", text: entry.message }],
+              isError: true,
+              resultType: "complete",
+            },
+          });
+      }
+    }
     const limit = takeLimit(service);
     if (limit !== undefined) return limited(response, service, limit);
     const before = taken;

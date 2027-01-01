@@ -151,6 +151,7 @@ export async function runSheetsAction(
   sheets: GoogleTool,
   action: string,
   input: unknown,
+  verifyCreatedSpreadsheet?: (id: string) => Promise<IntegrationAnswer | undefined>,
 ): Promise<IntegrationAnswer> {
   switch (action) {
     case "read_sheet": {
@@ -213,6 +214,14 @@ export async function runSheetsAction(
         link: typeof made.viewUrl === "string" ? made.viewUrl : sheetLink(id),
         ...(v.folder ? { folder: v.folder } : {}),
       };
+      // Re-verify the created spreadsheet's live ancestry before any follow-up Sheets
+      // mutation so a sheet moved into a protected folder while waiting on a Sheets
+      // confirmation refuses fail-closed directly (never wrapped into `incomplete`) while
+      // leaving completed `create_file` preserved in `GoogleRun` if the check elicits.
+      if (v.tabs || v.rows) {
+        const blocked = await verifyCreatedSpreadsheet?.(id);
+        if (blocked) return blocked;
+      }
       // The sheet now exists: a later step that fails is answered beside it. One
       // Google stops to ask about goes to the captain, and the retry their answer
       // runs takes create_file's answer from this run (`GoogleRun`), so it makes no second sheet.
