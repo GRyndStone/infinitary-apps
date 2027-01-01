@@ -9,7 +9,7 @@
       "picture": {
         "dark": "google-drive-write-dark.webp",
         "light": "google-drive-write-light.webp",
-        "alt": "The open Google row in Settings → Integrations showing Protected Drive folders with one listed folder ID and the Drive actions filtered to Drive, including Move a Drive file to Trash marked Destructive and set to Asks you"
+        "alt": "The open Google row in Settings → Integrations showing Protected Drive folders with one listed folder ID and the Drive actions filtered to Trash, showing Move a Drive file to Trash marked Destructive and set to Asks you"
       },
       "docsSite": [
         "integrations"
