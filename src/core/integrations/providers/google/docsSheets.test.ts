@@ -221,10 +221,11 @@ describe("Docs on the Google row", () => {
     expect(asked.refused).toBe("refused");
     const ask = world.tasks.get("task-1")?.delivery?.writeAsks?.at(0);
     const sent = await world.integrations.sendAsk("task-1", ask?.id ?? "");
-    expect(sent.outcome).toEqual({
-      kind: "refused",
-      why: "Google Docs refused: The caller does not have permission",
-    });
+    expect(sent.outcome.kind).toBe("refused");
+    const spans = sent.outcome.kind === "refused" ? fencedSpans(sent.outcome.why) : [];
+    expect(spans).toHaveLength(1);
+    expect(spans[0]?.label).toBe("google-data");
+    expect(spans[0]?.words.trim()).toBe("Google Docs refused: The caller does not have permission");
   });
 
   it("names Docs' MCP service when it is off, with Google's page that turns it on", async () => {
