@@ -169,7 +169,9 @@ export function outsideNow(
   return own
     ? {
         "password-store": () =>
-          clearPasswordStore(passwordStoreCustodies({ platform, flavor: own.flavor })),
+          clearPasswordStore(
+            passwordStoreCustodies({ platform, flavor: own.flavor, dataDir: input.dataDir }),
+          ),
         "start-entries": () => clearStartEntries(input, own),
         "phone-keys": async () =>
           clearPhoneKeys({

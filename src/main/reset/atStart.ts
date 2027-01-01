@@ -10,6 +10,7 @@ import { OWN_IDENTITY } from "@shared/codeNames";
 import { type BuildFlavor, olderUserDataFolders } from "@shared/userDataFolders";
 import { app } from "electron";
 import { handOverProfileDir } from "../handOver";
+import { prepareInfisicalResetCustody } from "../host/infisicalSecrets";
 import { answerBootCommand } from "../startAtBootContext";
 import type { UserDataChoice } from "../userDataDir";
 import {
@@ -44,11 +45,23 @@ export async function finishResetAtStart(input: {
     });
   const platform = hostPlatform();
   const flavor = choice.flavor;
-  return finishReset(dataDir, {
-    ...RESET_FINISH_SEAMS,
-    olderCopies: () => [startAttemptsPath(dataDir), ...olderCopies(dataDir, flavor)],
-    clearOutside: (kind) => clearAtStart(kind, { platform, flavor, dataDir }),
-  });
+  // Resolve Infisical reset custody and preload credentials before `finishReset` deletes `dataDir`.
+  const preResolved = await prepareInfisicalResetCustody(dataDir, flavor);
+  try {
+    return await finishReset(dataDir, {
+      ...RESET_FINISH_SEAMS,
+      olderCopies: () => [startAttemptsPath(dataDir), ...olderCopies(dataDir, flavor)],
+      clearOutside: (kind) =>
+        clearAtStart(kind, {
+          platform,
+          flavor,
+          dataDir,
+          preResolvedInfisical: preResolved?.custody,
+        }),
+    });
+  } finally {
+    preResolved?.dispose();
+  }
 }
 
 /**
@@ -86,11 +99,21 @@ export function olderCopies(dataDir: string, flavor: BuildFlavor): string[] {
  */
 async function clearAtStart(
   kind: ResetOutsideKind,
-  place: { platform: NodeJS.Platform; flavor: BuildFlavor; dataDir: string },
+  place: {
+    platform: NodeJS.Platform;
+    flavor: BuildFlavor;
+    dataDir: string;
+    preResolvedInfisical?: import("@core/secrets/custody").SecretCustody;
+  },
 ): Promise<boolean> {
   if (kind === "password-store")
     return clearPasswordStore(
-      passwordStoreCustodies({ platform: place.platform, flavor: place.flavor }),
+      passwordStoreCustodies({
+        platform: place.platform,
+        flavor: place.flavor,
+        dataDir: place.dataDir,
+        ...(place.preResolvedInfisical ? { preResolvedInfisical: place.preResolvedInfisical } : {}),
+      }),
     );
   if (kind === "start-entries")
     return (await answerBootCommand({ boot: ["--off"], help: null }, place.dataDir)).code === 0;

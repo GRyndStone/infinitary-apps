@@ -10,6 +10,7 @@ import type { BrowserNode } from "./browser/outline";
 import type { MediaProbe, TypefaceProbe } from "./pi/cardImages";
 import type { FreshAuthentication } from "./secrets/approvals";
 import type { SecretCustody } from "./secrets/custody";
+import type { VaultStorageFactory } from "./secrets/vault";
 import type { MacUpdateDriver } from "./update/macUpdates";
 /**
  * The host seam (daemon study D0, data/fm3000-daemon-process-study-s1
@@ -841,6 +842,10 @@ export type HostCapabilities = {
    */
   readonly secrets?: {
     custody: SecretCustody;
+    /** Optional pre-flight / migration hook before Secrets opens custody (e.g. Infisical cutover). */
+    prepareStore?: (dir: string) => Promise<"ready" | "locked" | "unavailable" | "lost">;
+    /** Optional authoritative external vault storage (e.g. Infisical `/vault`); absent uses local `values/`. */
+    vaultStorage?: VaultStorageFactory;
     authentication?: FreshAuthentication;
     /** The person's explicit Unlock gesture; ordinary reads must never prompt. */
     unlock?: () => Promise<boolean>;

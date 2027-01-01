@@ -70,6 +70,10 @@
     {
       "name": "Installed browsers",
       "about": "Google Chrome first, then Microsoft Edge, before the built-in engine"
+    },
+    {
+      "name": "Infisical",
+      "about": "Configured external Infisical secret store holding authoritative Secrets custody and sealed vault records"
     }
   ],
   "links": [
@@ -181,7 +185,7 @@
     {
       "from": "reset",
       "to": "host",
-      "why": "clears the password store through the native custody"
+      "why": "clears native and configured Infisical password stores through host custody"
     },
     {
       "from": "reset",
@@ -207,6 +211,11 @@
       "from": "ipc",
       "to": "the system",
       "why": "opens Screen Sharing on the first mate’s Mac through its address"
+    },
+    {
+      "from": "host",
+      "to": "Infisical",
+      "why": "activates configured Infisical custody and vault storage with fail-closed binding, verifies migration and clears slots on reset"
     }
   ],
   "machines": [
@@ -326,6 +335,56 @@
           "to": "selecting",
           "why": "another start rechecks the saved selection after the system is repaired",
           "by": "host"
+        }
+      ]
+    },
+    {
+      "name": "Infisical Secrets binding",
+      "in": "host",
+      "about": "Once configured or bound, Secrets stays on Infisical and never falls back to local custody",
+      "states": ["checking", "legacy", "migrating", "bound", "failed closed"],
+      "moves": [
+        {
+          "from": "checking",
+          "to": "legacy",
+          "why": "neither Infisical bootstrap metadata nor a binding file exists",
+          "by": "host"
+        },
+        {
+          "from": "checking",
+          "to": "migrating",
+          "why": "valid Infisical bootstrap and consent are present with no binding file yet",
+          "by": "host"
+        },
+        {
+          "from": "migrating",
+          "to": "bound",
+          "why": "every local vault entry and custody slot verifies on Infisical and the binding file writes atomically",
+          "by": "core"
+        },
+        {
+          "from": "checking",
+          "to": "bound",
+          "why": "bootstrap metadata, consent, local binding file and remote binding meta all match",
+          "by": "core"
+        },
+        {
+          "from": "checking",
+          "to": "failed closed",
+          "why": "bootstrap metadata is invalid, consent is missing, transport is rejected or binding drifted",
+          "by": "host"
+        },
+        {
+          "from": "migrating",
+          "to": "failed closed",
+          "why": "a local vault entry fails verification, a remote root conflicts or Infisical write/readback fails",
+          "by": "core"
+        },
+        {
+          "from": "bound",
+          "to": "failed closed",
+          "why": "Infisical becomes unreachable, rejects credentials or its binding drifts",
+          "by": "Infisical"
         }
       ]
     }

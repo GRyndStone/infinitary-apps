@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type SecretConsumer, secretConsumerSchema, secretRefSchema } from "@shared/secrets";
-import { canonical, type RootKeys, sha256, writePrivateFile } from "./custody";
+import { canonical, type RootKeys, sha256, syncDirectory, writePrivateFile } from "./custody";
 
 /** Metadata only. A label is the captain's own words; `version` rises on every replacement. */
 export type VaultEntry = {
@@ -129,50 +129,154 @@ export type VaultFileInspection =
   | { kind: "corrupt"; digest: string }
   | { kind: "io-error" };
 
-/**
- * Sealed values on disk (docs/secrets.md, "The vault"). Each value is
- * AES-256-GCM under the root's value key, bound to its own metadata, and each
- * record's metadata carries its own check so a relabelled or re-versioned file
- * is refused rather than shown. Replacement is atomic and versioned. There is no
- * reveal: `open` serves the owner's delivery to an approved recipient only.
- */
-export class SecretVault {
-  constructor(
-    private readonly dir: string,
-    private readonly keys: RootKeys,
-    private readonly now: () => number = Date.now,
-  ) {}
+/** Non-secret metadata handed to an external vault store for audit/comment context only. */
+export type VaultRecordMeta = Pick<
+  VaultEntry,
+  "ref" | "label" | "version" | "discoverable" | "environment" | "forProgram" | "consumer"
+>;
 
-  static async hasRecords(dir: string): Promise<boolean> {
+export type VaultRecordRead =
+  | { kind: "record"; raw: Buffer }
+  | { kind: "missing" }
+  | { kind: "io-error" };
+
+export type VaultRecordList =
+  | { kind: "records"; records: readonly { key: string; raw: Buffer }[] }
+  | { kind: "io-error" };
+
+/**
+ * Persistence seam behind `SecretVault`: local `values/` files by default, or
+ * an authoritative external store such as Infisical. Cryptography, MACs, and
+ * revision checks stay inside `SecretVault`.
+ */
+export interface VaultStorage {
+  /** True when any record exists or storage cannot be read (fails closed). */
+  hasRecords(): Promise<boolean>;
+  list(): Promise<VaultRecordList>;
+  read(key: string): Promise<VaultRecordRead>;
+  write(key: string, raw: Buffer, meta?: VaultRecordMeta): Promise<void>;
+  remove(key: string): Promise<void>;
+  /** Flushes the backing directory durably after staging when applicable. */
+  syncDirectory?: () => Promise<void>;
+}
+
+const VAULT_STORAGE_KEY_RE = /^[0-9a-f]{32}$/;
+
+function isValidVaultStorageKey(key: string): boolean {
+  return VAULT_STORAGE_KEY_RE.test(key);
+}
+
+export type VaultStorageFactory = (homeDir: string, generation?: string) => VaultStorage;
+
+/** Deterministic storage key for a secret reference (`sha256(ref).slice(0, 32)`). */
+export function vaultStorageKey(ref: string): string {
+  return sha256(ref).slice(0, 32);
+}
+
+/** Local disk vault persistence under `<dir>/values/<key>.json`. */
+export class FileVaultStorage implements VaultStorage {
+  constructor(private readonly dir: string) {}
+
+  async hasRecords(): Promise<boolean> {
     try {
-      return (await readdir(join(dir, "values"))).some((name) => name.endsWith(".json"));
+      return (await readdir(join(this.dir, "values"))).some((name) => name.endsWith(".json"));
     } catch (error) {
       // An unreadable folder is not proof that it is safe to initialize custody.
       return (error as NodeJS.ErrnoException).code !== "ENOENT";
     }
   }
 
+  async list(): Promise<VaultRecordList> {
+    let files: string[];
+    try {
+      files = await readdir(join(this.dir, "values"));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? { kind: "records", records: [] }
+        : { kind: "io-error" };
+    }
+    const records: { key: string; raw: Buffer }[] = [];
+    for (const file of files.filter((name) => name.endsWith(".json"))) {
+      try {
+        records.push({
+          key: file.slice(0, -".json".length),
+          raw: await readFile(join(this.dir, "values", file)),
+        });
+      } catch {
+        return { kind: "io-error" };
+      }
+    }
+    return { kind: "records", records };
+  }
+
+  async read(key: string): Promise<VaultRecordRead> {
+    if (!isValidVaultStorageKey(key)) return { kind: "io-error" };
+    try {
+      return { kind: "record", raw: await readFile(join(this.dir, "values", `${key}.json`)) };
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? { kind: "missing" }
+        : { kind: "io-error" };
+    }
+  }
+
+  async write(key: string, raw: Buffer): Promise<void> {
+    if (!isValidVaultStorageKey(key)) throw new Error("Invalid vault storage key.");
+    await writePrivateFile(join(this.dir, "values", `${key}.json`), raw);
+  }
+
+  async remove(key: string): Promise<void> {
+    if (!isValidVaultStorageKey(key)) throw new Error("Invalid vault storage key.");
+    await rm(join(this.dir, "values", `${key}.json`), { force: true });
+  }
+
+  async syncDirectory(): Promise<void> {
+    await syncDirectory(join(this.dir, "values"), "required");
+  }
+}
+
+/**
+ * Sealed values (docs/secrets.md, "The vault"). Each value is AES-256-GCM under
+ * the root's value key, bound to its own metadata, and each record's metadata
+ * carries its own check so a relabelled or re-versioned record is refused rather
+ * than shown. Replacement is atomic and versioned. There is no reveal: `open`
+ * serves the owner's delivery to an approved recipient only.
+ */
+export class SecretVault {
+  private readonly storage: VaultStorage;
+
+  constructor(
+    dir: string,
+    private readonly keys: RootKeys,
+    private readonly now: () => number = Date.now,
+    storage?: VaultStorage,
+  ) {
+    this.storage = storage ?? new FileVaultStorage(dir);
+  }
+
+  static async hasRecords(dir: string, storage?: VaultStorage): Promise<boolean> {
+    return (storage ?? new FileVaultStorage(dir)).hasRecords();
+  }
+
   /** Every intact record's metadata. A record that fails its check is left out, never repaired. */
   async list(): Promise<VaultEntry[]> {
+    const listed = await this.storage.list();
+    if (listed.kind !== "records") return [];
     const entries: VaultEntry[] = [];
-    for (const file of await recordFiles(join(this.dir, "values"))) {
-      const stored = await this.read(join(this.dir, "values", file));
+    for (const { key, raw } of listed.records) {
+      const stored = this.parseStored(raw.toString("utf8"), key);
       if (stored) entries.push(metadata(stored));
     }
     return entries.sort((a, b) => a.ref.localeCompare(b.ref));
   }
 
-  /** Recovery cannot silently omit a damaged or unreadable value file. */
+  /** Recovery cannot silently omit a damaged or unreadable value record. */
   async recoveryEntries(): Promise<VaultEntry[] | undefined> {
-    let files: string[];
-    try {
-      files = await readdir(join(this.dir, "values"));
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : undefined;
-    }
+    const listed = await this.storage.list();
+    if (listed.kind !== "records") return undefined;
     const entries: VaultEntry[] = [];
-    for (const file of files.filter((name) => name.endsWith(".json"))) {
-      const stored = await this.read(join(this.dir, "values", file));
+    for (const { key, raw } of listed.records) {
+      const stored = this.parseStored(raw.toString("utf8"), key);
       if (!stored) return undefined;
       entries.push(metadata(stored));
     }
@@ -181,50 +285,40 @@ export class SecretVault {
 
   async entry(ref: string): Promise<VaultEntry | undefined> {
     if (!validRef(ref)) return undefined;
-    const stored = await this.read(this.path(ref));
+    const stored = await this.read(vaultStorageKey(ref));
     return stored ? metadata(stored) : undefined;
   }
 
   /**
-   * Inspects one vault value file without equating generic non-`ENOENT` OS read
-   * errors (`EACCES`, `EIO`) with file corruption: returns `corrupt` with the
-   * raw bytes' SHA-256 digest only when the file was read cleanly and failed
-   * JSON, schema, path, or metadata-MAC authentication.
+   * Inspects one vault value record without equating generic storage I/O errors
+   * (`EACCES`, `EIO`, unreachable store) with record corruption: returns `corrupt`
+   * with the raw bytes' SHA-256 digest only when the bytes were read cleanly and
+   * failed JSON, schema, key, or metadata-MAC authentication.
    */
   async inspectFile(ref: string): Promise<VaultFileInspection> {
     if (!validRef(ref)) return { kind: "io-error" };
-    const path = this.path(ref);
-    let bytes: Buffer;
-    try {
-      bytes = await readFile(path);
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT"
-        ? { kind: "missing" }
-        : { kind: "io-error" };
-    }
-    const stored = this.parseStored(bytes.toString("utf8"), path);
-    if (!stored) return { kind: "corrupt", digest: sha256(bytes) };
+    const key = vaultStorageKey(ref);
+    const found = await this.storage.read(key);
+    if (found.kind === "missing") return { kind: "missing" };
+    if (found.kind === "io-error") return { kind: "io-error" };
+    const stored = this.parseStored(found.raw.toString("utf8"), key);
+    if (!stored) return { kind: "corrupt", digest: sha256(found.raw) };
     return { kind: "entry", entry: metadata(stored) };
   }
 
   /**
-   * Distinguishes a missing vault entry (`ENOENT`) from a corrupt or unreadable
-   * file by verifying both metadata MAC and AES-256-GCM sealed value decryption
+   * Distinguishes a missing vault entry from a corrupt or unreadable record by
+   * verifying both metadata MAC and AES-256-GCM sealed value decryption
    * (zeroing decrypted bytes immediately), so callers never mistake a damaged
    * sealed payload for absence.
    */
   async entryState(ref: string): Promise<VaultEntryState> {
     if (!validRef(ref)) return { kind: "unreadable" };
-    const path = this.path(ref);
-    let raw: string;
-    try {
-      raw = await readFile(path, "utf8");
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT"
-        ? { kind: "missing" }
-        : { kind: "unreadable" };
-    }
-    const stored = this.parseStored(raw, path);
+    const key = vaultStorageKey(ref);
+    const found = await this.storage.read(key);
+    if (found.kind === "missing") return { kind: "missing" };
+    if (found.kind === "io-error") return { kind: "unreadable" };
+    const stored = this.parseStored(found.raw.toString("utf8"), key);
     if (!stored) return { kind: "unreadable" };
     const value = this.unseal(stored);
     if (!value) return { kind: "unreadable" };
@@ -238,7 +332,7 @@ export class SecretVault {
   /**
    * Evaluates every required ref before a caller may act on missing entries:
    * if ANY ref is corrupt or unreadable (including a damaged sealed value
-   * beside another ref that is `ENOENT`), returns `{ kind: "unreadable", unreadable, missing }`.
+   * beside another ref that is absent), returns `{ kind: "unreadable", unreadable, missing }`.
    */
   async inspectEntries(refs: readonly string[]): Promise<VaultEntriesInspection> {
     const missing: string[] = [];
@@ -262,7 +356,8 @@ export class SecretVault {
     if (!validRef(ref)) throw new Error("Invalid secret reference.");
     if (typeof label !== "string" || label.trim().length === 0) throw new Error("Invalid label.");
     if (value.length === 0) throw new Error("A secret needs a value.");
-    const previous = (await this.read(this.path(ref)))?.entry;
+    const key = vaultStorageKey(ref);
+    const previous = (await this.read(key))?.entry;
     const entry: Stored["entry"] = {
       ref,
       label: label.trim(),
@@ -289,14 +384,23 @@ export class SecretVault {
     const body = Buffer.concat([cipher.update(value), cipher.final()]);
     const sealed = Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64");
     const stored: Stored = { entry, mac: this.keys.mac("entries", text), sealed };
-    await writePrivateFile(this.path(ref), JSON.stringify(stored));
+    const meta: VaultRecordMeta = {
+      ref: entry.ref,
+      label: entry.label,
+      version: entry.version,
+      discoverable: entry.discoverable,
+      ...(entry.environment !== undefined ? { environment: entry.environment } : {}),
+      ...(entry.forProgram === true ? { forProgram: true as const } : {}),
+      ...(entry.consumer !== undefined ? { consumer: entry.consumer } : {}),
+    };
+    await this.storage.write(key, Buffer.from(JSON.stringify(stored), "utf8"), meta);
     return metadata(stored);
   }
 
   /** The owner's delivery read. The caller zeroes the buffer when the recipient has it. */
   async open(ref: string): Promise<{ entry: VaultEntry; value: Buffer } | undefined> {
     if (!validRef(ref)) return undefined;
-    const stored = await this.read(this.path(ref));
+    const stored = await this.read(vaultStorageKey(ref));
     if (!stored) return undefined;
     const value = this.unseal(stored);
     return value ? { entry: metadata(stored), value } : undefined;
@@ -322,24 +426,16 @@ export class SecretVault {
   /** Local forgetting. It does not revoke a copy a recipient made or the provider's credential. */
   async remove(ref: string): Promise<void> {
     if (!validRef(ref)) return;
-    await rm(this.path(ref), { force: true });
+    await this.storage.remove(vaultStorageKey(ref));
   }
 
-  private path(ref: string): string {
-    return join(this.dir, "values", `${sha256(ref).slice(0, 32)}.json`);
+  private async read(key: string): Promise<Stored | undefined> {
+    const found = await this.storage.read(key);
+    if (found.kind !== "record") return undefined;
+    return this.parseStored(found.raw.toString("utf8"), key);
   }
 
-  private async read(path: string): Promise<Stored | undefined> {
-    let raw: string;
-    try {
-      raw = await readFile(path, "utf8");
-    } catch {
-      return undefined;
-    }
-    return this.parseStored(raw, path);
-  }
-
-  private parseStored(raw: string, path: string): Stored | undefined {
+  private parseStored(raw: string, expectedKey: string): Stored | undefined {
     let parsed: Stored;
     try {
       parsed = JSON.parse(raw) as Stored;
@@ -358,18 +454,10 @@ export class SecretVault {
       (entry.source !== undefined &&
         (!validRef(entry.source?.ref) || !Number.isInteger(entry.source.version))) ||
       typeof parsed.sealed !== "string" ||
-      path !== this.path(entry.ref) ||
+      expectedKey !== vaultStorageKey(entry.ref) ||
       !this.keys.verify("entries", canonical(entry), parsed.mac)
     )
       return undefined;
     return parsed;
-  }
-}
-
-async function recordFiles(dir: string): Promise<string[]> {
-  try {
-    return (await readdir(dir)).filter((name) => name.endsWith(".json"));
-  } catch {
-    return [];
   }
 }

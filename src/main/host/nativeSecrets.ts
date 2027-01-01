@@ -8,6 +8,7 @@ import { accountKeychainPath } from "../runEnvironment";
 import type { UserDataChoice } from "../userDataDir";
 import { createDarwinFreshAuthentication } from "./darwinFreshAuthentication";
 import { createDarwinSecretCustody, loadDarwinCustodyApi } from "./darwinSecretCustody";
+import { composeInfisicalSecrets } from "./infisicalSecrets";
 import type { KeychainFile } from "./keychainProcess";
 import { createLinuxFreshAuthentication, linuxDesktop } from "./linuxFreshAuthentication";
 import { linuxSealedCustody } from "./linuxSealedCustody";
@@ -191,6 +192,8 @@ export type LinuxSecretsHost = {
   screen: () => Promise<boolean>;
   /** Tri-state Linux display reading: only `no` confirms a headless server. */
   screenState?: () => Promise<ScreenReading>;
+  /** Suppresses opportunistic TPM migration while an external store such as Infisical is configured. */
+  allowTpmMigration?: () => boolean;
 };
 
 export type WindowsSecretsHost = {
@@ -220,15 +223,28 @@ export function nativeSecrets(
 ): HostSecrets | undefined {
   if (input.choice.kind !== "flavor") return undefined;
   const name = SECRETS_CUSTODY_NAMES[input.choice.flavor];
-  if (input.platform === "darwin")
-    return platforms.darwin(name, { keychainFile: input.keychainFile });
-  if (input.platform === "linux")
-    return platforms.linux(name, {
-      screen: input.screen ?? (async () => true),
-      ...(input.screenState ? { screenState: input.screenState } : {}),
-    });
-  if (input.platform === "win32") return platforms.win32(name, { window: input.window });
-  return undefined;
+  let infisicalActive = false;
+  const base =
+    input.platform === "darwin"
+      ? platforms.darwin(name, { keychainFile: input.keychainFile })
+      : input.platform === "linux"
+        ? platforms.linux(name, {
+            screen: input.screen ?? (async () => true),
+            ...(input.screenState ? { screenState: input.screenState } : {}),
+            allowTpmMigration: () => !infisicalActive,
+          })
+        : input.platform === "win32"
+          ? platforms.win32(name, { window: input.window })
+          : undefined;
+  if (!base) return undefined;
+  return composeInfisicalSecrets({
+    dataDir: input.choice.dir,
+    flavor: input.choice.flavor,
+    legacy: base,
+    onInfisicalDetected: () => {
+      infisicalActive = true;
+    },
+  });
 }
 
 /**
@@ -306,7 +322,13 @@ export const NATIVE_SECRETS: NativeSecretsPlatforms = {
   linux: (name, host) => {
     const api = loadLibsecretApi();
     const keyring = createLinuxSecretCustody(api, { store: name });
-    const custody = linuxSealedCustody({ name, screen: host.screen, standby: false, keyring });
+    const custody = linuxSealedCustody({
+      name,
+      screen: host.screen,
+      standby: false,
+      keyring,
+      ...(host.allowTpmMigration ? { allowMigration: host.allowTpmMigration } : {}),
+    });
     const authentication = createLinuxFreshAuthentication();
     return {
       custody,

@@ -234,6 +234,7 @@ export function agentUnit(options: {
   keepAlive: KeepAlive;
   log?: string;
   env: Readonly<Record<string, string>>;
+  loadCredentials?: ReadonlyArray<{ name: string; path: string }>;
 }): string {
   const words = [
     options.launcher.executable,
@@ -284,6 +285,9 @@ export function agentUnit(options: {
     ...Object.entries(options.env).map(
       ([key, value]) => `Environment=${unitQuoted(`${key}=${value}`)}`,
     ),
+    ...(options.loadCredentials ?? []).map(
+      ({ name, path }) => `LoadCredential=${unitValue(name)}:${unitValue(path)}`,
+    ),
     ...(log === undefined ? [] : [`StandardOutput=append:${log}`, `StandardError=append:${log}`]),
     "",
     "[Install]",
@@ -294,7 +298,9 @@ export function agentUnit(options: {
 
 /** A value a unit file holds as it is: one line, with systemd's specifiers kept literal. */
 function unitValue(text: string): string {
-  if (/[\n\r\0]/.test(text)) throw new Error("A unit file cannot hold a line break.");
+  if (/[\n\r\0]/.test(text) || text.endsWith("\\")) {
+    throw new Error("A unit file cannot hold a line break or line continuation.");
+  }
   return text.replace(/%/g, "%%");
 }
 

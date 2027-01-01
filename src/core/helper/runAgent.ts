@@ -1,8 +1,10 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { BuildFlavor } from "@shared/userDataFolders";
 import { writePrivate } from "../devices/identity";
 import { windowsRunHolds } from "../placed/windowsProcesses";
 import { hostPlatformProfile } from "../platform";
+import { readInfisicalLoadCredential } from "../secrets/infisical/bootstrap";
 import { bootPlist, bootUnit, launchctlOf, runAgentEnv, type ServiceManager } from "./background";
 import { holderAlive, processAlive } from "./lock";
 import { endRunByForce, type RunPipes, runPipeSeen, samePipes, wakeRun } from "./runForce";
@@ -65,6 +67,8 @@ export type RunManager = ServiceManager | TaskScheduler;
 export type RunAgentContext = {
   /** The run's label (`runLabelOf`), the one `start-at-boot` uses too. */
   label: string;
+  /** The build flavor for this data folder (`release` when omitted). */
+  flavor?: BuildFlavor;
   dataDir: string;
   homeDir: string;
   uid: number;
@@ -222,16 +226,23 @@ function unitSettings(text: string): string | undefined {
  * would write, as a Mac's agent is: a moved AppImage or a collected Nix path
  * leaves another program in its command, and a run for another data folder
  * leaves that folder in its settings. It keeps the settings file a unit
- * `start-at-boot` wrote names.
+ * `start-at-boot` wrote and emits `LoadCredential=` only from freshly
+ * validated Infisical bootstrap config so revoking consent removes it.
  */
-function ensureUnit(context: RunAgentContext): boolean {
+function ensureUnit(
+  context: RunAgentContext,
+  loadCredential?: { name: string; path: string },
+  options?: { onlyIfMissing?: boolean },
+): boolean {
   const file = unitFile(context);
   const was = existsSync(file) ? readFileSync(file, "utf8") : null;
+  if (options?.onlyIfMissing && was !== null) return false;
   const settings = was === null ? undefined : unitSettings(was);
   const text = bootUnit({
     launcher: context.launcher,
     env: runAgentEnv(context.label, context.env),
     settings,
+    ...(loadCredential ? { loadCredentials: [loadCredential] } : {}),
   });
   if (was === text) return false;
   systemdOf(context).write(file, text);
@@ -254,7 +265,8 @@ function ensureUnit(context: RunAgentContext): boolean {
  */
 export async function refreshRunAgentUnit(context: RunAgentContext): Promise<boolean> {
   if (!("systemctl" in context) || !existsSync(unitFile(context))) return false;
-  if (!ensureUnit(context)) return false;
+  const loadCredential = await readInfisicalLoadCredential(context.dataDir, context.flavor);
+  if (!ensureUnit(context, loadCredential)) return false;
   // i18n-exempt: a log line for the run's journal, never shown in the app.
   if (!(await systemdOf(context).reload())) throw new Error("systemd did not read it again.");
   return true;
@@ -295,8 +307,9 @@ export async function startRunAgent(context: RunAgentContext): Promise<MacLoad> 
   }
   // A run going under an earlier unit stops first, as a Mac's load lets the job go first.
   // It is asked only once systemd can start one in its place.
+  const loadCredential = await readInfisicalLoadCredential(context.dataDir, context.flavor);
   return await systemdOf(context).load(context.label, () => {
-    ensureUnit(context);
+    ensureUnit(context, loadCredential);
     askAgentRunStop(context.dataDir);
   });
 }
@@ -342,9 +355,20 @@ export function setRunAgentAtLogin(context: RunAgentContext, enabled: boolean): 
     rmSync(from, { force: true });
     return Promise.resolve();
   }
-  if (enabled) ensureUnit(context);
-  systemdOf(context).atLogin(unitFile(context), enabled);
-  return Promise.resolve();
+  const file = unitFile(context);
+  const systemd = systemdOf(context);
+  if (!enabled) {
+    systemd.atLogin(file, false);
+    return Promise.resolve();
+  }
+  // Create the unit synchronously when missing and set the login symlink immediately
+  // so callers reading `runAgentAtLogin` before awaiting still see the enabled state,
+  // then validate and refresh `LoadCredential=` asynchronously if Start at login is still on.
+  ensureUnit(context, undefined, { onlyIfMissing: true });
+  systemd.atLogin(file, true);
+  return readInfisicalLoadCredential(context.dataDir, context.flavor).then((loadCredential) => {
+    if (systemd.startsAtLogin(file)) ensureUnit(context, loadCredential);
+  });
 }
 
 /**

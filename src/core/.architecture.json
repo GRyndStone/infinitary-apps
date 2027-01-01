@@ -484,6 +484,10 @@
       "name": "worker environments",
       "path": "worker-environments",
       "about": "The draft standard, its container driver and its check kit"
+    },
+    {
+      "name": "Infisical",
+      "about": "Configured external Infisical secret store holding authoritative Secrets custody and sealed vault records"
     }
   ],
   "links": [
@@ -1863,6 +1867,11 @@
       "why": "reads how Linux installed the app"
     },
     {
+      "from": "secrets",
+      "to": "Infisical",
+      "why": "authenticates with Universal Auth, verifies migration and stores custody slots, binding metadata and sealed vault records"
+    },
+    {
       "from": "session",
       "to": "shared",
       "why": "reads providers and work requests"
@@ -2840,7 +2849,7 @@
     {
       "from": "helper",
       "to": "secrets",
-      "why": "runs secret uses and brings on its computer"
+      "why": "runs secret uses and brings on its computer and reads Infisical systemd LoadCredential bindings"
     },
     {
       "from": "connection",

@@ -184,6 +184,10 @@
     {
       "name": "container runtimes",
       "about": "Docker, Podman or Apple container, where the person has one"
+    },
+    {
+      "name": "Infisical",
+      "about": "Configured external Infisical secret store holding authoritative Secrets custody and sealed vault records"
     }
   ],
   "links": [
@@ -486,6 +490,16 @@
       "from": "worker environments",
       "to": "container runtimes",
       "why": "creates, runs commands in and removes containers"
+    },
+    {
+      "from": "core",
+      "to": "Infisical",
+      "why": "authenticates with Universal Auth, verifies migration and stores custody slots, binding metadata and sealed vault records"
+    },
+    {
+      "from": "main",
+      "to": "Infisical",
+      "why": "activates configured Infisical custody and vault storage with fail-closed binding and clears slots on reset"
     }
   ],
   "machines": [

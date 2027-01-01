@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { CustodyRead, CustodyWrite, SecretCustody } from "./custody";
 import { canonical, sha256 } from "./custody";
-import { SecretVault } from "./vault";
+import { SecretVault, type VaultStorageFactory } from "./vault";
 
 const headSchema = z.strictObject({
   revision: z.number().int().nonnegative(),
@@ -27,7 +27,7 @@ type Layout = { kind: "legacy"; root: Buffer } | { kind: "recovered"; envelope: 
 
 /** An exact native-root observation, not authority to change it. It contains no key. */
 export type HomeWitness = { kind: "absent" } | { kind: "value" | "sealed"; digest: string };
-export type SecretHome = { dir: string; custody: SecretCustody };
+export type SecretHome = { dir: string; custody: SecretCustody; generation?: string };
 export type HomeRefusal = "locked" | "unavailable" | "lost";
 
 // One native read/modify/write at a time per host capability. This is still the
@@ -63,6 +63,22 @@ export function keyringCopy(bytes: Buffer): Buffer | undefined {
   const root = found.kind === "legacy" ? found.root.toString("base64") : found.envelope.root;
   const generation = found.kind === "recovered" ? found.envelope.generation : undefined;
   return Buffer.from(canonical({ format: "infinitary-secrets-copy/1", generation, root }));
+}
+
+/**
+ * Stable SHA-256 identity of a native root item's key and generation,
+ * invariant across authority-head updates inside a recovered home envelope.
+ */
+export function rootIdentityDigest(bytes: Buffer): string | undefined {
+  const found = layout(bytes);
+  if (!found) return undefined;
+  return found.kind === "legacy"
+    ? sha256(found.root)
+    : sha256(
+        Buffer.from(
+          canonical({ generation: found.envelope.generation, root: found.envelope.root }),
+        ),
+      );
 }
 
 /** A crash after selecting the seal can leave the original item in the keyring. */
@@ -109,7 +125,11 @@ function sameWitness(left: HomeWitness, right: HomeWitness): boolean {
 }
 
 /** Missing custody must not initialize over a restored or not-yet-activated generation. */
-export async function hasSecretHomeRecords(base: string): Promise<boolean> {
+export async function hasSecretHomeRecords(
+  base: string,
+  vaultStorage?: VaultStorageFactory,
+): Promise<boolean> {
+  if (vaultStorage && (await vaultStorage(base, undefined).hasRecords())) return true;
   if (await hasProtectedRecords(base)) return true;
   let names: string[];
   try {
@@ -279,7 +299,11 @@ export async function openSecretHome(
       });
     },
   };
-  return { dir: generation ? join(base, "recovered", generation) : base, custody };
+  return {
+    dir: generation ? join(base, "recovered", generation) : base,
+    custody,
+    ...(generation ? { generation } : {}),
+  };
 }
 
 export type HomeCommit = "committed" | "changed" | "invalid" | "locked" | "unavailable" | "unknown";
