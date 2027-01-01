@@ -10,8 +10,8 @@ import { IntegrationSettingsStore } from "../../store";
 
 /**
  * INF-10361 ("Reads and changes: Infinitary asks only before sends") and the
- * Track 1 Drive Trash rule ("Infinitary asks by default before Trash only;
- * other Drive writes start at Google asks") as one rule:
+ * Drive Trash approval rule (Infinitary asks by default before moving a Drive
+ * item to Trash; other Drive writes start at Google asks) as one rule:
  * Infinitary puts its own card before a Google call exactly when the call is
  * a send not set to Always allowed, a destructive change (such as moving a
  * Drive item to Trash) not explicitly set to Always allowed, a non-destructive
